@@ -238,7 +238,7 @@ label. Because Deacon's non-interactive workspace-trust gate would otherwise
 block host-side lifecycle hooks (`initializeCommand`, dotfiles), remo passes
 `--trust-workspace-persist` on `up`.
 
-> **Known gaps versus the reference CLI** (as of deacon 0.4.0): GPU passthrough
+> **Known gaps versus the reference CLI** (as of deacon 0.5.0): GPU passthrough
 > on Podman is unwired, and deacon has not been verified on a host whose kernel
 > refuses nested overlayfs (that is why rule 4 keeps the reference CLI there).
 > Validate your projects; the reference CLI is one flag away.

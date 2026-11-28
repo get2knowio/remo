@@ -21,3 +21,5 @@ Spec 026 flips the default devcontainer runtime to deacon **except** on hosts wh
 ## 3. Bump the deacon pin past v0.4.0 when the next stable release ships
 
 deacon #688 (racing `up --remove-existing-container` vs `down`) was fixed 2026-08-26, after v0.4.0 (2026-08-16). remo never runs the two concurrently, so it is not on remo's path, but the next stable release closes the gap; bump `ansible/roles/deacon/defaults/main.yml` and re-run `tests/ansible/test_deacon_role.py` plus the flag verification in research R2.
+
+**Resolved 2026-11-28 (#218):** pinned to deacon v0.5.0, which contains #688. The flags remo invokes were re-verified against the v0.5.0 musl binary's `--help`, and `tests/ansible/test_deacon_role.py` passes.

@@ -5,7 +5,8 @@
 # portability (static binary, no glibc version coupling). Bump deliberately:
 # the flags remo invokes (`up --workspace-folder --trust-workspace-persist
 # --remove-existing-container --build-no-cache`, `exec --workspace-folder`)
-# were verified against this exact release's binary — see
-# specs/026-deacon-default-runtime/research.md R2.
-deacon_version: "0.4.0"
+# were verified against this exact release's binary — first for 0.4.0 in
+# specs/026-deacon-default-runtime/research.md R2, then re-verified for 0.5.0
+# (2026-11-28) against `deacon-v0.5.0-x86_64-unknown-linux-musl`.
+deacon_version: "0.5.0"
 deacon_binary_path: /usr/local/bin/deacon
