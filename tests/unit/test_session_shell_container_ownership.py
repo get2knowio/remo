@@ -438,7 +438,7 @@ def test_lock_over_two_minutes_old_is_broken_even_with_a_live_pid(host: Host) ->
 
 def _darwin_host(host: Host, scutil: str | None) -> Path:
     """Make the script believe it is on macOS: a `uname` shim, optional `scutil`."""
-    host._shim("uname", 'echo Darwin')
+    host._shim("uname", "echo Darwin")
     (host.tools / "uname").unlink(missing_ok=True)
     if scutil is not None:
         host._shim("scutil", scutil)
@@ -466,6 +466,9 @@ def test_macos_without_scutil_falls_back_to_hostname(tmp_path: Path) -> None:
 
 
 def test_other_platforms_ignore_scutil(host: Host) -> None:
+    # Pin `uname` so the test means the same thing on a macOS runner, where the
+    # real `uname` says Darwin and `scutil` would rightly be used.
+    host._shim("uname", "echo Linux")
     host._shim("scutil", 'echo "my-mac"')  # present, but uname is not Darwin
     host.run()
     assert not host.sessions_dir().name.startswith("my-mac-")
