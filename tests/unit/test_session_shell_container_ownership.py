@@ -1,14 +1,21 @@
-"""remo-session-shell stops a container only when remo started it and it is the
-last remo session (#297).
+"""remo-session-shell stops a container only when remo started it, it is the last
+remo session, and nothing else is using it (#297).
 
 The rendered script runs in a temp HOME against stateful stub ``devcontainer`` and
 ``docker`` binaries on an isolated PATH. No real container engine, remo host or
-Zellij is involved: the stubs keep a "running" flag file and log every call.
+Zellij is involved: the stubs keep flag files ("running", the start time, the
+number of exec sessions, failure switches) and log every call.
+
+Not expressible with the stubs: real engine semantics (that ``.ExecIDs`` drops
+finished exec sessions, that ``docker stop`` kills them), a real Zellij HUP of a
+whole process group, and the "could not take the lock at exit" path (it needs a
+60 s wait).
 """
 
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import time
@@ -30,17 +37,24 @@ class Host:
         (self.home / ".local" / "bin").mkdir(parents=True)
         self.log = root / "calls.log"
         self.log.write_text("")
-        self.running = root / "running"
+        self.flags = root / "flags"
+        self.flags.mkdir()
+        self.running = self.flags / "running"
+        (self.flags / "started").write_text("T1\n")
+        (self.flags / "execcount").write_text("0\n")
         (self.home / ".local" / "bin" / "remo-lib.sh").write_text(render("remo-lib.sh.j2"))
         self.script = self.home / ".local" / "bin" / "remo-session-shell"
         self.script.write_text(render("remo-session-shell.sh.j2"))
-        self.tools = Path(tool_path(root / "tools", extra=("sha256sum", "shasum")))
+        self.tools = Path(tool_path(root / "tools", extra=("sha256sum", "shasum", "find")))
         self.shims = root / "shims"
         self.shims.mkdir()
+        f = self.flags
         self._shim(
             "devcontainer",
             'case "$1" in\n'
-            f'  up) echo "up" >>"{self.log}"; touch "{self.running}" ;;\n'
+            f'  up) echo "up" >>"{self.log}"\n'
+            f'      [ -e "{f}/up_delay" ] && sleep 0.5\n'
+            f'      touch "{self.running}" ;;\n'
             f'  exec) echo "exec" >>"{self.log}"\n'
             '    while [ -n "${GATE:-}" ] && [ -e "$GATE" ]; do sleep 0.05; done\n'
             '    exit "${EXEC_RC:-0}" ;;\n'
@@ -50,8 +64,11 @@ class Host:
             "docker",
             'case "$1" in\n'
             "  info) exit 0 ;;\n"
-            f'  ps) [ "${{DOCKER_PS_FAIL:-}}" = 1 ] && exit 1\n'
+            f'  ps) [ -e "{f}/ps_fail" ] && exit 1\n'
             f'      [ -e "{self.running}" ] && echo {SESSION_ID}; exit 0 ;;\n'
+            f'  inspect) [ -e "{f}/inspect_fail" ] && exit 1\n'
+            f'      case "$3" in *StartedAt*) cat "{f}/started" ;; *) cat "{f}/execcount" ;; esac\n'
+            "      exit 0 ;;\n"
             f'  stop) echo "stop $*" >>"{self.log}"; rm -f "{self.running}"; exit 0 ;;\n'
             "esac",
         )
@@ -61,11 +78,19 @@ class Host:
         index = self.home / ".local" / "state" / "remo" / "projects.tsv"
         index.parent.mkdir(parents=True)
         index.write_text(f"demo\t{self.project}\n")
+        self.state = self.home / ".local" / "state" / "remo"
 
     def _shim(self, name: str, body: str) -> None:
         path = self.shims / name
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
+
+    def flag(self, name: str, content: str | None = "") -> None:
+        path = self.flags / name
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(content)
 
     def start(self, **env: str) -> subprocess.Popen[str]:
         full = {
@@ -90,13 +115,22 @@ class Host:
         out, err = proc.communicate("x", timeout=60)
         return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
+    def gated(self, name: str = "gate", **env: str) -> tuple[subprocess.Popen[str], Path]:
+        """A session parked inside `exec` until its gate file is removed."""
+        gate = self.root / name
+        gate.touch()
+        n = self.calls().count("exec")
+        proc = self.start(GATE=str(gate), **env)
+        self.wait_execs(n + 1)
+        return proc, gate
+
     def calls(self) -> list[str]:
         return [ln for ln in self.log.read_text().splitlines() if ln]
 
     def stops(self) -> int:
         return sum(1 for c in self.calls() if c.startswith("stop"))
 
-    def wait_calls(self, n_exec: int) -> None:
+    def wait_execs(self, n_exec: int) -> None:
         for _ in range(200):
             if self.calls().count("exec") >= n_exec:
                 return
@@ -104,13 +138,27 @@ class Host:
         raise AssertionError("session never reached exec")
 
     def sessions_dir(self) -> Path:
-        (d,) = (self.home / ".local" / "state" / "remo" / "sessions").iterdir()
+        (d,) = (self.state / "sessions").iterdir()
         return d
+
+    def pids(self) -> list[Path]:
+        return list(self.sessions_dir().glob("pid-*"))
 
 
 @pytest.fixture
 def host(tmp_path: Path) -> Host:
     return Host(tmp_path)
+
+
+def finish(proc: subprocess.Popen[str], gate: Path | None = None) -> str:
+    if gate is not None:
+        gate.unlink()
+    out, _ = proc.communicate("x", timeout=60)
+    assert proc.returncode == 0
+    return out
+
+
+# --- the basic rule ---------------------------------------------------------
 
 
 def test_container_already_running_is_not_stopped(host: Host) -> None:
@@ -126,42 +174,53 @@ def test_single_session_started_by_remo_is_stopped(host: Host) -> None:
     result = host.run()
     assert result.returncode == 0, result.stderr
     assert host.stops() == 1
+    assert f"stop stop -t 10 {SESSION_ID}" in host.calls()
     assert not host.running.exists()
-    assert not list(host.sessions_dir().glob("pid-*")), "own record must be removed"
+    assert not host.pids(), "own record must be removed"
     assert not (host.sessions_dir() / "owner").exists()
 
 
+def test_session_dir_name_carries_the_host_name(host: Host) -> None:
+    host.run()
+    name = host.sessions_dir().name
+    hostname = subprocess.run(["hostname"], capture_output=True, text=True).stdout.strip()
+    assert name.startswith(re.sub(r"[^A-Za-z0-9.-]", "", hostname) + "-")
+
+
 def test_second_session_present_first_exit_does_not_stop_second_does(host: Host) -> None:
-    gate = host.root / "gate"
-    gate.touch()
-    first = host.start(GATE=str(gate))  # remo starts the container, then waits in exec
-    host.wait_calls(1)
+    first, gate = host.gated()  # remo starts the container, then waits in exec
     second = host.run()  # attaches to the running container, exits at once
     assert second.returncode == 0, second.stderr
     assert host.stops() == 0, "second (non-owner) exit must not stop it"
-    assert "remo did not start it" in second.stdout or "other remo session" in second.stdout
-    gate.unlink()
-    out, err = first.communicate("x", timeout=60)
-    assert first.returncode == 0, err
-    assert host.stops() == 1, out
+    assert "another remo session" in second.stdout or "other remo session" in second.stdout
+    finish(first, gate)
+    assert host.stops() == 1
 
 
 def test_owner_exits_first_while_second_still_attached(host: Host) -> None:
-    owner_gate, second_gate = host.root / "g1", host.root / "g2"
-    owner_gate.touch()
-    second_gate.touch()
-    owner = host.start(GATE=str(owner_gate))
-    host.wait_calls(1)
-    second = host.start(GATE=str(second_gate))
-    host.wait_calls(2)
-    owner_gate.unlink()
-    out, _ = owner.communicate("x", timeout=60)
+    owner, g1 = host.gated("g1")
+    second, g2 = host.gated("g2")
+    out = finish(owner, g1)
     assert host.stops() == 0, out
     assert "1 other remo session" in out
     assert host.running.exists()
-    second_gate.unlink()
-    second.communicate("x", timeout=60)
+    finish(second, g2)
     assert host.stops() == 1, "the last session out stops what remo started"
+
+
+def test_two_sessions_starting_at_once(host: Host) -> None:
+    host.flag("up_delay")
+    gates = [host.root / "ga", host.root / "gb"]
+    for g in gates:
+        g.touch()
+    a = host.start(GATE=str(gates[0]))
+    b = host.start(GATE=str(gates[1]))
+    host.wait_execs(2)
+    finish(a, gates[0])
+    assert host.stops() == 0
+    assert host.running.exists()
+    finish(b, gates[1])
+    assert host.stops() == 1
 
 
 @pytest.mark.parametrize("already_running", [False, True])
@@ -176,65 +235,202 @@ def test_exec_failure_follows_the_same_rule(host: Host, already_running: bool) -
 def test_one_shot_exec_command(host: Host) -> None:
     status_file = host.root / "status"
     status_file.touch()
-    result = host.run(
-        REMO_DEVCONTAINER_CMD="true", REMO_EXEC_STATUS_FILE=str(status_file)
-    )
+    result = host.run(REMO_DEVCONTAINER_CMD="true", REMO_EXEC_STATUS_FILE=str(status_file))
     assert result.returncode == 0, result.stderr
     assert host.stops() == 1
-    # ... and a one-shot against a container someone else is using leaves it alone.
-    host.running.touch()
+    host.running.touch()  # now a container someone else is using
     result = host.run(REMO_DEVCONTAINER_CMD="true", REMO_EXEC_STATUS_FILE=str(status_file))
     assert result.returncode == 0, result.stderr
     assert host.stops() == 1
     assert host.running.exists()
 
 
-def test_killed_session_does_not_block_a_later_exit(host: Host) -> None:
-    gate = host.root / "gate"
-    gate.touch()
-    victim = host.start(GATE=str(gate))
-    host.wait_calls(1)
+# --- ownership survives only for the container remo started -----------------
+
+
+def _kill_hard(host: Host) -> None:
+    victim, gate = host.gated()
     os.kill(victim.pid, signal.SIGKILL)  # no exit path runs
     victim.wait(timeout=30)
     gate.unlink()
-    assert list(host.sessions_dir().glob("pid-*")), "stale record left behind"
+    assert host.pids(), "stale record left behind"
     assert host.running.exists()
-    result = host.run()  # a later session joins the still-running container
+
+
+def test_killed_session_does_not_block_a_later_exit(host: Host) -> None:
+    _kill_hard(host)
+    result = host.run()  # a later session joins the container remo started
     assert result.returncode == 0, result.stderr
-    assert host.stops() == 1, "stale record pruned; container remo started is stopped"
-    assert not list(host.sessions_dir().glob("pid-*"))
+    assert host.stops() == 1, "stale pid pruned; the container remo started is stopped"
+    assert not host.pids()
 
 
-def test_recreated_container_not_owned_by_remo_is_left_alone(host: Host) -> None:
-    gate = host.root / "gate"
-    gate.touch()
-    victim = host.start(GATE=str(gate))
-    host.wait_calls(1)
-    os.kill(victim.pid, signal.SIGKILL)
-    victim.wait(timeout=30)
-    gate.unlink()
-    # Something else replaced the container: a different id under the same label.
-    (host.sessions_dir() / "owner").write_text("deadbeef0000\n")
+def test_container_restarted_by_someone_else_is_not_stopped(host: Host) -> None:
+    """S1 starts X, its pane dies (owner stays); an editor starts X again (same id,
+    new start time); S2 exits as the last session. X is the editor's now."""
+    _kill_hard(host)
+    host.flag("started", "T2\n")
+    result = host.run()
+    assert result.returncode == 0, result.stderr
+    assert host.stops() == 0
+    assert host.running.exists()
+    assert not (host.sessions_dir() / "owner").exists()
+
+
+def test_recreated_container_with_another_id_is_left_alone(host: Host) -> None:
+    _kill_hard(host)
+    (host.sessions_dir() / "owner").write_text("deadbeef0000 T1\n")
     result = host.run()
     assert result.returncode == 0, result.stderr
     assert host.stops() == 0
     assert host.running.exists()
 
 
-def test_engine_query_failure_stops_nothing(host: Host) -> None:
-    result = host.run(DOCKER_PS_FAIL="1")
+def test_engine_query_failure_at_start_stops_nothing(host: Host) -> None:
+    host.flag("ps_fail")
+    result = host.run()
     assert result.returncode == 0, result.stderr
     assert host.stops() == 0
 
 
-def test_stale_lock_from_a_dead_shell_is_broken(host: Host) -> None:
-    # Pre-create a lock held by a pid that is certainly dead.
-    first = host.run()
-    assert first.returncode == 0
+def test_engine_query_failure_at_exit_keeps_the_owner_record(host: Host) -> None:
+    proc, gate = host.gated()
+    host.flag("ps_fail")
+    out = finish(proc, gate)
+    assert host.stops() == 0
+    assert "could not be queried" in out
+    assert (host.sessions_dir() / "owner").read_text().strip() == f"{SESSION_ID} T1"
+    host.flag("ps_fail", None)
+    host.run()  # the engine is back: a later last session can still stop it
+    assert host.stops() == 1
+
+
+# --- other users of the container -------------------------------------------
+
+
+def test_open_exec_session_keeps_the_container_running(host: Host) -> None:
+    proc, gate = host.gated()
+    host.flag("execcount", "2\n")
+    out = finish(proc, gate)
+    assert host.stops() == 0
+    assert "another client has a session in it" in out
+    assert host.running.exists()
+
+
+def test_no_exec_sessions_means_stopped(host: Host) -> None:
+    proc, gate = host.gated()
+    host.flag("execcount", "0\n")
+    finish(proc, gate)
+    assert host.stops() == 1
+
+
+@pytest.mark.parametrize("flag", ["inspect_fail"])
+def test_inspect_failure_is_treated_as_in_use(host: Host, flag: str) -> None:
+    proc, gate = host.gated()
+    host.flag(flag)
+    out = finish(proc, gate)
+    assert host.stops() == 0
+    assert "could not be queried" in out
+
+
+def test_unreadable_exec_count_is_treated_as_in_use(host: Host) -> None:
+    proc, gate = host.gated()
+    host.flag("execcount", "<no value>\n")
+    out = finish(proc, gate)
+    assert host.stops() == 0
+    assert "another client has a session in it" in out
+
+
+def test_project_marker_keeps_the_container_running(host: Host) -> None:
+    proc, gate = host.gated()
+    (host.project / ".devcontainer-keep-running").touch()  # created mid-session
+    out = finish(proc, gate)
+    assert host.stops() == 0
+    assert ".devcontainer-keep-running exists" in out
+    assert host.running.exists()
+
+
+def test_host_marker_keeps_the_container_running(host: Host) -> None:
+    proc, gate = host.gated()
+    (host.state / "keep-running").touch()
+    out = finish(proc, gate)
+    assert host.stops() == 0
+    assert "keep-running exists" in out
+    assert host.running.exists()
+
+
+def test_removing_the_markers_restores_the_default(host: Host) -> None:
+    marker = host.project / ".devcontainer-keep-running"
+    marker.touch()
+    host.run()
+    assert host.stops() == 0
+    marker.unlink()
+    host.run()  # owner record was kept by the first run
+    assert host.stops() == 1
+
+
+# --- signals ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGTERM])
+def test_hangup_and_term_clean_up_the_record_and_do_not_stop(host: Host, sig: int) -> None:
+    proc, gate = host.gated()
+    assert host.pids()
+    os.kill(proc.pid, sig)
+    gate.unlink()
+    proc.communicate("x", timeout=60)
+    assert proc.returncode != 0, "terminated by the signal, not a normal exit"
+    assert not host.pids(), "the EXIT trap removes this shell's record"
+    assert not (host.sessions_dir() / "lock").exists()
+    assert host.stops() == 0
+    assert host.running.exists()
+    # the container remo started still stops at the next last exit
+    host.run()
+    assert host.stops() == 1
+
+
+# --- the lock ---------------------------------------------------------------
+
+
+def _lock(host: Host, holder_pid: int) -> Path:
     lock = host.sessions_dir() / "lock"
     lock.mkdir()
-    (lock / "pid").write_text("999999\n")
+    (lock / "pid").write_text(f"{holder_pid}\n")
+    return lock
+
+
+def test_dead_holder_lock_is_broken(host: Host) -> None:
+    host.run()
+    _lock(host, 999999)
     result = host.run()
     assert result.returncode == 0, result.stderr
     assert host.stops() == 2
 
+
+def test_live_slow_holder_is_waited_for(host: Host) -> None:
+    host.run()
+    lock = host.sessions_dir() / "lock"
+    holder = subprocess.Popen(["sh", "-c", f"sleep 1; rm -rf '{lock}'"])
+    _lock(host, holder.pid)
+    began = time.monotonic()
+    result = host.run()
+    waited = time.monotonic() - began
+    holder.wait(timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert waited >= 0.8, "the session must wait for a live lock holder"
+    assert host.stops() == 2
+
+
+def test_lock_over_two_minutes_old_is_broken_even_with_a_live_pid(host: Host) -> None:
+    host.run()
+    holder = subprocess.Popen(["sleep", "60"])  # a reused pid, say
+    try:
+        lock = _lock(host, holder.pid)
+        old = time.time() - 300
+        os.utime(lock, (old, old))
+        result = host.run()
+    finally:
+        holder.kill()
+        holder.wait()
+    assert result.returncode == 0, result.stderr
+    assert host.stops() == 2
