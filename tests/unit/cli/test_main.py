@@ -50,6 +50,23 @@ class TestCliHelp:
         assert "Remote development environment CLI" in result.output
 
 
+class TestWebGroupDeprecationHelp:
+    """The in-repo web console is frozen; its help says so (docs only, no runtime warning)."""
+
+    def test_root_help_marks_web_deprecated(self):
+        result = _invoke("--help")
+        line = next(ln for ln in result.output.splitlines() if ln.strip().startswith("web "))
+        assert "(deprecated)" in line
+
+    def test_web_help_explains_the_freeze(self):
+        result = _invoke("web", "--help")
+        assert result.exit_code == 0
+        text = " ".join(result.output.split())
+        assert "(deprecated)" in text
+        assert "frozen" in text
+        assert "removed in a future release" in text
+
+
 # ---------------------------------------------------------------------------
 # --version / -V
 # ---------------------------------------------------------------------------

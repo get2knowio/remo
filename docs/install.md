@@ -56,7 +56,8 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh \
   | bash -s -- --with ec2,web
 ```
 
-- `web` is the browser console (the `remo-cli[web]` extra).
+- `web` is the browser console (the `remo-cli[web]` extra). It is deprecated and frozen: see
+  [the web console notice](web-session-interface.md).
 - Every other name is a provider plugin listed in the release's manifest today:
   `ec2` and `hetzner`. The accepted names come from the manifest, so a new
   first-party plugin needs no installer change. An unknown name stops the run

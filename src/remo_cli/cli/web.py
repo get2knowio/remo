@@ -61,7 +61,12 @@ def _ensure_ssh_control_dir(control_dir: str) -> str:
 
 @click.group()
 def web() -> None:
-    """Web session interface service (remo web serve / remo web check)."""
+    """(deprecated) Web session interface service (remo web serve / remo web check).
+
+    The in-repo web console is frozen: no new features, only fixes for
+    security problems and breakage. It will be removed in a future release;
+    see docs/web-session-interface.md.
+    """
 
 
 @web.command()

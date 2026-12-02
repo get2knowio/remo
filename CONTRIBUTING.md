@@ -18,6 +18,16 @@ uv sync --all-extras
 3. Test locally
 4. Submit a pull request
 
+## The web console is frozen
+
+The in-repo web console (the `web` extra, `src/remo_cli/web/`, `frontend/`, `remo web ...`
+and the `remo-web` image) is deprecated and frozen. Do not open pull requests that add features
+to it; fixes for security problems and breakage are welcome. It will be removed in a future
+release, once a browser IDE works for projects on any remo host (a `remo ide` command is planned;
+it does not exist yet) and nothing else depends on this code. The removal will be announced in
+`CHANGELOG.md` with at least one release of notice. See
+[docs/web-session-interface.md](docs/web-session-interface.md).
+
 ## Adding a Provider
 
 Want to add a fifth cloud/host provider (DigitalOcean, Vultr, ...)? See
@@ -30,7 +40,8 @@ module + one descriptor registration, no existing CLI files to touch.
 RC, not a plugin (Constitution IX). GitHub Releases is the only package channel:
 every release is a GitHub release carrying the wheels, `manifest.json` and
 build-provenance attestations, installed by `install.sh`. The GHCR `remo-web`
-image is the only other published artifact.
+image is the only other published artifact (the in-repo web console it packages
+is deprecated and frozen; see below).
 
 Releases run through GitHub Actions in **two lanes**:
 

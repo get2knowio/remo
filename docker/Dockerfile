@@ -54,7 +54,7 @@ FROM python:3.14-slim AS runtime
 # automatically for multi-arch builds; amd64/arm64 per SC-006).
 ARG TARGETARCH
 
-LABEL org.opencontainers.image.description="remo web session interface"
+LABEL org.opencontainers.image.description="remo web session interface (deprecated and frozen: security and breakage fixes only)"
 
 WORKDIR /app
 

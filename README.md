@@ -14,7 +14,7 @@ each SHA-256, and installs from those verified files with `uv` or `pipx` (it
 installs `uv` if you have neither). It also removes a leftover git-based install
 from older versions and offers to set up shell completion.
 
-Add what you want with `--with`: the `web` console and/or any provider plugin
+Add what you want with `--with`: the `web` console (deprecated) and/or any provider plugin
 the release ships (`ec2`, `hetzner`):
 
 ```bash
@@ -87,7 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | b
 |--------|--------------|
 | `--version <version>` | Install an exact release (`5.0.0`). A pre-release version (`5.0.0rc1`) implies `--prerelease`. |
 | `--prerelease [<version>]` | Install a pre-release. With no version, the newest one. `--pre-release` also works. |
-| `--with <list>` | Also install `web` and/or plugins (`ec2`, `hetzner`); comma-separated, repeatable. |
+| `--with <list>` | Also install `web` (deprecated) and/or plugins (`ec2`, `hetzner`); comma-separated, repeatable. |
 | `--without <list>` | Remove these from the recorded set. |
 | `--with-pkg <spec>` | Also install a third-party package from an index (repeatable). |
 | `--with-url <url>` | Also install a third-party wheel from an https URL (repeatable). |
@@ -131,8 +131,8 @@ here. That flag widens which versions on an index are acceptable; it does not
 change where uv looks, and remo's releases are not on any index. Against PyPI it
 finds only the frozen last version published there and reports success.
 
-Each pre-release also publishes a matching container image for the web service,
-tagged by its exact version and never `latest`:
+Each pre-release also publishes a matching container image for the web service
+(deprecated, see [Web Session Interface](#web-session-interface)), tagged by its exact version and never `latest`:
 
 ```yaml
 image: ghcr.io/get2knowio/remo-web:5.0.0rc1
@@ -763,6 +763,14 @@ See platform-specific docs for full options:
 ---
 
 ## Web Session Interface
+
+> **Deprecated and frozen.** The in-repo web console (`remo web ...`, the `web` extra and the
+> `remo-web` image) gets no new features, only fixes for security problems and breakage. It will be
+> removed in a future release, once a browser IDE works for projects on any remo host (a `remo ide`
+> command is planned; it does not exist yet) and nothing else depends on it. Meanwhile use
+> `remo shell` over ssh, or Claude remote control from a phone (see
+> [Jump Straight to a Project](#jump-straight-to-a-project)). The removal will be announced in the
+> changelog with at least one release of notice.
 
 Don't have the `remo` CLI or an SSH setup on the device in front of you? `remo web` runs a small
 home-lab Docker service that discovers every project across all of your registered instances

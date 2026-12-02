@@ -1,5 +1,8 @@
 # docker/compose.example.yml
 #
+# DEPRECATED: the in-repo web console is frozen (security and breakage fixes only) and will be
+# removed in a future release; see docs/web-session-interface.md.
+#
 # Example Compose file for running `remo web` in a home lab (010-web-session-
 # interface, US4). Copy/adapt this file — it is not used automatically.
 #

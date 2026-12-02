@@ -209,6 +209,9 @@ remo web check          # a `provider_plugins` line (always PASS; lists loaded a
 
 ## The web console
 
+> The in-repo web console is deprecated and frozen; see
+> [web-session-interface.md](web-session-interface.md).
+
 The console's OpenAPI contract enumerates only the built-in types
 (`KnownProviderType`); a plugin's instances are served with their type as a
 plain string and the console presents them through its runtime fallback. That
