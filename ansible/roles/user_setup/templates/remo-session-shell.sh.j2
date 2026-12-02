@@ -94,7 +94,13 @@ cd "$_project_dir" || login_shell
 _state_root="${REMO_STATE_DIR:-$HOME/.local/state/remo}"
 # The host name keeps a home directory shared between hosts from mixing records
 # (pids mean nothing on another host).
-_sess_dir="$_state_root/sessions/$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9.-')-$(printf '%s' "$_project_dir" | remo_sha256)"
+# On macOS `hostname` follows the network, so use the stable LocalHostName there.
+_sess_host=""
+if [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+    _sess_host="$(scutil --get LocalHostName 2>/dev/null | tr -cd 'A-Za-z0-9.-')"
+fi
+[[ -n "$_sess_host" ]] || _sess_host="$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9.-')"
+_sess_dir="$_state_root/sessions/$_sess_host-$(printf '%s' "$_project_dir" | remo_sha256)"
 _sess_locked=0
 _sess_registered=0
 _others=0

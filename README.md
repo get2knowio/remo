@@ -344,6 +344,14 @@ touch .devcontainer-keep-running
 mkdir -p ~/.local/state/remo && touch ~/.local/state/remo/keep-running
 ```
 
+Known limitation: Docker removes an exec from `ExecIDs` before `docker exec`
+returns, and native `podman exec` removes its session on exit, but when the
+`docker` CLI talks to Podman's Docker-compatible API a finished exec session
+stays listed for about five minutes. On such a host the check usually sees
+remo's own just-finished session and leaves the container running, so
+remo-started containers are not stopped on exit there. This errs towards leaving
+the container up.
+
 Delete the file to go back to the default. Bookkeeping lives in
 `~/.local/state/remo/sessions/` on the host; records left by a killed shell are
 cleaned up by the next session.

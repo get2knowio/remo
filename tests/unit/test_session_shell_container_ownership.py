@@ -434,3 +434,38 @@ def test_lock_over_two_minutes_old_is_broken_even_with_a_live_pid(host: Host) ->
         holder.wait()
     assert result.returncode == 0, result.stderr
     assert host.stops() == 2
+
+
+def _darwin_host(host: Host, scutil: str | None) -> Path:
+    """Make the script believe it is on macOS: a `uname` shim, optional `scutil`."""
+    host._shim("uname", 'echo Darwin')
+    (host.tools / "uname").unlink(missing_ok=True)
+    if scutil is not None:
+        host._shim("scutil", scutil)
+    host.run()
+    return host.sessions_dir()
+
+
+def test_macos_uses_the_stable_local_host_name(host: Host) -> None:
+    d = _darwin_host(host, 'echo "my-mac"')
+    assert d.name.startswith("my-mac-")
+
+
+def test_macos_falls_back_to_hostname_when_scutil_fails_or_is_absent(host: Host) -> None:
+    hostname = subprocess.run(["hostname"], capture_output=True, text=True).stdout.strip()
+    expected = re.sub(r"[^A-Za-z0-9.-]", "", hostname) + "-"
+    d = _darwin_host(host, "exit 1")
+    assert d.name.startswith(expected)
+
+
+def test_macos_without_scutil_falls_back_to_hostname(tmp_path: Path) -> None:
+    host = Host(tmp_path)
+    hostname = subprocess.run(["hostname"], capture_output=True, text=True).stdout.strip()
+    d = _darwin_host(host, None)
+    assert d.name.startswith(re.sub(r"[^A-Za-z0-9.-]", "", hostname) + "-")
+
+
+def test_other_platforms_ignore_scutil(host: Host) -> None:
+    host._shim("scutil", 'echo "my-mac"')  # present, but uname is not Darwin
+    host.run()
+    assert not host.sessions_dir().name.startswith("my-mac-")
