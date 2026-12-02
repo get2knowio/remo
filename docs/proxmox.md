@@ -232,7 +232,7 @@ applies the five rules above.
 
 When `deacon` is selected, the `deacon` binary is installed (in place of the
 npm CLI) and the launcher scripts call `deacon up` / `deacon exec`. remo's
-container lifecycle (config-hash rebuild, container-stop on exit) works
+container lifecycle (config-hash rebuild, stopping a remo-started container when the last session exits; see [docs/local.md](local.md#when-remo-stops-the-devcontainer)) works
 unchanged because Deacon sets the spec-canonical `devcontainer.local_folder`
 label. Because Deacon's non-interactive workspace-trust gate would otherwise
 block host-side lifecycle hooks (`initializeCommand`, dotfiles), remo passes

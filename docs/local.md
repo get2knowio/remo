@@ -81,6 +81,23 @@ when it has one, otherwise in your login shell in the project folder. The
 devcontainer is started by a Zellij session shell (`remo-session-shell`), not by
 a `.bashrc` block, which is why no rc file needs to change.
 
+### When remo stops the devcontainer
+
+Ending a session never stops a container something else is using. When the last
+pane of a remo session exits (typing `exit`, a one-shot `--exec` finishing, or
+the command failing), `remo-session-shell` stops the project's devcontainer
+**only if** remo started it and no other remo session for the project is still
+running. A container that was already running when remo attached (an editor,
+a `deacon exec` shell, a manual `deacon up`) is left running, and so is one
+another remo session is still using; the exit message says which. Detaching
+from Zellij, or a dropped SSH connection, never stops anything. The same holds
+on every remo host, local or remote. Limit: a non-remo client that attaches
+*after* remo started the container is not detected, so the last remo session
+out still stops it.
+
+Bookkeeping lives under `~/.local/state/remo/sessions/` on the host. A record
+left by a shell that was killed is pruned by the next session.
+
 ## Reach this machine from another one
 
 The machine you set up with `remo local setup` is the same host whether you sit

@@ -10,8 +10,21 @@
 #
 #   - a project with a devcontainer config: bring the container up (rebuilding
 #     when the config changed or .devcontainer-rebuild exists), run the user's
-#     shell - or REMO_DEVCONTAINER_CMD - inside it, stop the container on exit,
-#     and end the session;
+#     shell - or REMO_DEVCONTAINER_CMD - inside it, and end the session. On exit
+#     the container is stopped only when ALL of these hold (issue #297):
+#       1. remo started it: no container for the project was running when the
+#          first session ran `up`, and the container being stopped is one of
+#          the ids recorded then. A container that was already running (an
+#          editor, a `deacon exec` shell, a manual `up`) is never stopped here;
+#       2. no other remo session shell for the same project is still alive;
+#       3. the container engine could be queried (if not, nothing is stopped).
+#     Otherwise it is left running and the exit says why. Bookkeeping lives in
+#     <state>/sessions/<hash of project dir>/: one `pid-N` file per live session
+#     shell, an `owner` file holding the ids of the containers remo started, and a
+#     mkdir lock held only around the register/check and check/stop steps. A
+#     shell killed without running its exit path leaves a stale `pid-N` that the
+#     next session removes (kill -0); a reused pid only ever errs towards
+#     leaving the container running.
 #   - any other project: the user's login shell, in the project directory.
 #
 # Sessions created before the upgrade still start the user's login shell; the
@@ -63,6 +76,71 @@ if [[ ! -d "$_project_dir/.devcontainer" ]] && [[ ! -f "$_project_dir/.devcontai
 fi
 cd "$_project_dir" || login_shell
 
+# --- session bookkeeping (see the header) ---------------------------------
+_sess_dir="${REMO_STATE_DIR:-$HOME/.local/state/remo}/sessions/$(printf '%s' "$_project_dir" | remo_sha256)"
+_sess_locked=0
+_sess_registered=0
+_others=0
+
+# mkdir is atomic on every filesystem and on macOS. The holder's pid is kept so
+# a lock left by a killed shell can be broken. Returns 1 after ~10s.
+sess_lock() {
+    local i=0 holder
+    mkdir -p "$_sess_dir" 2>/dev/null || return 1
+    while ! mkdir "$_sess_dir/lock" 2>/dev/null; do
+        holder="$(cat "$_sess_dir/lock/pid" 2>/dev/null || true)"
+        if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
+            rm -rf "$_sess_dir/lock"
+            continue
+        fi
+        i=$((i + 1))
+        if [[ "$i" -ge 100 ]]; then
+            # Still no live holder after the wait: an empty or dead record.
+            if [[ -z "$holder" ]] || ! kill -0 "$holder" 2>/dev/null; then
+                rm -rf "$_sess_dir/lock"
+                mkdir "$_sess_dir/lock" 2>/dev/null || return 1
+                break
+            fi
+            return 1
+        fi
+        sleep 0.1
+    done
+    printf '%s\n' "$$" >"$_sess_dir/lock/pid" 2>/dev/null || true
+    _sess_locked=1
+    return 0
+}
+
+sess_unlock() {
+    if [[ "$_sess_locked" -eq 1 ]]; then
+        rm -rf "$_sess_dir/lock"
+        _sess_locked=0
+    fi
+}
+
+# Count the OTHER live session shells into _others; drop records of dead ones.
+sess_count_others() {
+    local f pid
+    _others=0
+    for f in "$_sess_dir"/pid-*; do
+        [[ -e "$f" ]] || continue
+        pid="${f##*/pid-}"
+        [[ "$pid" == "$$" ]] && continue
+        if kill -0 "$pid" 2>/dev/null; then
+            _others=$((_others + 1))
+        else
+            rm -f "$f"
+        fi
+    done
+}
+
+sess_cleanup() {
+    if [[ "$_sess_registered" -eq 1 ]]; then
+        rm -f "$_sess_dir/pid-$$"
+    fi
+    sess_unlock
+}
+trap sess_cleanup EXIT
+
 # A devcontainer needs a running container engine. Without one the runtime fails
 # with a raw error and the pane closes; say how to start it and leave the user in
 # a working shell instead (FR-018).
@@ -107,6 +185,19 @@ if [[ -f "$_project_dir/.devcontainer-rebuild" ]]; then
     rm -f "$_project_dir/.devcontainer-rebuild"
 fi
 
+# Register this shell, then record whether the project's container was already
+# running BEFORE `up`, under the lock so a session that is exiting cannot stop
+# the container between this check and our registration.
+_was_running=unknown
+sess_lock || true
+if mkdir -p "$_sess_dir" 2>/dev/null && : >"$_sess_dir/pid-$$" 2>/dev/null; then
+    _sess_registered=1
+fi
+if _running_ids="$(docker ps -q --filter "label=devcontainer.local_folder=$_project_dir" 2>/dev/null)"; then
+    if [[ -n "$_running_ids" ]]; then _was_running=yes; else _was_running=no; fi
+fi
+sess_unlock
+
 echo "Starting devcontainer for $ZELLIJ_SESSION_NAME..."
 # shellcheck disable=SC2086  # the extra args and rebuild flag are word lists
 if ! {{ devcontainer_cli_bin }} up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} $_rebuild_flag; then
@@ -119,6 +210,15 @@ fi
 
 # Store current hash after successful start
 echo "$_current_hash" > "$_hash_file"
+
+# remo started this container (or recreated one it already owned, on a rebuild):
+# record its id(s), so the last remo session out stops exactly those and never a
+# container someone else created later under the same folder label.
+if [[ "$_was_running" == "no" ]] || { [[ -n "$_rebuild_flag" ]] && [[ -f "$_sess_dir/owner" ]]; }; then
+    docker ps -q --filter "label=devcontainer.local_folder=$_project_dir" \
+        >"$_sess_dir/owner" 2>/dev/null || true
+    # An empty record would mean "owns nothing", the safe reading.
+fi
 
 echo ""
 echo "Entering devcontainer (exit to return to host shell)..."
@@ -155,7 +255,8 @@ fi
 unset _exec_rc
 unset _exec_cmd _bash_flags
 
-# After exiting devcontainer, stop the container(s) to free resources.
+# After exiting devcontainer: stop the container(s) only if remo started them
+# and this was the last remo session for the project (see the header).
 #
 # `docker ps -q` prints one id PER LINE. This used to capture them into a scalar
 # and pass the whole capture as ONE quoted argument - a newline-joined string
@@ -170,15 +271,45 @@ unset _exec_cmd _bash_flags
 # is the safe emptiness check. See the docstring of
 # tests/unit/test_ansible_templates.py.
 echo ""
-echo "Stopping devcontainer..."
-mapfile -t _container_ids < <(docker ps -q --filter "label=devcontainer.local_folder=$_project_dir")
-if [[ -n "${_container_ids[*]}" ]]; then
-    # Reported rather than silenced: a stop that fails while claiming success is
-    # what hid this bug in the first place.
-    if ! docker stop "${_container_ids[@]}" >/dev/null 2>&1; then
-        echo "Warning: could not stop container(s): ${_container_ids[*]}" >&2
+_stop_ok=0
+if sess_lock; then
+    # Unregister first, then look at who is left.
+    rm -f "$_sess_dir/pid-$$"
+    sess_count_others
+    if [[ "$_others" -gt 0 ]]; then
+        echo "Leaving the devcontainer running: $_others other remo session(s) are still using it."
+    elif [[ "$_was_running" == "unknown" && ! -f "$_sess_dir/owner" ]]; then
+        echo "Leaving the devcontainer running: the container engine could not be queried."
+    elif [[ ! -f "$_sess_dir/owner" ]]; then
+        echo "Leaving the devcontainer running: remo did not start it."
+    else
+        _stop_ok=1
+    fi
+else
+    echo "Leaving the devcontainer running: could not check for other remo sessions."
+fi
+if [[ "$_stop_ok" -eq 1 ]]; then
+    echo "Stopping devcontainer..."
+    mapfile -t _running_ids < <(docker ps -q --filter "label=devcontainer.local_folder=$_project_dir")
+    _container_ids=()
+    for _id in "${_running_ids[@]}"; do
+        if grep -qxF "$_id" "$_sess_dir/owner" 2>/dev/null; then
+            _container_ids+=("$_id")
+        fi
+    done
+    if [[ -n "${_container_ids[*]}" ]]; then
+        # Reported rather than silenced: a stop that fails while claiming success is
+        # what hid this bug in the first place.
+        if docker stop "${_container_ids[@]}" >/dev/null 2>&1; then
+            rm -f "$_sess_dir/owner"
+        else
+            echo "Warning: could not stop container(s): ${_container_ids[*]}" >&2
+        fi
+    else
+        rm -f "$_sess_dir/owner"
     fi
 fi
+sess_unlock
 
 # Exit the zellij session to return to project menu
 exit 0

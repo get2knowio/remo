@@ -91,7 +91,13 @@ class TestEveryContainerIsStopped:
         )
         fake.chmod(0o755)
 
-        script = f"_project_dir=/home/dev/projects/demo\n{_stop_snippet()}\n"
+        # The block only stops ids recorded in the session's owner file (#297).
+        sess_dir = tmp_path / "sess"
+        sess_dir.mkdir()
+        (sess_dir / "owner").write_text("".join(f"{i}\n" for i in ids), encoding="utf-8")
+        script = (
+            f"_project_dir=/home/dev/projects/demo\n_sess_dir={sess_dir}\n{_stop_snippet()}\n"
+        )
         assert BASH is not None
         result = subprocess.run(
             [BASH, "-c", script],

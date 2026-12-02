@@ -281,6 +281,10 @@ Skip the menu and land directly in a project (devcontainer auto-launches):
 remo shell -p my-app
 ```
 
+When a session ends, remo stops the project's devcontainer only if remo started it
+and no other remo session is still using it; a container that was already running
+is left alone. Details: [docs/local.md](docs/local.md#when-remo-stops-the-devcontainer).
+
 Run a one-shot command inside the project's devcontainer instead of opening
 a shell — quote the command as a single string:
 

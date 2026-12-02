@@ -140,7 +140,9 @@ def test_devcontainer_project_outside_projects_dir_up_then_exec(session: Session
     assert result.returncode == 0, result.stderr
     calls = session.calls()
     assert calls[0] == "docker info"  # the engine is checked before anything starts
-    assert calls[1] == f"devcontainer up --workspace-folder {proj} --x [REMO_SESSION_SHELL=1]"
+    # whether the container already runs is recorded before `up` (#297)
+    assert calls[1].startswith("docker ps -q --filter label=devcontainer.local_folder=")
+    assert calls[2] == f"devcontainer up --workspace-folder {proj} --x [REMO_SESSION_SHELL=1]"
     exec_call = next(c for c in calls if c.startswith("devcontainer exec"))
     assert f"--workspace-folder {proj}" in exec_call
     assert "REMO_PROJECT=demo" in exec_call and "/bin/bash -c " in exec_call
