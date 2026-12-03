@@ -183,5 +183,5 @@ project by project:
 - Sessions that start in a plain shell instead of the devcontainer — start the
   container engine; `remo shell` prints the hint.
 
-See also: [README](../README.md), [web console](web-session-interface.md)
+See also: [README](../README.md), [web console](web-session-interface.md) (deprecated)
 (the local host is never part of it).

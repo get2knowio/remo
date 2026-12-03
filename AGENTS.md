@@ -546,6 +546,11 @@ Only the newest three entries live here — `update-agent-context.sh` discards t
 
 
 <!-- MANUAL ADDITIONS START -->
+**The in-repo web console is deprecated and frozen** (`web` extra, `src/remo_cli/web/`, `frontend/`,
+`remo web ...`, the `remo-web` image): no new features, only fixes for security problems and
+breakage. It will be removed in a future release, once a browser IDE works for projects on any
+remo host (`remo ide` is planned, not built) and nothing else depends on it. Do not start new web
+work; see `docs/web-session-interface.md`.
 
 <!-- SPECKIT START -->
 For additional context about technologies to be used, project structure,

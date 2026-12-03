@@ -1,3 +1,7 @@
+> **Deprecated and frozen.** This is the original input for a feature that is now frozen: no new
+> web console work. See [web-session-interface.md](web-session-interface.md) for the notice and the
+> conditions for removal. Do not use this document as a prompt for new web features.
+
 # Speckit Specify Input: Remo Web Session Interface
 
 Use the contents of this document as the feature description for Speckit's
