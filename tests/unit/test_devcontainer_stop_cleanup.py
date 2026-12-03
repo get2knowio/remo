@@ -21,10 +21,8 @@ first test here executes the real snippet against a fake `docker` and checks wha
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
-import textwrap
 from pathlib import Path
 
 import pytest
@@ -41,20 +39,24 @@ BASH = shutil.which("bash")
 
 
 def _stop_snippet() -> str:
-    """The cleanup block, dedented, straight from the playbook.
+    """The session-bookkeeping helpers plus the exit block, from the RENDERED script.
 
-    Anchored on the user-visible "Stopping devcontainer..." line rather than on
-    any implementation detail, so a rewrite that is still broken is *found and
-    executed* rather than silently skipped. Anchoring on `mapfile` made these
-    tests fail for the wrong reason — extraction missing, not behaviour wrong —
-    which is a false negative waiting to become a false positive.
+    Anchored on user-visible markers rather than implementation details, so a
+    rewrite that is still broken is *found and executed* rather than silently
+    skipped (a missing extraction would be a false negative).
     """
-    text = SESSION_SHELL.read_text(encoding="utf-8")
-    match = re.search(
-        r'^( *)echo "Stopping devcontainer\.\.\."\n.*?\n\1fi$', text, re.S | re.M
-    )
-    assert match, "the container-stop cleanup block was not found in remo-session-shell.sh.j2"
-    return textwrap.dedent(match.group(0))
+    from tests.unit.test_session_shell import render
+
+    text = render("remo-session-shell.sh.j2")
+    start = text.index("# --- session bookkeeping")
+    end = text.index("trap sess_cleanup EXIT")
+    helpers = text[start:end]
+    tail_start = text.index("_stop_ids=()")
+    tail_end = text.index("# Exit the zellij session")
+    assert 0 < start < end < tail_start < tail_end
+    # The helpers compute the session directory (needs remo-lib's sha helper);
+    # the caller overrides _sess_dir/_state_root between the two halves.
+    return helpers + "\n@@OVERRIDES@@\n" + text[tail_start:tail_end]
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not available")
@@ -80,8 +82,13 @@ class TestEveryContainerIsStopped:
             + "".join(f'  echo "{i}"\n' for i in ids)
             + "  exit 0\n"
             "fi\n"
+            'if [ "$1" = "inspect" ]; then\n'
+            '  case "$3" in *StartedAt*) echo T1 ;; *) echo 0 ;; esac\n'
+            "  exit 0\n"
+            "fi\n"
             'if [ "$1" = "stop" ]; then\n'
             "  shift\n"
+            '  [ "$1" = "-t" ] && shift 2\n'
             f'  printf "%s" "$#" >"{argc_file}"\n'
             f'  for a in "$@"; do printf "%s\\n" "$a" >>"{args_file}"; done\n'
             "  exit 0\n"
@@ -91,7 +98,16 @@ class TestEveryContainerIsStopped:
         )
         fake.chmod(0o755)
 
-        script = f"_project_dir=/home/dev/projects/demo\n{_stop_snippet()}\n"
+        # The block only stops containers recorded in the owner file (#297).
+        sess_dir = tmp_path / "sess"
+        sess_dir.mkdir()
+        (sess_dir / "owner").write_text("".join(f"{i} T1\n" for i in ids), encoding="utf-8")
+        overrides = f"_sess_dir={sess_dir}\n_state_root={tmp_path}/state\n"
+        script = (
+            "remo_sha256() { echo hash; }\n_project_dir=/home/dev/projects/demo\n"
+            + _stop_snippet().replace("@@OVERRIDES@@", overrides)
+            + "\n"
+        )
         assert BASH is not None
         result = subprocess.run(
             [BASH, "-c", script],
@@ -146,7 +162,7 @@ class TestFailureIsReportedNotSwallowed:
         """`|| true` is what let a broken stop look successful. The replacement
         stays non-fatal — a failed cleanup must not break the user's shell exit —
         but it says so."""
-        snippet = _stop_snippet()
+        snippet = _stop_snippet().split("@@OVERRIDES@@")[1]
         assert "|| true" not in snippet, (
             "a bare `|| true` hides exactly the failure this block got wrong"
         )

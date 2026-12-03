@@ -81,6 +81,10 @@ when it has one, otherwise in your login shell in the project folder. The
 devcontainer is started by a Zellij session shell (`remo-session-shell`), not by
 a `.bashrc` block, which is why no rc file needs to change.
 
+When the session ends, remo stops the devcontainer only under the rules in
+[When remo stops a project's devcontainer](../README.md#when-remo-stops-a-projects-devcontainer),
+which apply to every remo host alike.
+
 ## Reach this machine from another one
 
 The machine you set up with `remo local setup` is the same host whether you sit

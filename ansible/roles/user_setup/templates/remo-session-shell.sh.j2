@@ -10,8 +10,30 @@
 #
 #   - a project with a devcontainer config: bring the container up (rebuilding
 #     when the config changed or .devcontainer-rebuild exists), run the user's
-#     shell - or REMO_DEVCONTAINER_CMD - inside it, stop the container on exit,
-#     and end the session;
+#     shell - or REMO_DEVCONTAINER_CMD - inside it, and end the session. On exit
+#     the container is stopped only when ALL of these hold (issue #297):
+#       1. remo started it: no container for the project was running when the
+#          first session ran `up`, and the running container has the same id AND
+#          start time as the one recorded then (so a container that was stopped
+#          and started again by someone else is not ours any more);
+#       2. no other remo session shell for the same project is still alive;
+#       3. nothing else has a session in it: no `exec` session is open in the
+#          container, and neither marker file exists:
+#            <project>/.devcontainer-keep-running   (this project)
+#            <state>/keep-running                   (every project on this host)
+#          Create a marker where the container itself runs a long-lived server
+#          (a browser IDE, say) that an exec check cannot see;
+#       4. the container engine could be queried (if not, nothing is stopped).
+#     Otherwise it is left running and the exit says why. Closing a pane,
+#     `zellij kill-session`, a dropped connection and a host shutdown never stop
+#     the container. Bookkeeping lives in
+#     <state>/sessions/<host>-<hash of project dir>/: one `pid-N` file per live
+#     session shell, an `owner` file with the `id StartedAt` of each container
+#     remo started, and a mkdir lock held only around the register/check and
+#     check/stop steps. A shell killed without running its exit path leaves a
+#     stale `pid-N` that the next session removes (kill -0); a reused pid only
+#     ever errs towards leaving the container running; a lock whose holder died,
+#     or that is over 2 minutes old, is broken.
 #   - any other project: the user's login shell, in the project directory.
 #
 # Sessions created before the upgrade still start the user's login shell; the
@@ -63,6 +85,114 @@ if [[ ! -d "$_project_dir/.devcontainer" ]] && [[ ! -f "$_project_dir/.devcontai
 fi
 cd "$_project_dir" || login_shell
 
+# --- session bookkeeping (see the header) ---------------------------------
+# NOTE: the bash array-length form (dollar, brace, hash) is deliberately avoided
+# in this file. Ansible templates it through Jinja2, which reads a brace-hash
+# sequence as a comment opener and swallows everything after it; star expansion
+# is the safe emptiness check. The same goes for Go-template braces: they sit in
+# raw blocks. See the docstring of tests/unit/test_ansible_templates.py.
+_state_root="${REMO_STATE_DIR:-$HOME/.local/state/remo}"
+# The host name keeps a home directory shared between hosts from mixing records
+# (pids mean nothing on another host).
+# On macOS `hostname` follows the network, so use the stable LocalHostName there.
+_sess_host=""
+if [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+    _sess_host="$(scutil --get LocalHostName 2>/dev/null | tr -cd 'A-Za-z0-9.-')"
+fi
+[[ -n "$_sess_host" ]] || _sess_host="$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9.-')"
+_sess_dir="$_state_root/sessions/$_sess_host-$(printf '%s' "$_project_dir" | remo_sha256)"
+_sess_locked=0
+_sess_registered=0
+_others=0
+
+# mkdir is atomic on every filesystem and on macOS. The holder's pid is kept so
+# a lock left by a killed shell can be broken, and a lock older than 2 minutes is
+# broken whatever its pid says (a dead holder's pid may have been reused). A
+# stale lock is renamed aside before it is removed, so two waiters breaking it at
+# once cannot both delete a lock a third has just taken, except in the instant
+# between the age check and the rename. Waits up to $1 seconds, then returns 1.
+sess_lock() {
+    local tries=$(($1 * 10)) i=0 holder stale
+    mkdir -p "$_sess_dir" 2>/dev/null || return 1
+    while ! mkdir "$_sess_dir/lock" 2>/dev/null; do
+        holder="$(cat "$_sess_dir/lock/pid" 2>/dev/null || true)"
+        stale=0
+        if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
+            stale=1
+        elif [[ -n "$(find "$_sess_dir/lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]]; then
+            stale=1
+        fi
+        if [[ "$stale" -eq 1 ]]; then
+            if mv "$_sess_dir/lock" "$_sess_dir/lock.stale.$$" 2>/dev/null; then
+                rm -rf "$_sess_dir/lock.stale.$$"
+            fi
+            continue
+        fi
+        i=$((i + 1))
+        [[ "$i" -ge "$tries" ]] && return 1
+        sleep 0.1
+    done
+    printf '%s\n' "$$" >"$_sess_dir/lock/pid" 2>/dev/null || true
+    _sess_locked=1
+    return 0
+}
+
+sess_unlock() {
+    if [[ "$_sess_locked" -eq 1 ]]; then
+        rm -rf "$_sess_dir/lock"
+        _sess_locked=0
+    fi
+}
+
+# Count the OTHER live session shells into _others; drop records of dead ones.
+sess_count_others() {
+    local f pid
+    _others=0
+    for f in "$_sess_dir"/pid-*; do
+        [[ -e "$f" ]] || continue
+        pid="${f##*/pid-}"
+        [[ "$pid" == "$$" ]] && continue
+        if kill -0 "$pid" 2>/dev/null; then
+            _others=$((_others + 1))
+        else
+            rm -f "$f"
+        fi
+    done
+}
+
+# Print "id StartedAt" for each running container of this project. Returns 1 when
+# the engine cannot be queried (the caller must then treat the answer as unknown).
+sess_container_records() {
+    local ids id started
+    ids="$(docker ps -q --filter "label=devcontainer.local_folder=$_project_dir" 2>/dev/null)" || return 1
+    for id in $ids; do
+        started="$(docker inspect --format '{% raw %}{{.State.StartedAt}}{% endraw %}' "$id" 2>/dev/null)" || return 1
+        [[ -n "$started" ]] || return 1
+        printf '%s %s\n' "$id" "$started"
+    done
+    return 0
+}
+
+# Succeeds (meaning "in use") when any given container has an open exec session
+# - an editor, a `deacon exec` shell, Claude Code - or when that cannot be told.
+sess_has_exec_sessions() {
+    local id n
+    for id in "$@"; do
+        n="$(docker inspect --format '{% raw %}{{len .ExecIDs}}{% endraw %}' "$id" 2>/dev/null)" || return 0
+        [[ "$n" =~ ^[0-9]+$ ]] || return 0
+        [[ "$n" -gt 0 ]] && return 0
+    done
+    return 1
+}
+
+sess_cleanup() {
+    if [[ "$_sess_registered" -eq 1 ]]; then
+        rm -f "$_sess_dir/pid-$$"
+    fi
+    sess_unlock
+}
+trap sess_cleanup EXIT
+
 # A devcontainer needs a running container engine. Without one the runtime fails
 # with a raw error and the pane closes; say how to start it and leave the user in
 # a working shell instead (FR-018).
@@ -107,6 +237,19 @@ if [[ -f "$_project_dir/.devcontainer-rebuild" ]]; then
     rm -f "$_project_dir/.devcontainer-rebuild"
 fi
 
+# Register this shell, then record whether the project's container was already
+# running BEFORE `up`, under the lock so a session that is exiting cannot stop
+# the container between this check and our registration.
+_was_running=unknown
+sess_lock 60 || true
+if mkdir -p "$_sess_dir" 2>/dev/null && : >"$_sess_dir/pid-$$" 2>/dev/null; then
+    _sess_registered=1
+fi
+if _running_ids="$(docker ps -q --filter "label=devcontainer.local_folder=$_project_dir" 2>/dev/null)"; then
+    if [[ -n "$_running_ids" ]]; then _was_running=yes; else _was_running=no; fi
+fi
+sess_unlock
+
 echo "Starting devcontainer for $ZELLIJ_SESSION_NAME..."
 # shellcheck disable=SC2086  # the extra args and rebuild flag are word lists
 if ! {{ devcontainer_cli_bin }} up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} $_rebuild_flag; then
@@ -119,6 +262,14 @@ fi
 
 # Store current hash after successful start
 echo "$_current_hash" > "$_hash_file"
+
+# remo started this container (or recreated one it already owned, on a rebuild):
+# record its id and start time, so the last remo session out stops exactly that
+# container and never one someone else created or restarted since.
+if [[ "$_was_running" == "no" ]] || { [[ -n "$_rebuild_flag" ]] && [[ -f "$_sess_dir/owner" ]]; }; then
+    sess_container_records >"$_sess_dir/owner" 2>/dev/null || : >"$_sess_dir/owner"
+    # An empty record means "owns nothing", the safe reading.
+fi
 
 echo ""
 echo "Entering devcontainer (exit to return to host shell)..."
@@ -155,7 +306,8 @@ fi
 unset _exec_rc
 unset _exec_cmd _bash_flags
 
-# After exiting devcontainer, stop the container(s) to free resources.
+# After exiting devcontainer: stop the container(s) only if remo started them
+# and this was the last remo session for the project (see the header).
 #
 # `docker ps -q` prints one id PER LINE. This used to capture them into a scalar
 # and pass the whole capture as ONE quoted argument - a newline-joined string
@@ -170,15 +322,57 @@ unset _exec_cmd _bash_flags
 # is the safe emptiness check. See the docstring of
 # tests/unit/test_ansible_templates.py.
 echo ""
-echo "Stopping devcontainer..."
-mapfile -t _container_ids < <(docker ps -q --filter "label=devcontainer.local_folder=$_project_dir")
-if [[ -n "${_container_ids[*]}" ]]; then
-    # Reported rather than silenced: a stop that fails while claiming success is
-    # what hid this bug in the first place.
-    if ! docker stop "${_container_ids[@]}" >/dev/null 2>&1; then
-        echo "Warning: could not stop container(s): ${_container_ids[*]}" >&2
+_stop_ids=()
+_stop_reason=""
+if sess_lock 60; then
+    # Unregister first, then look at who is left.
+    rm -f "$_sess_dir/pid-$$"
+    sess_count_others
+    if [[ "$_others" -gt 0 ]]; then
+        _stop_reason="$_others other remo session(s) are still using it"
+    elif [[ -e "$_project_dir/.devcontainer-keep-running" ]]; then
+        _stop_reason="$_project_dir/.devcontainer-keep-running exists"
+    elif [[ -e "$_state_root/keep-running" ]]; then
+        _stop_reason="$_state_root/keep-running exists"
+    elif [[ ! -s "$_sess_dir/owner" ]]; then
+        _stop_reason="remo did not start it"
+    elif ! _records="$(sess_container_records)"; then
+        # The owner record is kept: a later exit can still act on it.
+        _stop_reason="the container engine could not be queried"
+    else
+        while IFS= read -r _rec; do
+            [[ -n "$_rec" ]] || continue
+            if grep -qxF "$_rec" "$_sess_dir/owner" 2>/dev/null; then
+                _stop_ids+=("${_rec%% *}")
+            fi
+        done <<<"$_records"
+        if [[ -z "${_stop_ids[*]}" ]]; then
+            # Gone, or restarted/recreated by someone else: no longer remo's.
+            rm -f "$_sess_dir/owner"
+            _stop_reason="remo did not start the container that is running"
+        elif sess_has_exec_sessions "${_stop_ids[@]}"; then
+            _stop_ids=()
+            _stop_reason="another client has a session in it"
+        fi
     fi
+else
+    _stop_reason="could not check for other remo sessions"
 fi
+if [[ -n "${_stop_ids[*]}" ]]; then
+    echo "Stopping devcontainer..."
+    # Reported rather than silenced: a stop that fails while claiming success is
+    # what hid this bug in the first place. -t 10 is explicit so the lock wait
+    # (60s) always outlasts the stop. `docker ps -q` prints one id PER LINE: the
+    # ids are an array, one argument each, never one newline-joined string.
+    if docker stop -t 10 "${_stop_ids[@]}" >/dev/null 2>&1; then
+        rm -f "$_sess_dir/owner"
+    else
+        echo "Warning: could not stop container(s): ${_stop_ids[*]}" >&2
+    fi
+elif [[ -n "$_stop_reason" ]]; then
+    echo "Leaving the devcontainer running: $_stop_reason."
+fi
+sess_unlock
 
 # Exit the zellij session to return to project menu
 exit 0

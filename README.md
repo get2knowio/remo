@@ -281,6 +281,8 @@ Skip the menu and land directly in a project (devcontainer auto-launches):
 remo shell -p my-app
 ```
 
+See [When remo stops a project's devcontainer](#when-remo-stops-a-projects-devcontainer).
+
 Run a one-shot command inside the project's devcontainer instead of opening
 a shell — quote the command as a single string:
 
@@ -308,6 +310,51 @@ remo shell -p my-app --detach --exec \
 ```
 
 Then on your phone, open claude.ai/code and pick the session by name.
+
+
+### When remo stops a project's devcontainer
+
+The rule is the same on every remo host. When a session's shell exits (`exit`, a
+one-shot `--exec` finishing, or the command failing), remo stops the project's
+devcontainer **only if all of these hold**:
+
+1. remo started it: it was not running when the first remo session attached, and
+   it is still the same container instance (same id and start time). A
+   container that was already running (an editor, a manual `deacon up`) is never
+   stopped by remo, and neither is one someone stopped and started again.
+2. No other remo session for the project is still open.
+3. Nothing else has a session in it: no `exec` session is open in the container
+   (an editor, `deacon exec`, a Claude Code session), and neither keep-running
+   marker exists (below). If remo cannot tell, it leaves the container running.
+
+Otherwise the container stays up and the exit says why. Closing a pane,
+`zellij kill-session`, a dropped connection and a host shutdown never stop the
+container, so a container remo started can outlive its sessions; the next remo
+session that finishes as the last one stops it.
+
+**Keep-running markers.** An exec check cannot see a server that the container
+itself starts (a browser IDE, a dev server run by `postStartCommand`). On a host
+or project that runs one, create a marker; remo then never stops the container
+on exit:
+
+```bash
+# this project only (run on the host, in the project's folder)
+touch .devcontainer-keep-running
+# every project on this host
+mkdir -p ~/.local/state/remo && touch ~/.local/state/remo/keep-running
+```
+
+Known limitation: Docker removes an exec from `ExecIDs` before `docker exec`
+returns, and native `podman exec` removes its session on exit, but when the
+`docker` CLI talks to Podman's Docker-compatible API a finished exec session
+stays listed for about five minutes. On such a host the check usually sees
+remo's own just-finished session and leaves the container running, so
+remo-started containers are not stopped on exit there. This errs towards leaving
+the container up.
+
+Delete the file to go back to the default. Bookkeeping lives in
+`~/.local/state/remo/sessions/` on the host; records left by a killed shell are
+cleaned up by the next session.
 
 ### Resume After a Dropped Connection
 
