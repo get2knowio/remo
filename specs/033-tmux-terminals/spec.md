@@ -6,7 +6,7 @@
 
 **Status**: Draft
 
-**Input**: Owner decision of 2026-12-05: "let's make the switch to tmux globally". remo replaces Zellij with tmux everywhere it manages a project's session. A project still has one session, and `remo shell` from anywhere still lands in that same session with work still running. A session can now hold several terminals; however many were open are all still open and running when the person comes back, from any surface. Over ssh the terminals show as tabs (no bar with one terminal, a one-line tab bar with two or more); in the browser editor (a later spec) the editor's own terminal panel is the list of the session's terminals. The design must leave room for a future status bar at the bottom (git information and the like, as in VS Code's status bar), without building it now.
+**Input**: Owner decision of 2026-12-05: "let's make the switch to tmux globally". remo replaces Zellij with tmux everywhere it manages a project's session. A project still has one session, and `remo shell` from anywhere still lands in that same session with work still running. A session can now hold several terminals; however many were open are all still open and running when the person comes back, from any surface. Over ssh the terminals show as tabs (no bar with one terminal, a one-line tab bar with two or more); in the browser editor (a later spec) the editor's own terminal panel is the list of the session's terminals. The design must leave room for a future status bar at the bottom (git information and the like, as in VS Code's status bar), without building it now. Owner addition at approval (decision D159, 2026-12-05): "can we also add help text to our status row to show the key combo to detach? And if it's possible in tmux, can we also make that clickable?" So the status row exists from the start, with a clickable detach hint; only the richer project status stays future.
 
 This spec is the foundation, and is usable on its own over ssh. Spec 032 is rewritten in the same change as the editor in the browser, built second, on top of this one; see [Relation to other specs](#relation-to-other-specs).
 
@@ -85,10 +85,13 @@ anywhere. How `remo local` obtains tmux is still open
   (OQ-2, decided).
 - **Reserved key**: the one key combination that remo's tmux keeps for itself,
   instead of passing it to the program in the terminal.
-- **Tab bar**: a one-line list of the session's terminals, shown to ssh viewers
-  when the session has two or more terminals.
-- **Status bar** (future, not built here): a line of project information (git
-  branch, changes and so on) at the bottom of the ssh view.
+- **Status row**: the one line remo's tmux shows at the bottom of every ssh
+  view. It always carries the detach hint, and, with two or more terminals,
+  the tabs.
+- **Tabs** (or **tab bar**): the list of the session's terminals in the status
+  row, shown when the session has two or more terminals.
+- **Project status** (future, not built here): project information (git
+  branch, changes and so on) added later to the same status row.
 - **Stop rule**: the "last one out stops it" rule that `remo-session-shell`
   applies to a dev container remo started (pull request #303).
 - **Exec session**: a process started inside a running container from outside
@@ -277,14 +280,22 @@ Settled by the owner (requirements, not questions):
 - A session can hold several terminals; however many were open are all still
   open and running when the person comes back, from any surface; each surface
   shows them natively (ssh: tabs; the browser editor: its own terminal panel).
-- Over ssh: with one terminal nothing changes from today (no bar, no
-  additional key); with two or more, a one-line tab bar.
+- Over ssh: one status row at the bottom, always, carrying a hint of the
+  detach key; with two or more terminals the tabs appear in that same row
+  (decision D159, 2026-12-05, replacing the earlier "with one terminal
+  nothing changes"). The detach hint and each tab are clickable where the
+  pinned tmux supports it.
+- **Detach key** (decided 2026-12-05): `Ctrl ]` then `d`; `Ctrl d` now reaches
+  the program.
+- **Release** (decided 2026-12-05): 5.0.0 ships as it is; this switch ships as
+  6.0.0.
 - **A terminal lives until someone ends it.** The dev container stays up while
   any terminal exists. Ending a terminal from any surface ends it everywhere,
   with a confirmation when something other than the shell is running in it (in
   the editor: its trash icon). Closing a browser tab, the editor or an ssh
   connection ends nothing.
-- Leave room for a future status bar at the bottom, consistent across tabs.
+- Leave room for richer project status (git information and the like) in the
+  same row later, consistent across tabs.
 - No separate plain browser view (OQ-2, decided); the browser view is the
   editor (spec 032).
 - Security rules unchanged: no dev container is given a host multiplexer socket
@@ -326,29 +337,14 @@ The spec is written with each recommendation in place, so it reads as a whole;
   into `~/.local/share/remo/`. That is remo's own file in the person's home,
   not system software, but spec 029 said remo never installs anything locally,
   so the owner should confirm.
-- **OQ-4: The detach key.** The owner asked that nothing change with one
-  terminal. Today one key is reserved (`Ctrl d`, detach). After this change
-  one key is still reserved, but it is `Ctrl ]`, and detach becomes `Ctrl ]`
-  then `d` (FR-012). That frees `Ctrl d` for programs (end of input in shells,
-  Python, `cat`, scrolling in vim and less), which today never receive it.
-  The cost: people's habit of pressing `Ctrl d` to detach will now end the
-  shell, and so the terminal. *Recommendation:* make the change, with a notice
-  shown at attach for the first weeks after the upgrade and in the release
-  notes (FR-016). The alternative, keeping `Ctrl d` as the reserved key (so
-  detach would be `Ctrl d` then `d`), changes the gesture anyway and keeps
-  taking `Ctrl d` from programs.
-- **OQ-5: The release plan.** The switch is a breaking change and belongs in a
-  major release. remo's 5.0.0 release pull request (#256) is open and not
-  merged. The options:
-  1. Hold 5.0.0 and ship the switch in it, so one major release carries every
-     break.
-  2. Release 5.0.0 as it is and ship the switch as 6.0.0.
-  3. Release 5.0.0 now, ship tmux in 5.x as an opt-in beside Zellij, and make
-     it the only multiplexer in 6.0.0. This keeps two session code paths for a
-     while, which the owner's "globally" argues against.
-
-  *Recommendation:* option 2, because nothing here has run on a real host yet
-  and 5.0.0 should not wait on it; the owner decides.
+- **OQ-4 (decided 2026-12-05): the detach key.** `Ctrl ]` then `d`. `Ctrl d`
+  now reaches programs (end of input in shells, Python, `cat`; scrolling in
+  vim and less), which today never receive it. The habit of pressing `Ctrl d`
+  to detach will now end the shell, and so the terminal; the status row's
+  detach hint (FR-120) and the release notes (FR-016) are how people find the
+  new key.
+- **OQ-5 (decided 2026-12-05): the release.** remo 5.0.0 (release pull request
+  #256) ships as it is; this switch ships as 6.0.0, a major release.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -398,25 +394,28 @@ running and have advanced.
 
 ---
 
-### User Story 2 - With one terminal it looks like today (Priority: P1)
+### User Story 2 - With one terminal: the shell plus one row showing how to detach (Priority: P1)
 
-A person who never opens a second terminal sees what they see today: one
-full-screen shell, no bar, no frame. Every key reaches the program, except the
-one reserved key.
+A person who never opens a second terminal sees their shell and, below it, one
+status row with a short hint of the detach key ("detach: Ctrl-] d"). This is
+one row more than today. It is there because the detach key is new
+(`Ctrl ]` then `d`, where today it is `Ctrl d`) and people need to find it
+without reading release notes. Every key reaches the program, except the one
+reserved key.
 
-**Why this priority**: the owner asked that nothing change for a single
-terminal; most sessions have one.
+**Why this priority**: most sessions have one terminal, and the detach key is
+the change every person meets first.
 
-**Independent Test**: attach to a session with one terminal; take a screenshot
-and compare with today's (no tab bar, no status line, no border); press the keys
-of SC-006 into a raw key reader (`stty raw -echo; od -c`) and check each one
-arrives.
+**Independent Test**: attach to a session with one terminal; the window shows
+the shell and one row at the bottom with the detach hint, and no border; press
+the keys of User Story 2, scenario 2 into a raw key reader
+(`stty raw -echo; od -c`) and check each one arrives; click the hint.
 
 **Acceptance Scenarios**:
 
 1. **Given** a session with one terminal, **When** the person attaches over ssh,
-   **Then** the terminal fills the whole window: no tab bar, no status line, no
-   pane border.
+   **Then** the window shows the terminal and exactly one row at the bottom
+   carrying the detach hint; no tabs, no pane border.
 2. **Given** that terminal runs a raw key reader, **When** the person presses
    `Ctrl d`, `Ctrl b`, `Ctrl a`, `Ctrl \`, `Ctrl Space`, `Ctrl z`, `Ctrl c`,
    `Alt x`, `Alt Left`, `F1` and clicks the mouse in a program that asked for
@@ -427,46 +426,52 @@ arrives.
    back at the project menu if they came from it, otherwise back on the
    workstation, and the terminal keeps running.
 5. **Given** a shell in the terminal, **When** the person presses `Ctrl d` at an
-   empty prompt, **Then** the shell ends and the terminal ends with it (today
-   this detaches instead; see OQ-4).
+      empty prompt, **Then** the shell ends and the terminal ends with it (today
+   this detaches instead; decided 2026-12-05).
+6. **Given** the mouse setting is on (the default, FR-123), **When** the person
+   clicks (or, in a phone's ssh app, taps) the detach hint, **Then** they are
+   detached exactly as with `Ctrl ]` then `d`.
+7. **Given** the mouse setting is turned off, **Then** clicking the hint does
+   nothing, the hint is still shown, and mouse selection works as in a plain
+   terminal.
 
 ---
 
 ### User Story 3 - Tabs when there are two or more terminals (Priority: P1)
 
-Over ssh, a person opens a second terminal with a key, sees a one-line tab bar,
-moves between terminals by number or in turn, and sees the bar disappear when
-they are back to one.
+Over ssh, a person opens a second terminal with a key, sees the tabs appear in
+the status row, moves between terminals by number, in turn or by clicking a
+tab, and sees the tabs disappear when they are back to one.
 
 **Why this priority**: it is how ssh shows several terminals, as the owner
 decided.
 
-**Independent Test**: on a one-terminal session, press `Ctrl ]` then `c`; a tab
-bar appears showing `1 2`; switch with `Ctrl ]` then `1`; end terminal 2; the
-bar disappears.
+**Independent Test**: on a one-terminal session, press `Ctrl ]` then `c`; the
+status row shows `1 2` beside the detach hint; switch with `Ctrl ]` then `1`;
+click tab 2; end terminal 2; the tabs disappear and the hint stays.
 
 **Acceptance Scenarios**:
 
 1. **Given** one terminal, **When** the person presses `Ctrl ]` then `c`,
    **Then** terminal 2 opens in the same project (inside the same dev container
-   when there is one) and a one-line tab bar appears, listing both terminals
-   with the current one marked.
+      when there is one) and the tabs appear in the status row, listing both
+   terminals with the current one marked; the row is still one line.
 2. **Given** two or more terminals, **When** the person presses `Ctrl ]` then a
    digit, or `Ctrl ]` then `n` or `p`, **Then** the view switches to that
    terminal, or to the next or previous one.
-3. **Given** the mouse is enabled in the person's terminal emulator, **When**
-   they click a terminal's entry in the tab bar, **Then** the view switches to
-   it.
+3. **Given** the mouse setting is on (the default), **When** the person clicks
+   (or taps) a tab, **Then** the view switches to that terminal.
 4. **Given** two terminals, **When** one of them ends (its shell exits, or it
-   is ended from another surface), **Then** the tab bar disappears within two
-   seconds and the remaining terminal fills the window again.
+      is ended from another surface), **Then** the tabs disappear from the row
+   within two seconds and the row shows the detach hint alone.
 5. **Given** terminals 1, 2 and 3, **When** terminal 2 ends, **Then** terminals
    1 and 3 keep their numbers (numbers are never shifted while a terminal
    lives), and the next new terminal takes number 2.
-6. **Given** a terminal was named with `Ctrl ]` then `,`, **Then** the tab bar
+6. **Given** a terminal was named with `Ctrl ]` then `,`, **Then** its tab
    shows its number and name, on every ssh viewer.
-7. **Given** a viewer narrower than 60 columns, **Then** the tab bar shows
-   numbers only and never wraps onto a second line.
+7. **Given** a narrow viewer, **Then** the row stays one line: first the hint
+   shortens to the key alone (`C-] d`), then tabs show numbers only, and only
+   then are tabs truncated (FR-121).
 8. **Given** the person presses `Ctrl ]` then `?`, **Then** a short list of
    remo's keys is shown, and any key returns to the terminal.
 
@@ -658,8 +663,9 @@ the session and run it again.
    it says so, asks first in a terminal, and never recreates a running
    container without consent.
 6. **Given** a person attaches for the first time after the switch, **Then**
-   a one-line notice says that detach is now `Ctrl ]` then `d` and that `Ctrl d`
-   now reaches the program (FR-016).
+   the status row shows the detach hint (FR-120), and the release notes say
+   that detach is now `Ctrl ]` then `d` and that `Ctrl d` now reaches the
+   program (FR-016).
 
 ---
 
@@ -845,9 +851,9 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   `[` scroll back through this terminal's history (tmux's copy mode, leaving
   with `q` or `Esc`); `?` show these keys; `Ctrl ]` as in FR-011. Any other key
   after `Ctrl ]` MUST do nothing and MUST NOT reach the program.
-- **FR-013**: With a single terminal, the only visible differences from today
-  MUST be the detach key (OQ-4) and that `Ctrl d` reaches the program. No bar,
-  no border and no other key may appear.
+- **FR-013**: With a single terminal, an ssh viewer MUST show the terminal and
+  one status row (FR-120), and nothing else: no tabs, no border. This replaces
+  the earlier "with one terminal nothing changes from today" (decision D159).
 - **FR-014**: tmux's delay after `Esc` MUST be short enough that `Esc` in vim and
   `Alt` combinations behave as without a multiplexer (10 milliseconds or less).
 - **FR-015**: remo's tmux MUST pass through what modern terminal programs need,
@@ -856,22 +862,62 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   program (OSC 52, `set-clipboard`), and bracketed paste. Passthrough of other
   escape sequences (`allow-passthrough`) MUST stay off unless validation shows
   a program the owner uses needs it.
-- **FR-016**: For 30 days after a host is switched, the first attach of each
-  day MUST show one line, once, saying "remo: detach is now Ctrl ] then d;
-  Ctrl d now reaches your program" (or the final key, OQ-4). The release notes
-  MUST say the same.
+- **FR-016**: The 6.0.0 release notes MUST say that detach is now `Ctrl ]` then
+  `d`, that `Ctrl d` now reaches the program (so pressing it at a prompt ends
+  the terminal), and that the status row shows the detach key.
 
-**Tab bar**
+**Tabs**
 
-- **FR-017**: An ssh viewer MUST show no tab bar when the session has one
-  terminal, and a one-line tab bar when it has two or more, updated within two
-  seconds of a terminal being created or ended on any surface.
-- **FR-018**: The tab bar MUST list every terminal by number (and name, when
-  set), mark the one shown, fit on one line, and show numbers only when the
-  viewer is narrower than 60 columns. It MUST be at the bottom edge (see the
-  [status bar design](#future-status-bar-design-not-built-here)).
+- **FR-017**: With two or more terminals, the tabs MUST appear in the status row
+  (FR-120), in the same single row as the detach hint, not in a second row;
+  they MUST appear and disappear within two seconds of a terminal being
+  created or ended on any surface.
+- **FR-018**: The tabs MUST list every terminal by number (and name, when set)
+  and mark the one shown.
 - **FR-019**: Each viewer MUST choose its own shown terminal: two ssh viewers
   can show different terminals of one session at the same time.
+
+**The status row and the mouse**
+
+- **FR-120**: Every ssh viewer (and the deprecated web console, which uses the
+  same path) MUST show exactly one status row, at the bottom edge, whatever
+  the number of terminals. It MUST carry a short hint of the detach key
+  ("detach: Ctrl-] d", at the right end of the row). Editor viewers (spec 032)
+  MUST hide the row entirely: the editor has its own status bar and its own
+  model, in which closing the tab ends nothing.
+- **FR-121**: The row MUST stay one line at every width. When space runs out,
+  in this order: the hint shortens to the key alone (`C-] d`); tab names are
+  dropped, leaving numbers; tabs are truncated around the shown one (with a
+  marker that more exist). The hint's key MUST remain visible down to 20
+  columns.
+- **FR-122**: Where the pinned tmux supports it (3.4 or later, FR-062), the
+  detach hint MUST be clickable and detach the viewer, and each tab MUST be
+  clickable and show that terminal. The mechanism is tmux's own: the hint is
+  marked as a user range in the status format and the tabs as window ranges,
+  and a mouse binding on the status line acts on the clicked range
+  (`mouse_status_range`) (**Read**: tmux manual, STYLES and MOUSE SUPPORT;
+  CHANGES 3.3a to 3.4; the exact binding is **Inferred** until validation item
+  9). A click anywhere else on the row MUST do nothing.
+- **FR-123**: Clicks need tmux's mouse support on. remo MUST turn it on by
+  default, and MUST offer a single setting, per remo user on a host, to turn it
+  off (the plan names it). With it off the hint is still shown and keys work
+  as before; only clicking does nothing. What mouse support on means for the
+  person, stated in the documentation:
+  - tmux receives mouse events, so selecting text with the mouse for the
+    terminal emulator's own copy needs a modifier key (commonly `Shift`; on
+    macOS terminals often `Option` or `Fn`) (**Inferred**; validation item 9);
+  - the scroll wheel scrolls tmux's history of the terminal instead of the
+    emulator's (**Inferred**: the manual does not state the default wheel
+    binding);
+  - programs that ask for mouse reports (vim, htop, Claude Code) still get the
+    mouse (**Inferred** with mouse on; **Tested** with it off);
+  - on a phone's ssh app, a tap is a click.
+
+  *Why on by default:* the owner asked for the clickable hint; tmux 3.8 itself
+  now defaults to mouse on (**Read**: CHANGES 3.7c to 3.8); and tmux's history
+  is the only scroll-back a terminal has in remo's sessions, so the wheel
+  reaching it is useful. The modifier for selection is the cost, which is why
+  the setting exists.
 
 **Where tmux runs, and the remo-owned helper**
 
@@ -1019,10 +1065,23 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   the run. A unit test MUST fail when a pinned version lacks a digest for
   either architecture. (Issue #306 asks the same for deacon and Zellij; the
   Zellij part ends with this feature.)
-- **FR-062**: On local hosts the host-side tmux MUST be detected, never
-  installed, at a minimum version set by the plan from the features FR-012 to
-  FR-019 need; `remo local check` MUST report it. The container-side build
-  follows OQ-3.
+- **FR-062**: The minimum tmux version for remo's sessions is **3.4**: clickable
+  user ranges and `mouse_status_range` (FR-122) and the `keep-last` and
+  `keep-group` values of `destroy-unattached` used for per-viewer sessions
+  (FR-019) arrived in 3.4; multi-line status and status ranges in 2.9,
+  `window-size latest` in 3.1, extended keys in 3.2 (**Read**: tmux CHANGES).
+  How each host type meets it:
+  - remote hosts remo configures and every dev container on every host type:
+    remo's own pinned build (FR-060, 3.8), never the distribution's package,
+    so a distribution's older tmux (Ubuntu 22.04 and Debian 12 ship older than
+    3.4, **Inferred**) does not matter;
+  - local hosts: the host-side tmux (used only for projects without a dev
+    container) is the person's own, detected, never installed; `remo local
+    check` reports it; if it is older than 3.4, on Linux remo uses its own
+    pinned build instead when OQ-3 allows it, otherwise it refuses with the
+    install hint; on macOS it refuses with the install hint (Homebrew's tmux
+    is current, **Inferred**). Dev-container projects there use remo's build
+    regardless (OQ-3).
 - **FR-063**: Each tmux version MUST be installed in its own folder, and remo
   MUST record, beside each running server's socket, which version started it,
   and attach with that version. An installed version MUST be removed only when
@@ -1087,92 +1146,86 @@ in terminal 2; confirm; check that every surface drops terminal 2.
 - **Container tool folder**: per host and tmux version; read-only in
   containers; tmux, terminal descriptions, configuration, `remo-term`.
 
-## Future Status Bar Design (not built here)
+## Status Row and Future Project Status
 
-This section is **future and untested**. Nothing in it is built by this
-feature, except that FR-018 puts the tab bar at the bottom so the status bar
-fits beside it. Each statement about tmux below is **Read** in tmux's manual
-(development version of 2026-12-04) unless labelled otherwise; none was run.
+**What is built by this feature** (FR-120 to FR-123): one status row at the
+bottom of every ssh view, always shown, even with one terminal.
 
-**What tmux offers.**
-
-- The status area can be one to five lines (`status` on, 2, 3, 4 or 5), each
-  line with its own format (`status-format[0]` to `[4]`). There is one
-  `status-position` for the session, top or bottom, so all status lines sit at
-  the same edge (the manual does not say otherwise).
-- A pane border line (`pane-border-status top|bottom` with
-  `pane-border-format`) is a second surface, drawn per pane. remo uses one pane
-  per terminal; whether a border line shows on a window with one pane is not
-  stated in the manual (**Not found**).
-- `#(command)` inside a format runs the command in the background; tmux does
-  not wait for it and shows its last output, refreshing every
-  `status-interval` seconds. So a slow command cannot freeze the terminal.
-- Status options are per session, and each viewer has its own session in the
-  group of FR-019, so bar settings can be chosen per viewer.
-
-**Proposed layout.** Both bars at the bottom, as two status lines: the **tab
-bar on the upper line** (next to the terminal's content) and the **status bar
-on the lowest line**, where VS Code has its status bar. Putting the tabs at the
-top by another means (a pane border line) was considered and rejected: it is
-drawn per pane, so it would repeat if remo ever shows two panes, it competes
-with programs that draw their own top line, and it cannot list windows without
-a format trick per pane. The cost of the proposal is two lines at the bottom
-with two or more terminals.
-
-**When each line is shown.**
-
-| Terminals | Status bar off (today, and the default) | Status bar on (future) |
+| Terminals | The status row (ssh) | Editor (spec 032) |
 | --- | --- | --- |
-| 1 | nothing (as today) | one line: the status bar |
-| 2 or more | one line: the tab bar | two lines: tabs above, status below |
+| 1 | the detach hint, at the right | hidden |
+| 2 or more | the tabs at the left, the detach hint at the right, in the same row | hidden |
 
-With one terminal the status bar is shown alone when the person turned it on;
-the tab bar still is not. The same hook that shows and hides the tab bar
-(FR-017) sets the line count and which format goes on which line.
+**Why one row and not two.** tmux can show up to five status lines, all at the
+same edge (`status` 2 to 5, one `status-format` per line, one
+`status-position`) (**Read**: tmux manual). A second row would cost a line of
+every terminal on every screen, which matters most on phones and small
+windows. The tabs and the hint fit in one row on any common width, and FR-121
+says what gives way first when they do not (the hint shortens to the key
+before any tab is truncated). A pane border line (`pane-border-status`) was
+considered for the tabs and rejected: it is drawn per pane, and the manual
+does not say whether it shows on a window with one pane (**Not found**).
 
-**Content source.** A remo-owned command, `remo-term status-line`, called from
-the status format with `#()`:
+**Clickable regions** (**Read**: tmux manual, STYLES and MOUSE SUPPORT, and
+CHANGES, as of the development manual of 2026-12-04):
 
-- It runs where tmux runs: inside the dev container (where the project's files,
-  git and toolchain are), or on the host for a project without one.
-- It reports on the **project's root folder**, never on the shown terminal's
-  current folder, so the bar is the same on every tab.
-- Content, in order of priority: branch (or short commit when detached), ahead
-  and behind counts, number of changed files, the project name; later perhaps
-  the terminal count and the container's state.
-- Cheap and bounded: `git --no-optional-locks status --porcelain=v2 --branch`
-  with `-c core.fsmonitor=false` (a repository's own configuration could
-  otherwise make git run a command), a hard timeout of 1 second, one run at a
-  time per project (a lock), its result cached for the refresh interval (5 to
-  10 seconds), output cut to the viewer's width. On timeout it shows the last
-  good result, marked stale.
-- Its output is treated as text: `#` and control characters are removed before
-  tmux shows it, so a branch name cannot inject a format or an escape
-  sequence.
-- It is **off by default** and turned on per host or per project by a remo
-  setting (the plan names it).
+- A status format can mark ranges for mouse events with `#[range=...]`:
+  `left`, `right`, `session|X`, `window|X`, `pane|X`, `user|X` and
+  `control|N`. "range=user|X is a user-defined range; it triggers the Status
+  mouse key", and X (at most 15 bytes) is available in the
+  `mouse_status_range` format variable.
+- Ranges in status formats arrived in tmux 2.9; the session, pane and user
+  range types and the `mouse_status_line` and `mouse_status_range` variables
+  arrived in 3.4 ("so they can be associated with different commands in the
+  key bindings").
+- Mouse events can be bound only when the `mouse` option is on; tmux 3.8 makes
+  it on by default.
+- The manual gives no example binding that reads `mouse_status_range`, and
+  does not list the default mouse bindings; remo's binding (a
+  `MouseDown1Status` binding that detaches when the range is the hint's and
+  otherwise shows the clicked window) is **Inferred** and is checked in
+  validation item 9.
 
-**Consistency across tabs.** The status format is set for the whole session
-group, its content comes from the project root, and its cache is shared, so
-every tab and every ssh viewer shows the same line at the same time.
+**Future project status (not built here).** The richer content the owner asked
+for earlier (git information and the like, as in an editor's status bar) is a
+later addition **to the same row**, which now exists from the start. The
+future work only adds content; it adds no row, no process and no host-side
+component. Everything below is **future and untested**.
 
-**In the editor.** The editor (spec 032) has its own status bar, so its
-viewers MUST keep tmux's status area off entirely (no tab bar, no status bar);
-the editor's panel already lists the terminals. A remo editor extension could
-later contribute the same `remo-term status-line` text to the editor's own
-status bar (**Inferred**).
-
-**Narrow screens and phones.** Below 60 columns the status bar shows the branch
-and the change count only; below 40 columns it shows nothing, and the tab bar
-shows numbers only. A viewer shorter than 15 rows shows no status bar at all,
-so a phone keeps its lines for the program. Width and height come from the
-viewer (`client_width`, `client_height`, **Read**), and since each viewer has
-its own session in the group, a phone and a laptop on the same terminal can
-show different bars (**Inferred**).
-
-**How it would be added later.** One new `remo-term status-line` verb, one
-setting, and two lines in remo's tmux configuration hook. No new process, no
-host-side component, nothing crossing the container boundary.
+- **Content source.** A remo-owned command, `remo-term status-line`, called
+  from the status format with `#()`. tmux does not wait for `#()` commands; it
+  shows their last output and refreshes every `status-interval` seconds
+  (**Read**), so a slow command cannot freeze the terminal.
+  - It runs where tmux runs: inside the dev container (where the project's
+    files, git and toolchain are), or on the host for a project without one.
+  - It reports on the **project's root folder**, never on the shown terminal's
+    current folder, so the row is the same on every tab.
+  - Content, in order of priority: branch (or short commit when detached),
+    ahead and behind counts, number of changed files; later perhaps the
+    container's state.
+  - Cheap and bounded: `git --no-optional-locks status --porcelain=v2 --branch`
+    with `-c core.fsmonitor=false` (a repository's own configuration could
+    otherwise make git run a command), a hard timeout of 1 second, one run at
+    a time per project (a lock), its result cached for the refresh interval
+    (5 to 10 seconds). On timeout it shows the last good result, marked
+    stale.
+  - Its output is treated as text: `#` and control characters are removed
+    before tmux shows it, so a branch name cannot inject a format, a range or
+    an escape sequence.
+  - It is off by default and turned on per host or per project by a remo
+    setting.
+- **Place in the row.** Between the tabs and the detach hint. On a narrow
+  screen it gives way first, before the hint shortens and before any tab is
+  touched; below 60 columns it shows the branch only, below 40 nothing.
+- **Consistency across tabs.** The format is set for the whole session group,
+  its content comes from the project root, and its cache is shared, so every
+  tab and every ssh viewer shows the same text at the same time.
+- **In the editor.** The row stays hidden. A remo editor extension could later
+  contribute the same `remo-term status-line` text to the editor's own status
+  bar (**Inferred**).
+- **How it would be added.** One new `remo-term status-line` verb, one
+  setting, and one segment in remo's status format. Nothing crosses the
+  container boundary.
 
 ## Every Place Zellij Appears in remo Today, and What Happens to It
 
@@ -1201,7 +1254,7 @@ host-side component, nothing crossing the container boundary.
 
 This is a breaking change: the multiplexer, the detach key and the meaning of
 `Ctrl d` change on every host, and the stop rule gains a condition. It belongs
-in a major release (OQ-5 lists the options).
+in a major release: 6.0.0, after 5.0.0 ships as it is (decided 2026-12-05).
 
 1. **What happens to live sessions on upgrade.** Nothing, until they end. The
    host upgrade probes for live Zellij sessions exactly as today's guard does,
@@ -1239,11 +1292,12 @@ with the scratch projects, never a project in daily use.
 - **SC-001**: Three terminals left running with nobody attached for one hour are
   all running, with their screens, when the person comes back from a second
   workstation.
-- **SC-002**: With one terminal, the attached view is pixel-identical in layout
-  to today's (no bar, no border).
+- **SC-002**: With one terminal, the attached view is the terminal plus exactly
+  one row with the detach hint, at widths from 20 to 300 columns; clicking the
+  hint detaches.
 - **SC-003**: Every key in User Story 2, scenario 2 reaches the program, on ssh
   from a Linux and a macOS workstation.
-- **SC-004**: The tab bar appears or disappears within 2 seconds of a terminal
+- **SC-004**: The tabs appear in or disappear from the status row within 2 seconds of a terminal
   being created or ended from any surface.
 - **SC-005**: Attaching to a session whose container is running shows the
   terminal within 3 seconds of `remo shell` starting.
@@ -1292,6 +1346,14 @@ with the scratch projects, never a project in daily use.
       (FR-026).
    8. The same on x86_64, on an Incus or Proxmox container host (nested
       Docker), with rootless Podman, and on a local macOS host.
+   9. The status row and the mouse (FR-120 to FR-123): click and tap the
+      detach hint and each tab; check the row at 20, 40, 80 and 200 columns;
+      then, with mouse support on, selecting and copying text with the mouse
+      (and the modifier key each needs), the scroll wheel, and a program that
+      asks for the mouse (vim, htop, Claude Code), in the terminals people
+      actually use: at least the macOS Terminal, iTerm2, a Linux terminal
+      (GNOME Terminal or similar), Windows Terminal, and a phone's ssh app,
+      where tapping is the mouse. Repeat with the setting off.
 2. The tmux build in CI with digests and attestations (FR-060, FR-061).
 3. `remo-term`, remo's tmux configuration and the container tool folder.
 4. The host scripts (session shell, launch, menu, `remo-host`) and the stop

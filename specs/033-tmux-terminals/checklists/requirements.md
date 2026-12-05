@@ -32,7 +32,7 @@
 ## Notes
 
 - The spec names tmux, its options, remo's host scripts and the devcontainer runtime because the owner's decision is itself the choice of tmux, and because the security boundary (where the tmux server and its clients run) is the substance of the feature, as earlier remo specs name Zellij and the ssh client.
-- Settled owner decisions are written as requirements (Clarifications, 2026-12-05). Four questions remain open (OQ-1, OQ-3, OQ-4, OQ-5; OQ-2 was decided on 2026-12-05: no separate plain browser view), each with a recommendation in place, so the spec reads as a whole; `/speckit-clarify` records the answers.
+- Settled owner decisions are written as requirements (Clarifications, 2026-12-05). Two questions remain open (OQ-1, OQ-3); OQ-2 (no separate plain browser view), OQ-4 (detach key `Ctrl ]` then `d`) and OQ-5 (release as 6.0.0 after 5.0.0) were decided on 2026-12-05, each with a recommendation in place, so the spec reads as a whole; `/speckit-clarify` records the answers.
 - The stated reading of "tmux globally" (Context) is for the owner to correct if wrong.
 - Nothing has run on a real remo host: the Build Order starts with a validation on one, and its results go back to the owner before planning continues.
-- The future status bar is specified as a design only, marked untested, and is not built.
+- The status row with its clickable detach hint is a requirement (decision D159); richer project status in that row is specified as a design only, marked untested, and is not built.
