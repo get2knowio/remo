@@ -1,4 +1,4 @@
-# Specification Quality Checklist: The Remo Session in the Browser (Browser IDE, Step 1)
+# Specification Quality Checklist: The Remo Editor in the Browser
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-12-03
@@ -31,7 +31,7 @@
 
 ## Notes
 
-- The spec names remo's own commands, host scripts, Zellij, the ssh client and the proxy candidates because they are the user-facing surface and the security boundary of this feature, as earlier remo specs do. Socket modes, cookie attributes and header rules are stated because the owner asked for the security requirements as testable statements.
-- Five owner questions (OQ-1 to OQ-5) are written as open questions with a recommendation in place, not as [NEEDS CLARIFICATION] markers, so the spec reads as a whole; `/speckit-clarify` records the answers.
-- "Validation Before Planning Commits" lists what the design exploration could not test; the plan's first task runs those checks on real hosts.
-- Amended 2026-12-05 (spec 033: tmux replaces Zellij, several terminals per session): the browser view no longer uses Zellij's web client but a web terminal program behind the same front door (OQ-6, new); OQ-1 is answered by spec 033; OQ-4 and OQ-5 no longer apply; the stop-rule story follows spec 033; the editor outline (step 2) now treats the editor's terminal panel as the list of the session's terminals. The checklist items above were re-checked against the amended text.
+- Rewritten 2026-12-05 (no plan or code existed): the spec is now the editor in the browser, built after spec 033. The first version's terminal page through Zellij's web client is withdrawn; there is no separate plain browser view (owner decision, 2026-12-05). The checklist items above were re-checked against the rewritten text.
+- The spec names remo's commands, host scripts, code-server, the proxy candidates and the ssh client because they are the user-facing surface and the security boundary, as earlier remo specs do. Socket modes, cookie attributes and header rules are stated because the owner asked for the security requirements as testable statements.
+- Open questions OQ-2, OQ-3 and OQ-7 carry a recommendation in place, not [NEEDS CLARIFICATION] markers; OQ-1, OQ-4, OQ-5 and OQ-6 are closed. `/speckit-clarify` records the answers.
+- "Validation Before Planning Commits" lists what the explorations could not test; it runs after spec 033's own real-host validation.

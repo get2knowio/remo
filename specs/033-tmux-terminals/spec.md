@@ -8,7 +8,7 @@
 
 **Input**: Owner decision of 2026-12-05: "let's make the switch to tmux globally". remo replaces Zellij with tmux everywhere it manages a project's session. A project still has one session, and `remo shell` from anywhere still lands in that same session with work still running. A session can now hold several terminals; however many were open are all still open and running when the person comes back, from any surface. Over ssh the terminals show as tabs (no bar with one terminal, a one-line tab bar with two or more); in the browser editor (a later spec) the editor's own terminal panel is the list of the session's terminals. The design must leave room for a future status bar at the bottom (git information and the like, as in VS Code's status bar), without building it now.
 
-This spec is the foundation. Spec 032 (the session in the browser) is amended in the same change so that its browser step is written on top of this one instead of on Zellij's web client; see [Relation to other specs](#relation-to-other-specs).
+This spec is the foundation, and is usable on its own over ssh. Spec 032 is rewritten in the same change as the editor in the browser, built second, on top of this one; see [Relation to other specs](#relation-to-other-specs).
 
 ## Context
 
@@ -32,7 +32,7 @@ This feature does three things:
    program) that keeps running until someone ends it, whether or not anyone is
    looking at it.
 3. It shows those terminals on each surface in that surface's own way: over
-   ssh as tabs; in the browser editor (step 2 of the browser IDE, spec 032) as
+   ssh as tabs; in the browser editor (spec 032, built after this one) as
    the editor's own terminal panel.
 
 For projects with a dev container, the terminals live **inside the dev
@@ -80,9 +80,9 @@ anywhere. How `remo local` obtains tmux is still open
   project. "Attaching to the session" means opening a viewer on one of its
   terminals.
 - **Surface**: a way of looking at the session: an ssh client (`remo shell`, the
-  project menu), the browser editor (spec 032, step 2), a plain browser terminal
-  (spec 032, step 1, see OQ-2), the deprecated in-repo web console, the SSM
-  connector.
+  project menu), the browser editor (spec 032), the deprecated in-repo web
+  console, the SSM connector. There is no separate plain browser terminal
+  (OQ-2, decided).
 - **Reserved key**: the one key combination that remo's tmux keeps for itself,
   instead of passing it to the program in the terminal.
 - **Tab bar**: a one-line list of the session's terminals, shown to ssh viewers
@@ -160,8 +160,8 @@ What the explorations showed that this spec relies on:
 - Editor findings that apply to any terminal keeper (restoring one native
   terminal per live terminal on open, "+" creating the next terminal, ending a
   terminal everywhere from the editor, avoiding a runaway of revived
-  terminals): **Tested** with zmx; they move to the editor spec (spec 032,
-  step 2).
+  terminals): **Tested** with zmx; they are carried by the editor spec
+  (spec 032).
 - tmux manual (development version of 2026-12-04): up to five status lines
   (`status` 2 to 5) with one `status-format[N]` per line; one
   `status-position`, top or bottom; `#()` commands in the status line run in
@@ -248,12 +248,13 @@ lists every Zellij reference and what this feature does with it.
 
 ### Relation to other specs
 
-- **Spec 032 (the session in the browser)** is amended in the same pull request:
-  its browser step no longer uses Zellij's web client, its open question about
-  Zellij key bindings is answered here, its stop-rule story follows this spec,
-  and its later steps (the editor and `remo fork`) stay outlined as later
-  specs. Spec 032 has no plan and no code yet, so it is amended in place, with
-  an amendment note at its top, as specs 014 and 022 did.
+- **Spec 032** is rewritten in the same pull request as **the editor in the
+  browser**: the front door, the editor running inside the project's dev
+  container, and the editor's own terminal panel as the list of this spec's
+  terminals. Its former first step (a terminal page through Zellij's web
+  client) no longer exists. Spec 032 had no plan and no code, so it is
+  rewritten in place, with a revision note at its top. Build order: this spec
+  first, usable on its own over ssh; spec 032 second; `remo fork` later.
 - **Spec 029 (local host)** said remo never touches the person's Zellij
   configuration and never installs software on the local machine. This spec
   replaces the first statement (remo no longer uses Zellij), keeps the
@@ -284,6 +285,8 @@ Settled by the owner (requirements, not questions):
   the editor: its trash icon). Closing a browser tab, the editor or an ssh
   connection ends nothing.
 - Leave room for a future status bar at the bottom, consistent across tabs.
+- No separate plain browser view (OQ-2, decided); the browser view is the
+  editor (spec 032).
 - Security rules unchanged: no dev container is given a host multiplexer socket
   or the container engine's socket; the host never runs a multiplexer client
   against a socket the container controls; everything is reachable only
@@ -304,16 +307,12 @@ The spec is written with each recommendation in place, so it reads as a whole;
   alone now; keep the terminal operations behind one remo-owned command
   (FR-020) so zmx can later be put under tmux, per terminal, without changing
   any surface; decide after the editor has been used for a while.
-- **OQ-2: The plain browser view without the editor.** Zellij's web client,
-  which spec 032 planned to use, goes away with Zellij. *Recommendation:* a
-  small web-terminal program behind the front door (ttyd was named; **not
-  tested**; its unix-socket support and its licence are to be checked) whose
-  every connection runs the same attach path as `remo shell -p`, so a browser
-  tab is just another ssh-like viewer. It stays useful on phones and on hosts
-  too small for the editor (the editor took about 1.2 GiB per project,
-  **Tested**). The alternative is to make the editor the only browser view,
-  which drops spec 032's step 1 as a separate deliverable. Spec 032 carries the
-  detail.
+- **OQ-2 (decided 2026-12-05): no separate plain browser view.** The owner:
+  the editor with its side bars hidden and its terminal panel maximised gives
+  essentially the same thing. Rule for the future: a plain view is added only
+  if a component remo already ships provides it at no extra cost (with Zellij
+  that was its built-in web client; tmux has none). Spec 032 describes the
+  terminal-only use of the editor.
 - **OQ-3: What `remo local` does.** Today it uses the person's own Zellij, on
   purpose (spec 029). *Recommendation:* `remo local` uses tmux like every other
   host, with remo's own configuration file and a remo-only socket, so the
@@ -777,7 +776,8 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   the container's own and cleaners rarely run there.
 - **Browsers keep some keys** (`Ctrl W`, `Ctrl T`, `Ctrl N` in a normal browser
   tab, **Inferred**). Whether `Ctrl ]` reaches a terminal in a browser was not
-  tried. Spec 032 lists the browser's kept keys once validated.
+    tried. Spec 032 lists the keys the editor and the browser keep, once
+  validated.
 - **The project menu over ssh from inside a remo terminal** (nested remo): see
   User Story 9, scenario 5.
 - **A project renamed or removed from the index while terminals run.** Its
@@ -799,7 +799,7 @@ in terminal 2; confirm; check that every surface drops terminal 2.
 - **FR-001**: Each project MUST have at most one remo session. Every entry point
   (`remo shell`, `remo shell -p`, the project menu, `remo resume`, `remo-host
   sessions attach` for the web console and the SSM connector, and the browser
-  surfaces of spec 032) MUST reach that same session.
+  editor of spec 032) MUST reach that same session.
 - **FR-002**: A session MUST be able to hold several terminals, up to 32. A
   terminal MUST keep running when no viewer is attached, and MUST end only when
   its program exits or someone ends it (FR-050). Detaching, closing a browser
@@ -942,7 +942,7 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   MUST keep passing, with the terminal condition added.
 - **FR-042**: The check MUST run when a host-side remo viewer ends because the
   last terminal ended (the session ended), and when the editor's launcher of
-  spec 032 step 2 ends.
+  spec 032 ends.
 - **FR-043**: When the last terminal ends with no remo viewer to run the check,
   the container MUST be left running; the next remo action on that project
   (attach, `remo-host sessions list`, the menu) MUST run the check. No
@@ -1156,7 +1156,7 @@ the status format with `#()`:
 group, its content comes from the project root, and its cache is shared, so
 every tab and every ssh viewer shows the same line at the same time.
 
-**In the editor.** The editor (spec 032, step 2) has its own status bar, so its
+**In the editor.** The editor (spec 032) has its own status bar, so its
 viewers MUST keep tmux's status area off entirely (no tab bar, no status bar);
 the editor's panel already lists the terminals. A remo editor extension could
 later contribute the same `remo-term status-line` text to the editor's own
@@ -1299,6 +1299,10 @@ with the scratch projects, never a project in daily use.
 5. The CLI (`--new`, `--terminal`, counts, capabilities, resume).
 6. The migration (FR-080 to FR-083), then the removal of Zellij (FR-090).
 7. `remo local` (after OQ-3), documentation, CI and smoke tests.
+
+This spec is complete and usable on its own over ssh. The browser editor (spec
+032) is built after it, and has its own validation on a real host once that
+step starts; nothing in this spec waits for it.
 
 ## Dependencies and Known Risks
 
