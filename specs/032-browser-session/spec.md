@@ -1,123 +1,109 @@
-# Feature Specification: The Remo Session in the Browser (Browser IDE, Step 1)
+# Feature Specification: The Remo Editor in the Browser
 
 **Feature Branch**: `032-browser-session`
 
 **Created**: 2026-12-03
 
-**Status**: Draft
+**Status**: Draft (rewritten 2026-12-05)
 
-**Input**: User description: "Remo browser IDE: build it session-first, so the browser shows the project's real remo session through one front door per host, with the editor added second and 'a new dev container' as its own command." (Approved direction, owner decision of 2026-12-03. This spec covers the first step only, "the session in the browser". Steps 2 and 3 are outlined under [Later steps](#later-steps-out-of-scope-for-this-spec) and get their own specs.)
+**Input**: User description: "Remo browser IDE: build it session-first, so the browser shows the project's real remo session through one front door per host, with the editor added second and 'a new dev container' as its own command." (Approved direction, owner decision of 2026-12-03.) Revised by the owner's decisions of 2026-12-05: remo switches from Zellij to tmux and a project's session holds several terminals (spec [033-tmux-terminals](../033-tmux-terminals/spec.md)); there is no separate plain browser view, because "I can hide the side bars and maximize the terminal window in the web ide and get essentially the same thing".
+
+**Revision note (2026-12-05)**: this spec was first written (2026-12-03) as
+"step 1: the session in the browser", a terminal page served by Zellij's web
+client, with the editor as a later step. Two owner decisions changed that:
+Zellij is replaced by tmux, which has no built-in web view (spec 033); and the
+owner does not want a separate plain browser view unless it comes free. So the
+terminal page no longer exists as a step, and this spec is rewritten in place
+(it had no plan and no code) as **the editor in the browser**: the front door
+of the first version, unchanged in its security requirements, in front of an
+editor that runs inside the project's dev container, whose own terminal panel
+is the list of the session's terminals. The feature directory keeps its name.
+What the first version said about Zellij's web client is withdrawn; its open
+questions OQ-1 (Zellij keys, answered by spec 033), OQ-4 and OQ-5 (Zellij
+version and web sharing) and the later-added OQ-6 (a web terminal program) are
+closed. `remo fork` stays a later outline.
+
+## Build Order Across Specs
+
+1. **Spec 033** (tmux, several terminals, tabs over ssh): first, complete and
+   usable on its own.
+2. **This spec** (the editor in the browser): second, on top of spec 033's
+   terminals, stop rule and helper command.
+3. **`remo fork`** (a new isolated dev container): later, its own spec
+   ([outline](#later-remo-fork-out-of-scope-for-this-spec)).
 
 ## Context
 
 ### What this feature is
 
-Today a person reaches a project on a remo host in a terminal: `remo shell
-<host> -p <project>` opens an ssh connection and attaches to the project's
-**remo session**. A remo session is a Zellij session (Zellij is the terminal
-session manager remo installs on every host) named after the project. Its
-panes run `remo-session-shell`, a host script that starts the project's **dev
-container** (the container described by the project's `devcontainer.json`)
-and opens a shell inside it. Several clients can attach to one session at
-once, and they all see the same screen.
+After spec 033, a person reaches a project with `remo shell <host> -p
+<project>` and lands in the project's **remo session**: the set of the
+project's **terminals**, kept by tmux inside the project's **dev container**
+(or on the host for a project without one). Several terminals can be open; over
+ssh they show as tabs.
 
-This feature lets the same person open that same session in a web browser,
-from any workstation that can reach the host over ssh, without opening any
-new network port on the host and without a password per project. The browser
-shows the real session, not a copy: what is typed in the browser appears in
-every ssh client attached to the session, and the other way round.
+This feature lets the same person open the project in a web browser, from any
+workstation that can reach the host over ssh, as a code editor: files, search,
+language tooling, and a terminal panel. The editor runs **inside the dev
+container**, so its language servers see the container's toolchain. Its
+terminal panel is not a separate set of shells: **each terminal in the panel
+is one of the session's terminals**, the same ones an ssh client sees as tabs.
+"+" in the panel creates a session terminal; reopening the editor shows them
+all; the trash icon ends that terminal everywhere.
 
-It is the first of three steps toward a browser IDE for remo. The editor
-(step 2) and "a new isolated dev container" (step 3) are deliberately later,
-separate specs.
+Nothing new opens on the network: the browser reaches the host through one
+**front door** per host, over the ssh connection remo already makes.
 
 It is also the replacement that the deprecation notice of the in-repo web
 console points to (`docs/web-session-interface.md`, `README.md`, pull request
 #304: "a `remo ide` command is planned"). This spec does not remove that
-console; its removal needs step 2 and is announced separately.
+console; its removal is announced separately once this ships.
 
 ### Terms used in this spec
 
-- **Remo host**: any machine remo manages projects on: the machine remo runs
-  on (`remo local`, Linux or macOS), a host added over ssh (`remo add`), an
-  Incus or Proxmox container or virtual machine, a Hetzner server or an AWS
-  EC2 instance. This spec says "the remo host" and never assumes a particular
-  kind.
-- **Workstation**: the machine the person runs the `remo` command and the
-  browser on. For a local host the workstation and the remo host are the same
-  machine.
-- **Remo user**: the account on the remo host that owns the projects and runs
-  their sessions.
+- **Remo host**: any machine remo manages projects on: the machine remo runs on
+  (`remo local`, Linux or macOS), a host added over ssh (`remo add`), an Incus
+  or Proxmox container or virtual machine, a Hetzner server or an AWS EC2
+  instance. This spec says "the remo host" and never assumes a particular kind.
+- **Workstation**: the machine the person runs `remo` and the browser on.
+- **Remo user**: the account on the remo host that owns the projects.
+- **Dev container**, **devcontainer runtime**, **container engine**, **exec
+  session**, **terminal**, **viewer**, **session**, **reserved key**, **stop
+  rule**: as defined in spec 033.
+- **The editor**: code-server, an open-source build of the VS Code editor that
+  runs as a server and is used in a browser. It uses the Open VSX extension
+  marketplace.
+- **Editor extension**: a small add-on to the editor, written by remo, that
+  makes the editor's terminal panel show the session's terminals.
 - **Front door** (or **door**): one small web server per remo host, run as the
   remo user. Every browser request for every project on that host goes
   through it. It checks that the request comes from a logged-in browser, then
-  passes it to the right place.
+  passes it to the right project's editor.
 - **Unix socket**: a file that a server listens on instead of a network port.
   Only accounts that the file's permissions allow can connect to it. Nothing
   on the network can.
 - **Port forwarding over ssh**: OpenSSH's `-L` option. The ssh client listens
   on a port on the workstation's loopback address (127.0.0.1) and carries each
-  connection through the existing ssh connection to an address, or a unix
-  socket, on the remote host.
-- **Zellij web client**: the browser front end built into Zellij (version
-  0.43 and later). A `zellij web` server process on the host serves it and
-  attaches browsers to existing sessions.
-- **Zellij web token**: the secret the Zellij web client asks for at login.
-  It is created on the host with `zellij web --create-token`.
+  connection through the ssh connection to an address, or a unix socket, on
+  the remote host.
 - **Login link**: a link that `remo ide` opens in the browser. It carries a
   single-use secret that the door exchanges for its own login cookie.
-- **Exec session**: a process started inside a running container from outside
-  it (`docker exec`, `deacon exec`). The container engine lists them; remo's
-  stop rule counts them.
-- **Stop rule**: the "last one out stops it" rule that `remo-session-shell`
-  applies when a session shell exits (pull request #303, described below).
+- **Tool mount**: a folder on the remo host, mounted read-only into a dev
+  container, that brings a program in without changing the project or its
+  image (spec 033 uses one for tmux).
+- **Socket folder**: a per-project folder on the host, mounted into that
+  project's dev container, where the editor creates its socket for the door.
 
-### How remo works today, where this feature touches it (read in the code)
+### How remo works, where this feature touches it
 
-- **Session creation.** `project-menu` and `project-launch` create a
-  project's session with `zellij attach --create <project> options
-  --default-shell ~/.local/bin/remo-session-shell --default-cwd <project
-  dir>` (`ansible/roles/user_setup/templates/project-menu.sh.j2`, around line
-  494; `project-launch.sh.j2`, lines 194 to 210). `remo shell -p` reaches
-  `project-launch` over ssh (`src/remo_cli/core/ssh.py`,
-  `build_project_launch_remote_cmd` and `shell_connect`); `remo-host sessions
-  attach` execs `project-launch` too (`remo-host.sh.j2`).
-- **The session shell.** `remo-session-shell.sh.j2` runs as every pane's
-  shell. Outside a project session, or for a project with no dev container,
-  it hands over to the user's login shell (lines 68 to 85). For a dev
-  container project it runs the runtime's `up`, then `exec` into the
-  container, and on exit applies the stop rule.
-- **The stop rule (pull request #303).** On exit, a session shell stops the
-  project's container only if all of these hold: remo started it (recorded id
-  and start time match); no other live remo session shell for the project
-  remains (one `pid-N` file per live shell under
-  `~/.local/state/remo/sessions/<host>-<hash>/`); the container has no open
-  exec session (`docker inspect` `.ExecIDs`); neither
-  `<project>/.devcontainer-keep-running` nor
-  `~/.local/state/remo/keep-running` exists; and the engine could be queried
-  (`remo-session-shell.sh.j2`, lines 13 to 36 and 309 to 375; README section
-  "When remo stops a project's devcontainer"). Closing a pane, killing the
-  session or dropping the connection never stops the container.
-- **Zellij configuration on remote hosts.** The `zellij` Ansible role writes
-  `~/.config/zellij/config.kdl` (`ansible/roles/zellij/templates/config.kdl.j2`).
-  It clears every default key binding and binds only `Ctrl d` to detach, with
-  a single borderless pane and no tab or status bar: the outer session is
-  meant to be a thin wrapper whose keys pass through to the tools inside it.
-  **So on a remote remo host today there is no key that opens a second pane in
-  a project session.** On a local host remo does not manage the Zellij
-  configuration (spec 029 edits no user configuration files), so the person's
-  own key bindings apply.
-- **Zellij version.** The role installs the latest GitHub release, or the
-  distribution package when it is at least `zellij_min_version`, which is
-  0.40.0 (`ansible/roles/zellij/defaults/main.yml`). Zellij keeps its session
-  sockets in a folder per Zellij version, so an upgrade hides sessions that
-  are still running under the old version; `live_session_guard.yml` defers an
-  upgrade while sessions are live.
-- **Where sessions live.** On Linux every host script sets `XDG_RUNTIME_DIR`
-  to `/run/user/<uid>` when it is unset and that folder exists, so every entry
-  point sees the same sessions (`remo-host.sh.j2`, `project-launch.sh.j2`). On
-  macOS `remo_pin_session_dir` in `remo-lib.sh.j2` pins `ZELLIJ_SOCKET_DIR` to
-  `~/.local/state/remo/zellij` (mode 0700).
+Read in the code on `main` (commit 79e9f41) unless marked as spec 033:
+
+- **Sessions and terminals** (spec 033): terminals live in a tmux server inside
+  the dev container; every viewer runs inside the container; all terminal
+  operations go through one remo-owned helper, `remo-term` (`list`, `new`,
+  `attach N`, `end N`, `busy N`, `idle`, ...); the stop rule stops a container
+  remo started only when no terminal exists and the conditions of pull request
+  #303 hold.
 - **How the `remo` command reaches a host.** `src/remo_cli/core/host_access.py`
   has two transports: `SshAccess` for every remote host, and `LocalAccess`,
   which runs the host scripts directly and does **not** support port
@@ -130,11 +116,9 @@ console; its removal needs step 2 and is announced separately.
   (`cli/shell.py`, `core/ssh.probe_host_tools`); EC2 hosts get a pre-connect
   hook that starts a stopped instance (`descriptor.connection.pre_connect_hook`).
   `remo-host capabilities --json` advertises the operations a host supports.
-- **Downloaded binaries.** The `zellij` and `deacon` roles download pinned
-  (deacon) or latest (Zellij) release tarballs from GitHub with `get_url` and
-  **do not check a digest** (`ansible/roles/deacon/tasks/main.yml`,
-  `ansible/roles/zellij/tasks/main.yml`). This feature's new binary must not
-  follow that precedent (FR-030).
+- **Downloaded binaries.** The `deacon` role downloads a pinned release tarball
+  with `get_url` and **does not check a digest** (issue #306). This feature's
+  downloads must not follow that precedent (FR-060).
 - **Existing command names.** `remo` has `shell`, `resume`, `cp`, `add`,
   `remove`, `configure`, `local`, `projects`, `web` (the deprecated console),
   `connector`, `providers`, `self-update`, `completion` and one group per
@@ -142,48 +126,132 @@ console; its removal needs step 2 and is announced separately.
 
 ### Evidence labels
 
-Most of the design was run end to end in a design exploration on 2026-12-03,
-in throwaway containers on a single Linux machine (arm64, Docker 29, Zellij
-0.46.1, Caddy 2.11.9, deacon 0.5.0, a headless Chromium). Its findings are
-used here with one of three labels:
+Two design explorations ran on 2026-12-03 and 2026-12-05 in throwaway
+containers on a single arm64 Linux machine (Docker 29.10.1, code-server
+4.146.0, Caddy 2.11.9, deacon 0.5.0, zmx 1.0.2, a static tmux 3.8, a headless
+Chromium driven by Playwright). `docker exec` stood in for `deacon exec`.
+Claims carry one of three labels:
 
-- **Tested**: run in that exploration and the result observed.
+- **Tested**: run in one of those explorations and the result observed.
 - **Read**: taken from documentation, release notes or source code, not run.
 - **Inferred**: reasoning only; not tested by anyone yet.
 
-Nothing in the exploration ran on a real remo host, over a real ssh
-connection, on Incus, Proxmox, Hetzner, EC2, macOS or rootless Podman.
+**Nothing ran on a real remo host, over a real ssh connection, through `deacon
+exec`, on x64, on macOS, with Podman, or with nested Docker inside Incus or
+Proxmox.**
 
-What the exploration showed for this step:
+The editor and the door:
 
-- A Zellij session whose pane shell ran `deacon exec` was shown by the Zellij
-  web client; a command typed in the browser ran in the dev container and the
-  ssh-side view of the pane showed the same line. **Tested.**
-- A Caddy front door listened on a unix socket with mode 0600 and on a
-  loopback port; it returned 401 without its cookie, 403 for a wrong login
-  secret, and a redirect plus cookie for the right one; it passed `/z/*` to the
-  Zellij web server. **Tested.**
-- The Zellij web server has no unix-socket option and must listen on TCP;
-  it was bound to 127.0.0.1. **Tested** (`zellij web --help`).
-- Zellij web's responses carry `X-Frame-Options: DENY` and a content security
-  policy without `frame-ancestors`; the door replaced the first with
-  `frame-ancestors 'self'`, and a page served by the door could then frame the
-  session. **Tested.**
-- A browser reload reattached to the same session. **Tested.**
-- Memory: the Zellij web server used about 11 MB and Caddy about 22 MB.
+- code-server, started with `docker exec -d` as the container's user from a
+  read-only tool mount, listened on a unix socket in a socket folder; the host
+  saw the socket as owned by the container user with mode 0600 and got an HTTP
+  302 then 200 through it. **Tested.**
+- A deacon configuration fragment, without touching the project, gave an
+  unmodified project's container the read-only code-server folder, a
+  per-project socket folder (from `${localWorkspaceFolderBasename}`) and an
+  environment variable. **Tested.** In deacon 0.5.0, with the fragment in
+  `~/.deacon/settings.json`, `deacon exec --workspace-folder` then reported no
+  running container; it worked with the fragment passed by `--merge-config`
+  or with `--container-id` (**Tested**). deacon pull request #802 (merged
+  after 0.5.0) may fix it (**unverified**). deacon wrote
+  `~/.deacon/cache/audit.jsonl` even with `--user-data-folder` set
+  (**Tested**). The reference devcontainer tool's `up --mount` does the same
+  job (**Read**).
+- A Caddy door on a unix socket of mode 0600 and on a loopback port returned
+  401 without its cookie, 403 for a wrong login secret, and a redirect plus
+  cookie for the right one; it routed `/p/<project>/code/*` to the editor's
+  socket with the prefix stripped, and the workbench and its assets loaded.
+  **Tested.** code-server's relative asset paths make a path prefix work.
   **Tested.**
-- A container given the host's Zellij socket folder could run a command on the
-  host as the remo user. **Tested.** A container given the engine's socket
-  could list every container through the engine API; the step from there to
-  root on the host was not run. **Read.**
-- `zellij attach --create-background <name> options --default-shell X`
-  started the plain login shell, not X, once, in 0.46.1. **Tested (one try).**
-- Visiting a session name that does not exist makes the Zellij web client
-  create a session with Zellij's default shell. **Read.**
-- Zellij web's "remember me" login lasts four weeks. **Read.**
+- In a real browser through the door, the workbench was visible 1.3 seconds
+  after navigation with the container already up (0.9 to 1.5 s in the second
+  exploration), and a terminal opened in the container. **Tested.**
+- While code-server ran, the engine's exec count went from 0 to 1. **Tested.**
+- One open editor used about 1.2 GiB of memory in the container: about 370 MB
+  for the main process plus five or six helpers of 135 to 175 MB each. Caddy
+  used about 22 MB. **Tested.**
+- code-server 4.146 opens an AI chat panel that takes keyboard focus; typed
+  commands went into it. **Tested.** `chat.disableAIFeatures` turns it off.
+  **Read.**
+- code-server has an idle timeout option (`--idle-timeout-seconds`). **Tested**
+  (present in `--help`).
+- code-server's server tarball is 709 MB unpacked and needs glibc 2.28 or
+  later, so it does not run in Alpine (musl) images. **Read.** It was still the
+  current release on 2026-12-05. **Tested** (release lookup).
+- There is no open-source way to run the editor's interface in one place and
+  its extension host in another; running the whole server in the dev
+  container is the practical equivalent. **Read.**
+- The Claude Code extension, the Rust, Python (ruff, basedpyright), Terraform,
+  ESLint and Prettier extensions are on Open VSX. **Read.** The Claude Code
+  extension was not tried in code-server.
+
+The editor's terminal panel as the session's terminals (the second
+exploration ran these with zmx as the terminal keeper; with tmux behind
+`remo-term`, the extension's side is the same, **Inferred**, and is repeated in
+validation):
+
+- Settings alone can make "+" run an attach command, but then every terminal
+  has the same name and nothing restores them on open. **Read** / **Inferred.**
+  An extension is needed to show one native terminal per live terminal on
+  open, name them, give "+" the next number, and end a terminal everywhere
+  from the trash. **Tested.**
+- A hand-built extension installed offline (`code-server --install-extension
+  <file>.vsix`) worked; publishing to Open VSX was not tried. **Tested.**
+- Fresh browser contexts and same-context reloads both showed exactly the live
+  terminals, in order, including after code-server itself was restarted.
+  **Tested.** Editor terminal "3" was the same terminal as ssh tab "3".
+  **Tested.**
+- **The editor's own terminal persistence fights this model**: with
+  non-transient terminals, a reload revived them through the extension, which
+  created new terminals again, and it ran away to 128 terminals in under a
+  minute. Marking the extension's terminals transient (`isTransient: true`)
+  fixed it. **Tested.**
+- On reload the panel came back empty and the editor created a terminal before
+  the extension had shown the list; `terminal.integrated.hideOnStartup:
+  "whenEmpty"`, plus the extension first showing a live terminal the window
+  does not show yet, fixed it: reloads then gave exactly the same terminals.
+  **Tested.**
+- **Viewers left by closed windows**: code-server keeps a closed window's
+  terminal processes; `--reconnection-grace-time 60` expired the connections
+  but not those processes, leaving 13 stale viewers on one terminal after 12
+  openings. The extension ending its own viewers when it is deactivated
+  cleared them within the grace time. **Tested.**
+- Killing code-server's main process left its terminal host and file watchers
+  running as orphans while the engine already reported no exec session.
+  **Tested.** So the launcher must end the whole process group.
+- "Terminal: Kill the Active Terminal Instance" (the action behind the trash
+  icon) ended the terminal everywhere and the ssh tab bar dropped it.
+  **Tested.** Clicking the icon itself did not automate. **Inferred.**
+- A terminal ended elsewhere (a host command, or `exit`) closed in the editor
+  within about 2 seconds. **Tested.**
+- Split created a real new terminal beside the other, visible over ssh; after
+  a reload it came back as its own tab, not as a split. **Tested.**
+- With tmux as the keeper, the editor's native scroll-back is empty, because
+  tmux draws in the alternate screen; scrolling goes to tmux's history.
+  **Tested.**
+- Keys in the editor's terminal (xterm.js in Chromium): `Ctrl b`, `Ctrl a`,
+  `Ctrl d`, `Ctrl \`, `Ctrl z`, `Ctrl c`, `Ctrl w`, `Alt x` and mouse reports
+  arrived; **`F1` and `Ctrl P` were taken by the workbench**; `Alt Left`
+  arrived as `Ctrl Left`. **Tested.** `terminal.integrated.sendKeybindingsToShell`
+  hands most workbench keys back to the shell. **Read.** A normal browser tab
+  keeps `Ctrl W`, `Ctrl T` and `Ctrl N` (**Inferred**; headless Chromium passed
+  `Ctrl w`). `Ctrl ]` in the editor: **not tried**.
+
+Security:
+
+- A container given the host's multiplexer socket folder could run a command
+  on the host. **Tested.** A tmux client on the host attached to a server in
+  the container let the container run a command on the host. **Tested.** A
+  container given the engine's socket could list every container; the step
+  from there to root on the host was not run. **Read.**
+- Dev containers on Docker's bridge network cannot reach the host's 127.0.0.1
+  on Linux. **Inferred.**
+- Pages the editor serves come from inside the container but under the door's
+  origin, so script from a compromised container could call other door routes
+  with the door's cookie. **Inferred.** Hence a separate origin per project
+  (FR-016).
 - OpenSSH forwards a workstation port to a remote unix socket with
-  `-L 127.0.0.1:<port>:<socket path>`. **Read; not run** (no ssh server was
-  available in the exploration).
+  `-L 127.0.0.1:<port>:<socket path>`. **Read; not run.**
 
 ## Clarifications
 
@@ -191,285 +259,368 @@ What the exploration showed for this step:
 
 Direction approved by the owner: session-first; one front door per host;
 editor second; "a new dev container" as its own command; opt-in per project
-first, host-wide later; a dev container never holds the Zellij socket or the
-engine socket. The open questions below are the ones left for the owner. The
-spec is written with each recommendation in place, so it reads as a whole;
-`/speckit-clarify` records the answers.
+first, host-wide later; a dev container never holds the multiplexer socket or
+the engine socket.
+
+### Session 2026-12-05
+
+- remo switches from Zellij to tmux everywhere; a session holds several
+  terminals, all still running when the person comes back, from any surface
+  (spec 033).
+- In the editor, the editor's native terminal panel is the list of the
+  session's terminals; "+" adds a session terminal; reopening the editor shows
+  them all.
+- A terminal lives until someone ends it; the dev container stays up while any
+  terminal exists. The editor's trash icon ends that terminal everywhere,
+  asking first when something is still running in it. Closing a browser tab,
+  the editor or an ssh connection ends nothing.
+- **No separate plain browser view.** The owner: "I don't think we need a
+  plain browser view unless it comes 'for free' ... because I can hide the
+  side bars and maximize the terminal window in the web ide and get
+  essentially the same thing ... (but if it's a built-in feature of tmux, etc.
+  then fine)." tmux has none built in, so there is none. Rule for the future:
+  a plain view is added only if a component remo already ships provides it at
+  no extra cost.
 
 ## Open Questions for the Owner
 
-- **OQ-1: Key bindings for a second shell.** remo's managed Zellij
-  configuration on remote hosts has no key that opens a new pane (see
-  Context). In the browser, "a new terminal" therefore has no key today.
-  Should remo's project sessions gain a small set of pane bindings (new pane,
-  move focus, close pane), which those keys would then no longer pass through
-  to tools inside the session? *Recommendation:* yes, a minimal set chosen to
-  avoid the common bindings of tmux, Zellij, helix and neovim run inside the
-  container, applied only to project sessions, the same on every remo host
-  remo configures. Without it step 1 shows the session but cannot open a
-  second shell in it on remote hosts.
+The spec is written with each recommendation in place; `/speckit-clarify`
+records the answers. Closed: OQ-1 (answered by spec 033), OQ-4 and OQ-5 (no
+Zellij), OQ-6 (no plain browser view, decided 2026-12-05).
+
 - **OQ-2: Local hosts.** On a local host there is no ssh connection to carry
   the browser to a unix socket, and a browser cannot open a unix socket
   itself. Accept a door on a loopback port (127.0.0.1) there, protected by the
-  door's cookie and its host-name and origin checks? *Recommendation:* yes,
-  for both Linux and macOS local hosts. Other accounts on the same machine can
-  reach a loopback port, but not without the door cookie; on a single-user
-  desk machine that is acceptable. A local host reached over ssh from another
-  workstation (spec 030) uses the socket as any remote host does.
-- **OQ-3: Which proxy.** The front door needs a reverse proxy with cookie
-  checks, header rewriting and websockets. *Recommendation:* Caddy, as tested,
-  pinned to one version with its SHA-512 digests committed in remo and checked
-  on download (FR-030). Revisit only if a single-use login link (FR-012) proves
-  impractical with a static Caddy configuration; the alternatives are listed
-  under [Dependencies](#dependencies-and-known-problems).
-- **OQ-4: Raise remo's minimum Zellij version for every host.** The web
-  client needs 0.43, and serving it under a path prefix needs 0.44 (**Read**).
-  remo's floor is 0.40. *Recommendation:* raise the floor to 0.44 on every
-  host remo configures, not only where the browser is enabled, so every host
-  runs one behaviour; the existing live-session guard still defers an upgrade
-  while sessions run. Local hosts are detected, not upgraded: `remo ide`
-  refuses there with the install hint when Zellij is older.
-- **OQ-5: Which sessions the Zellij web server shares.** Zellij can share
-  sessions with its web client host-wide. *Recommendation:* share only the
-  sessions of projects that opted in (FR-020), if Zellij allows sharing per
-  session; if validation shows it can only share every session on the host,
-  share every session, since the door and the Zellij token gate all of them
-  equally and the remo user can already open any of them over ssh.
+  door's cookie and its host-name and origin checks? On macOS the engine runs
+  containers in a Linux virtual machine, and its file sharing cannot carry a
+  unix socket (**Inferred**), so the editor there would publish a loopback
+  port from the container or be reached through an exec bridge.
+  *Recommendation:* yes to the loopback door on Linux and macOS local hosts
+  (a single-user desk machine), and a loopback port published by the
+  container on macOS, behind the door. A local host reached over ssh from
+  another workstation (spec 030) uses the socket as any remote host does.
+- **OQ-3: Which proxy.** The door needs a reverse proxy with cookie checks,
+  header rewriting, websockets, and a way to refuse a symbolic link where a
+  socket should be (FR-019). *Recommendation:* Caddy, as tested, pinned with
+  its digests committed in remo (FR-060). Revisit if the single-use login link
+  (FR-012) or FR-019 proves impractical with it; the alternatives (the
+  distribution's nginx; a purpose-built door shipped with remo's host
+  scripts) are under [Dependencies](#dependencies-and-known-problems).
+- **OQ-7: Which editor.** *Recommendation:* code-server with Open VSX, as
+  tested (MIT licence, arm64 and x64 builds, socket listening, idle timeout).
+  Microsoft's own `code serve-web` brings the full Microsoft marketplace
+  (Pylance and the remote extensions) but downloads its server from Microsoft
+  at run time and is licensed for one person's own use (**Read**);
+  openvscode-server has had no release since 2026-02 (**Read**).
 
 ## User Scenarios & Testing *(mandatory)*
 
-### User Story 1 - Open a project's session in the browser (Priority: P1)
+Every scenario is run by a person on a real remo host with a scratch project
+named `ide-scratch` that has a dev container, never a project in daily use,
+after spec 033 has shipped.
 
-A person who works on a project over ssh wants the same session in a browser
-tab: at a borrowed machine, on a tablet with a keyboard, or beside the editor
-on their own desk. They run one command on their workstation. It makes sure
-the session, the dev container, the Zellij web server and the front door are
-running on the host, opens a forwarded port, and opens the browser on a
-single-use login link. The browser shows the project's session with the same
-content an ssh client shows.
+### User Story 1 - Open a project in the browser editor (Priority: P1)
 
-**Why this priority**: it is the whole point of step 1 and the smallest thing
-worth shipping. It also proves the front door that steps 2 and 3 reuse.
+A person runs one command on their workstation. It makes sure the dev
+container, the editor inside it and the host's front door are running, opens a
+forwarded port, and opens the browser on a single-use login link. The browser
+shows the editor on the project, running inside the dev container.
 
-**Independent Test**: on a remote Linux remo host with a scratch project that
-has a dev container, run the command from the workstation; the browser shows
-a shell inside the dev container; an ssh client attached with `remo shell
-<host> -p <project>` shows the same screen, and typing in either appears in
-both.
+**Why this priority**: it is the feature.
 
-**Acceptance Scenarios**:
-
-1. **Given** a host with the scratch project opted in and no session running,
-   **When** the person runs `remo ide <host> -p <project>`, **Then** the
-   session and the dev container start, and the browser shows a shell inside
-   the dev container within the time in SC-002.
-2. **Given** the project's session is already attached from an ssh client,
-   **When** the person runs the command, **Then** the browser shows the same
-   pane, and no second session for the project is created.
-3. **Given** the browser shows the session, **When** the person reloads the
-   page, **Then** it shows the same session again with its history, without a
-   new login.
-4. **Given** the command is run a second time for the same project, **When**
-   the door, the Zellij web server and the session are already up, **Then**
-   nothing new is started on the host and the browser opens on the same
-   session (idempotent, constitution principle VII).
-5. **Given** a second project on the same host, **When** the person opens it,
-   **Then** it uses the same door and the same browser login; nothing new
-   listens on the host.
-6. **Given** the person closes the browser and stops the command on the
-   workstation, **Then** nothing changes on the host: the session and the
-   container keep running exactly as after an ssh client detaches.
-
----
-
-### User Story 2 - Nothing new is reachable from another machine (Priority: P1)
-
-The person needs to know that putting a session in the browser has not opened
-the host to anyone else. Every new listener is either a unix socket only the
-remo user can open, or a loopback port behind a secret.
-
-**Why this priority**: a remo session is a shell on the host. Anything that
-exposes it to the network turns a convenience into a breach.
-
-**Independent Test**: with the browser session open, list the host's
-listening sockets and probe the host from a second machine; then check the
-socket's mode, the cookie, the login link's single use and the headers, as
-listed in FR-010 to FR-019.
+**Independent Test**: on a remote Linux remo host, run `remo ide <host> -p
+ide-scratch`; the editor opens on the project; a terminal opened in it shows
+the container's host name; a language server for the project's language
+works.
 
 **Acceptance Scenarios**:
 
-1. **Given** the browser session is open, **When** the host's TCP listeners
-   are listed, **Then** the only new one is the Zellij web server on
-   127.0.0.1, and nothing new listens on any other address.
-2. **Given** a second machine on the host's network, **When** it tries every
-   new address, **Then** it reaches neither the door, nor the Zellij web
-   server, nor any session.
-3. **Given** another account on the host, **When** it tries to connect to the
-   door's socket, **Then** the connection is refused by the file's
-   permissions.
-4. **Given** a login link that has already been used once, **When** it is
-   opened again (in any browser), **Then** the door refuses it.
-5. **Given** a page from another origin open in the same browser, **When** it
-   tries to frame the session or open its websocket, **Then** the browser or
-   the door refuses.
+1. **Given** the project is enabled (User Story 6) and nothing runs, **When**
+   the person runs `remo ide <host> -p ide-scratch`, **Then** the dev
+   container, the editor and the door start, and the browser shows the editor
+   on the project within the time in SC-002.
+2. **Given** the command is run again with everything up, **Then** nothing new
+   is started on the host and the browser opens on the same editor
+   (idempotent, constitution principle VII).
+3. **Given** a second enabled project on the same host, **When** the person
+   opens it, **Then** it uses the same door and the same browser login, and a
+   second editor runs in that project's container; nothing new listens on the
+   network.
+4. **Given** the person closes the browser and stops the command, **Then** no
+   terminal ends; the editor keeps running until its idle timeout (FR-052).
+5. **Given** the browser is reloaded, **Then** the editor comes back with its
+   open files and its terminals, without a new login.
 
 ---
 
-### User Story 3 - The stop rule behaves exactly as today (Priority: P1)
+### User Story 2 - The terminal panel is the session's terminals (Priority: P1)
 
-The person relies on the rule that the last remo session out stops a container
-remo started, and on its exceptions. The browser must not change it: the
-browser attaches to the session, it does not start an exec session of its own.
+The person sees in the editor's terminal panel exactly the terminals an ssh
+client sees as tabs, can add one with "+", and finds them all when they come
+back. Ending one from the trash ends it everywhere.
 
-**Why this priority**: pull request #303 fixed sessions killing each other's
-containers. A browser client that silently kept containers alive, or stopped
-them, would undo that.
+**Why this priority**: it is the owner's decision for the editor, and the
+reason the editor needs no separate terminal model.
 
-**Independent Test**: the scenarios below, on a real host, comparing the
-container's state and the exit message with and without a browser attached.
+**Independent Test**: with terminals 1 and 2 opened over ssh, open the editor;
+its panel shows "1" and "2"; press "+"; the ssh tab bar shows `1 2 3`; close
+the browser; reopen the editor in a fresh browser profile; the panel shows
+"1", "2", "3"; end "3" with the trash icon; the ssh tab bar drops it.
 
 **Acceptance Scenarios**:
 
-1. **Given** a container remo started, one pane in the session, attached both
-   from ssh and from the browser, **When** both clients go away (the ssh
-   client detaches and the browser tab closes), **Then** the container keeps
-   running, exactly as when one ssh client detaches today.
-2. **Given** the same setup, **When** the person types `exit` in the pane from
-   the browser, **Then** the container stops when, and only when, it would
-   have stopped had the same `exit` been typed from ssh, and the message is
-   the same.
-3. **Given** two panes in the session (one opened from ssh, one from the
-   browser, see OQ-1), **When** the browser's pane exits, **Then** the
-   container keeps running with today's message that another remo session
-   still uses it; **When** the other pane then exits, **Then** the container
-   stops.
-4. **Given** any of the above, **When** the browser is attached, reloaded and
-   closed any number of times, **Then** the container's exec-session count and
-   the session bookkeeping files under `~/.local/state/remo/sessions/` are the
-   same as with no browser at all.
-5. **Given** `remo ide` created the session in the background, **Then** the
-   session's first pane is a normal session shell (one `pid-N` record, one
-   exec session) and nothing else is registered.
-6. **Given** either keep-running marker exists, **Then** the result is the
-   same as today: the container is left running and the exit says why.
+1. **Given** the session has terminals 1 and 2, **When** the editor opens,
+   **Then** its panel shows one native terminal for each, named "1" and "2"
+   (and their names when set), in order, each attached to that session
+   terminal.
+2. **Given** the editor is open, **When** the person presses "+", **Then** a new
+   session terminal is created inside the dev container, it appears in the
+   panel, and every ssh viewer's tab bar shows it within 2 seconds.
+3. **Given** text is typed in the editor's terminal 2, **Then** an ssh viewer
+   showing terminal 2 shows it, and the other way round.
+4. **Given** the person closes the browser tab or the whole browser, **Then** no
+   terminal ends and nothing changes in the ssh view.
+5. **Given** the editor is reopened in a fresh browser profile, or after the
+   editor server was restarted, **Then** the panel shows exactly the live
+   terminals, in order, with no extra and no missing one; ten reloads in a row
+   change nothing (no runaway, no stray empty terminal).
+6. **Given** terminal 3 is at an idle prompt, **When** the person clicks its
+   trash icon, **Then** terminal 3 ends at once on every surface.
+7. **Given** terminal 3 runs a program (for example `htop` or Claude Code),
+   **When** the person clicks its trash icon, **Then** the editor asks "End
+   terminal 3 (htop) everywhere?" and ends it only on "yes"; on "no" the
+   terminal stays and remains in the panel.
+8. **Given** a terminal is ended elsewhere (its shell exits, or `Ctrl ]` then
+   `x` over ssh), **Then** its tab closes in the editor within 2 seconds.
+9. **Given** the person splits a terminal in the editor, **Then** the split is a
+   new session terminal, visible over ssh; after a reload it is shown as its
+   own tab (the split layout is not kept).
+10. **Given** the person opened and closed the editor ten times, **Then** the
+   number of viewers attached to each terminal is the same as with the editor
+   open once (no viewers left behind by closed windows).
+11. **Given** the editor's terminal shows tmux's tab bar or status line, **Then**
+   that is a defect: editor viewers show neither (the editor has its own).
+12. **Given** the session has no terminal, **When** the editor opens, **Then**
+   the panel is hidden; opening it or pressing "+" creates terminal 1.
 
 ---
 
-### User Story 4 - Turn the browser on for one project (Priority: P2)
+### User Story 3 - A terminal-only page (Priority: P2)
 
-The browser session is opt-in per project at first. A project is enabled by a
-marker file in its folder, like `.devcontainer-keep-running`. The first
-`remo ide` for a project asks before creating the marker.
+The person wants a browser page that is essentially just a terminal (the
+owner's way of getting a plain terminal in a browser). They open the editor,
+hide the side bars, and maximise the terminal panel, or move a terminal into
+the editor area and hide everything else.
+
+**Why this priority**: it replaces the separate terminal page the first
+version of this spec planned, at no extra cost.
+
+**What is known and what is not**:
+
+- The editor has these layout controls: toggling the primary and secondary
+  side bars, the activity bar and the status bar, maximising the panel,
+  moving a terminal into the editor area, and a distraction-free mode. **Read**
+  (VS Code documentation; code-server is built from it).
+- Opening the editor straight into that layout is **not a requirement** (owner,
+  2026-12-05): the person sets it with the editor's own controls.
+- Whether the editor comes back in the layout last used for that project (side
+  bars hidden, terminal panel maximised, which terminal had focus) is
+  unknown. That the editor remembers its workbench layout per workspace is
+  **Inferred** (not confirmed from documentation here). Where that memory lives
+  decides whether it follows the person: in the browser's own storage it stays
+  with that browser; on the server side it would follow them to another
+  browser or device. **Untested.** Validation item 9 asks only whether this
+  already works; nothing is built for it. If it does not carry across
+  devices, the documentation says so and nothing more is asked.
+
+**Honest costs** (stated once): it is the full editor, about 1.2 GiB of memory
+for one open editor (**Tested**), so a small host or a phone is better served
+by ssh; and the editor and the browser each keep a few keys (`F1` and `Ctrl P`
+by the editor, **Tested**; `Ctrl W`, `Ctrl T`, `Ctrl N` by a normal browser
+tab, **Inferred**).
+
+**Independent Test**: in the editor, hide the side bars and maximise the panel;
+the page shows the terminal and its tab strip only; reload; check whether the
+layout is kept.
+
+**Acceptance Scenarios**:
+
+1. **Given** the editor is open, **When** the person hides the side bars and
+   maximises the terminal panel, **Then** the page shows the session's
+   terminals only, and typing reaches the terminal as in User Story 2.
+2. **Given** that layout, **When** the person reloads, **Then** the terminals
+   come back as in User Story 2. (Whether the layout itself comes back is only
+   recorded, by validation item 9; it is not required.)
+3. **Given** the documentation, **Then** it says how to get this page and which
+   keys the editor and the browser keep, with the work-around once validated
+   (an installed web app window, or `terminal.integrated.sendKeybindingsToShell`).
+
+---
+
+### User Story 4 - Nothing new is reachable, and the container stays contained (Priority: P1)
+
+The person needs to know that putting the editor in the browser has not opened
+the host to anyone else, and has not given the container a way onto the host.
+
+**Why this priority**: the editor is a shell in the container with a web
+server in front of it.
+
+**Independent Test**: with the editor open, list the host's listening sockets
+and probe the host from a second machine; check the socket modes, the cookie,
+the login link's single use and the headers (FR-010 to FR-019); inspect the
+container's mounts; then try the hostile steps below from inside the
+container.
+
+**Acceptance Scenarios**:
+
+1. **Given** the editor is open on a remote host, **When** the host's TCP
+   listeners are listed, **Then** nothing new listens: the door and the editor
+   listen only on unix sockets.
+2. **Given** a second machine on the host's network, **Then** it reaches
+   neither the door, nor any editor, nor any terminal.
+3. **Given** another account on the host, **When** it connects to the door's
+   socket, **Then** the file's permissions refuse it.
+4. **Given** a used login link, **When** it is opened again in any browser,
+   **Then** the door refuses it.
+5. **Given** a page from another origin in the same browser, **When** it tries
+   to frame the editor or open its websocket, **Then** the browser or the door
+   refuses.
+6. **Given** the container's mounts are inspected, **Then** remo added only:
+   spec 033's read-only tool mount, the read-only editor folder, the project's
+   own socket folder and the project's own editor-data folder (FR-031); no
+   host multiplexer socket and no engine socket.
+7. **Given** a process in the container replaces its editor socket with a
+   symbolic link to another socket on the host (the door's, the engine's),
+   **When** the browser next requests that project, **Then** the door refuses
+   to connect (FR-019).
+8. **Given** a page served by project A's editor runs script, **When** it calls
+   project B's routes, **Then** the browser does not send B's cookie and the
+   door refuses (FR-016).
+
+---
+
+### User Story 5 - The container's life with the editor open (Priority: P1)
+
+The person relies on spec 033's rule: the container stays up while any
+terminal exists, and remo stops a container it started when the last terminal
+has ended and nobody else uses it. An open editor is one more user; an editor
+nobody looks at must not keep the container up for ever.
+
+**Why this priority**: the editor is an exec session (**Tested**) and a large
+process; it must neither stop a container under someone nor pin one forever.
+
+**Independent Test**: the scenarios below, recording the container's state,
+the editor's processes and the exec count.
+
+**Acceptance Scenarios**:
+
+1. **Given** the editor is open and the session has no terminal, **When** the
+   last ssh viewer leaves, **Then** the container keeps running while the
+   editor runs.
+2. **Given** no browser has been connected to the editor for the idle time
+   (FR-052), **Then** the editor stops, with its whole process group, and the
+   launcher runs spec 033's check: the container stops only if no terminal
+   exists and every other condition holds.
+3. **Given** terminals exist when the editor stops, **Then** they keep running
+   and the container stays up.
+4. **Given** `remo ide <host> --stop`, **Then** the door and every editor on
+   the host stop, with their process groups; no terminal ends; then each
+   project's check runs.
+5. **Given** either keep-running marker, **Then** the result is spec 033's.
+
+---
+
+### User Story 6 - Turn the editor on for one project (Priority: P2)
+
+The editor is opt-in per project at first: a marker file in the project folder,
+like `.devcontainer-keep-running`. The first `remo ide` for a project asks
+before creating it, because enabling the editor recreates the container once
+to add its mounts.
 
 **Why this priority**: it keeps the exposure small while the feature is new,
 and matches the owner's direction (per project first, host-wide later).
 
-**Independent Test**: on a host with two projects, enable one; the door
-serves the enabled one and refuses the other.
+**Independent Test**: on a host with two projects, enable one; the door serves
+the enabled one and refuses the other.
 
 **Acceptance Scenarios**:
 
 1. **Given** a project without the marker, **When** the person runs `remo ide`
-   in a terminal, **Then** it asks whether to enable the browser for that
-   project, creates the marker only on "yes", and otherwise stops without
-   changing anything.
-2. **Given** a project without the marker and no terminal to ask in, **When**
-   the command runs without `--yes`, **Then** it stops with a message naming
-   the exact command that enables it.
-3. **Given** one project enabled and one not, **When** the browser asks the
-   door for the other project's session, **Then** the door refuses it.
+   in a terminal, **Then** it says that enabling the editor recreates the
+   container once (and, when terminals exist, that this ends them, naming how
+   many), asks, creates the marker only on "yes", and otherwise changes
+   nothing.
+2. **Given** no terminal to ask in, **When** the command runs without `--yes`,
+   **Then** it stops with a message naming the exact enabling command.
+3. **Given** one project enabled and one not, **When** the browser asks the door
+   for the other, **Then** the door refuses it.
 4. **Given** the marker is removed, **When** the browser next asks for that
-   project, **Then** the door refuses it; sessions already running are not
-   stopped.
+   project, **Then** the door refuses it; running terminals are untouched.
 
 ---
 
-### User Story 5 - Stop the browser parts on a host (Priority: P3)
+### User Story 7 - Stop the browser parts and log out (Priority: P3)
 
-The person can stop the door and the Zellij web server on a host with one
-command, and can invalidate every browser login on that host.
-
-**Why this priority**: everything else starts on demand; a person also needs
-a way to turn it off and to revoke access, for example after using a borrowed
-machine.
-
-**Independent Test**: run the stop command; the door's socket is gone, the
-Zellij web server's port is closed, sessions and containers are untouched, and
-a browser that was logged in must log in again after the next `remo ide`.
+The person can stop the door and the editors on a host with one command, and
+invalidate every browser login on that host, for example after using a
+borrowed machine.
 
 **Acceptance Scenarios**:
 
-1. **Given** the door and the Zellij web server run, **When** the person runs
-   `remo ide <host> --stop`, **Then** both stop, and no session or container
-   changes state.
-2. **Given** a browser that holds a door cookie, **When** the person runs
-   `remo ide <host> --logout`, **Then** that cookie no longer opens anything on
-   that host, and the next `remo ide` issues a new one.
+1. **Given** the door and editors run, **When** the person runs `remo ide <host>
+   --stop`, **Then** they stop (User Story 5, scenario 4).
+2. **Given** a browser holding a door cookie, **When** the person runs `remo ide
+   <host> --logout`, **Then** that cookie no longer opens anything on that
+   host, and the next `remo ide` issues a new one.
 
 ---
 
 ### Edge Cases
 
-- **The ssh server forbids forwarding.** A host whose ssh server sets
-  `AllowStreamLocalForwarding no`, `AllowTcpForwarding no` or
-  `DisableForwarding yes` cannot carry the browser. remo never changes those
-  settings; `remo ide` must detect the refused forward and say which setting
-  blocks it.
-- **The workstation's port is taken.** `remo ide` picks a free loopback port,
-  or uses `--port` and refuses a port in use, as `remo shell -L` does.
-- **Two remo hosts open in one browser.** Browsers scope cookies by host name,
-  not by port, so two doors on `127.0.0.1:<p1>` and `127.0.0.1:<p2>` see each
-  other's cookies, and two Zellij web logins overwrite each other. The door's
-  cookie name must be distinct per host, every door must reject requests whose
-  `Origin` is not exactly its own (FR-016), and the plan must decide whether
-  each host gets its own loopback host name (for example
-  `<host-id>.localhost`, which current browsers resolve to the loopback
-  address; **Inferred**, to be validated).
-- **A session that does not exist.** The Zellij web client creates a session
-  for any name it is given (**Read**). The door refuses names that are not
-  enabled projects (FR-021). A session created by any path must still use the
-  session shell (FR-024), so it can never come up with a plain shell on the
-  host where a dev container shell was expected.
-- **Zellij upgraded under running sessions.** Zellij keeps sessions in a
-  folder per version, so a Zellij web server of a newer version cannot see
-  sessions started by the old one. `remo ide` must notice that the session it
-  wants is not visible to the running web server and say so, rather than
-  silently creating a fresh session.
-- **Different session folders.** The Zellij web server must use the same
-  session folder as every other entry point: `XDG_RUNTIME_DIR` normalised to
-  `/run/user/<uid>` on Linux, the pinned `~/.local/state/remo/zellij` on
-  macOS. Otherwise it shows none of the person's sessions.
-- **`/run/user/<uid>` removed at logout.** On hosts using systemd-logind
-  without "linger", that folder is removed when the remo user's last login
-  ends (**Inferred**). The door's socket must not live there; FR-011 puts it
-  under the remo user's home.
-- **Keys the browser keeps.** Browsers do not pass some key combinations to a
-  page (for example `Ctrl W`, `Ctrl T`, `Ctrl N` in common browsers), so they
-  cannot reach a shell or Zellij in a browser tab (**Inferred**). remo's own
-  `Ctrl d` detach binding must still work. The documentation must list the
-  keys that do not reach the session and the work-around (for example, an
-  installed web app window), once validated.
-- **Detach in the browser.** `Ctrl d` (remo's detach key) in the browser
-  detaches the web client only; the session keeps running, as for ssh.
-- **The dev container fails to start.** The browser shows the same message the
-  session shell prints over ssh (the pane waits for a key), because it is the
-  same pane.
-- **No container engine running.** As today, the session shell falls back to a
-  plain host shell with the engine's start hint; the browser shows it.
-- **Plain projects.** A project without a dev container works the same way:
-  the browser shows its session, whose shell is the login shell on the host.
+- **The ssh server forbids forwarding** (`AllowStreamLocalForwarding no`,
+  `AllowTcpForwarding no`, `DisableForwarding yes`): remo never changes those
+  settings; `remo ide` detects the refused forward and names the setting.
+- **The workstation's port is taken**: `remo ide` picks a free loopback port,
+  or uses `--port` and refuses one in use, as `remo shell -L` does.
+- **Two remo hosts in one browser.** Browsers scope cookies by host name, not
+  port, so doors on `127.0.0.1:<p1>` and `127.0.0.1:<p2>` see each other's
+  cookies. Each door's cookie name is unique to its host, every door rejects a
+  foreign `Origin` (FR-016), and each host and project gets its own loopback
+  host name (FR-016; validation item 6).
+- **Images the editor cannot run in.** code-server needs glibc 2.28 or later
+  (**Read**); in an Alpine (musl) image `remo ide` refuses with a message
+  naming the reason; terminals over ssh are unaffected.
+- **Projects without a dev container.** The editor would run on the host as the
+  remo user, on a socket in the project's socket folder, with the host-side
+  terminals of spec 033 (**Inferred**). Its language tooling is then the
+  host's.
+- **The dev container fails to start**: `remo ide` shows the runtime's error and
+  the log location, and starts nothing else.
+- **No container engine running**: as `remo shell`, `remo ide` says how to start
+  it, and opens nothing.
 - **The marker created from inside the container.** The marker lives in the
-  project folder, which the container can write to, so a process in the
-  container can enable the browser for its own project. This exposes nothing
-  beyond the door and the Zellij token, which still gate every request.
-- **A project that mounts the engine socket itself.** Some dev containers
-  mount the engine's socket on purpose. That is the project's choice and
-  predates this feature; `remo ide` should warn when the running container
-  holds the engine socket or the Zellij socket folder (FR-018).
+  project folder, which the container can write, so a process in the container
+  can enable the editor for its own project. That exposes nothing beyond the
+  door, which still gates every request.
+- **A project that mounts the engine socket itself.** That is the project's
+  choice and predates this feature; `remo ide` warns when the running
+  container holds the engine socket or a host multiplexer's socket folder
+  (FR-018).
 - **EC2 hosts reached through AWS Systems Manager.** Port forwarding rides the
   same ssh connection, which uses a proxy command there; expected to work
-  (**Inferred**). The separate SSM connector (`remo connector`) is not a way in
-  for this feature.
+  (**Inferred**, validation item 1). The SSM connector (`remo connector`) is
+  not a way in for this feature.
+- **The editor's own features that would bypass the model.** Its built-in
+  terminal profiles (a plain shell in the container, not a session terminal)
+  are hidden by the injected settings, so "+" always means a session terminal.
+- **Two editors on one project** (two browsers): both show the same terminals;
+  "+" in one appears in the other within 2 seconds (**Inferred**: the 2-second
+  sync ran for one editor).
+- **Different sizes.** An editor and an ssh client on one terminal follow spec
+  033: the terminal takes the size of whoever typed last. A newly opened editor
+  that has not typed shows a full-screen program wrapped until it types once
+  (**Tested** with zmx); the extension may send one harmless resize to fix it
+  (**Inferred**).
 
 ## Requirements *(mandatory)*
 
@@ -478,339 +629,336 @@ a browser that was logged in must log in again after the next `remo ide`.
 **The command**
 
 - **FR-001**: remo MUST provide `remo ide [HOST] [-p PROJECT]`. HOST resolves
-  exactly as in `remo shell` (registry names, short names, the picker when
-  omitted); without `-p` it lists the host's projects and asks which one.
+  exactly as in `remo shell`; without `-p` it lists the host's enabled
+  projects and asks which one.
 - **FR-002**: Before connecting, `remo ide` MUST run the same pre-connect steps
-  as `remo shell`: the provider's pre-connect hook (for example starting a
-  stopped EC2 instance) and the host-scripts version check, with the same
-  upgrade offer naming the exact command. A host whose scripts do not
-  advertise the new operation in `remo-host capabilities` MUST be treated as
-  needing an upgrade.
+  as `remo shell` (the provider's pre-connect hook and the host-scripts version
+  check with its upgrade offer). A host whose scripts do not advertise the
+  editor operation in `remo-host capabilities`, or have not switched to tmux
+  (spec 033), MUST be treated as needing an upgrade.
 - **FR-003**: `remo ide` MUST, in one call to the host, make sure each of these
-  is running, starting only what is not: the project's session (created with
-  the session shell, FR-024), the dev container (started by that session's
-  first pane, as today), the Zellij web server and the front door. A second
-  run with everything up MUST start nothing (principle VII).
+  is running, starting only what is not: the dev container (with the mounts of
+  FR-031), the project's editor (through its launcher, FR-051) and the door. It
+  MUST NOT create a terminal (User Story 2, scenario 12). A second run with
+  everything up MUST start nothing (principle VII).
 - **FR-004**: `remo ide` MUST then forward a free workstation loopback port to
-  the door (FR-010) and open the default browser on a login link (FR-012). It
-  MUST print the link's address without the secret, so a person can open the
-  door again in another browser after a fresh `remo ide`.
+  the door and open the default browser on a login link (FR-012). It MUST print
+  the address without the secret.
 - **FR-005**: `remo ide` MUST keep the forward open in the foreground until
-  interrupted, saying so, and MUST support `--no-open` (print, do not open a
-  browser) and `--port PORT`.
-- **FR-006**: `remo ide HOST --stop` MUST stop the door and the Zellij web
-  server on that host and nothing else. `remo ide HOST --logout` MUST
-  invalidate every door cookie issued on that host (US5).
+  interrupted, saying so, and MUST support `--no-open` and `--port PORT`.
+- **FR-006**: `remo ide HOST --stop` MUST stop the door and every editor on that
+  host and nothing else; `remo ide HOST --logout` MUST invalidate every door
+  cookie issued on that host.
 - **FR-007**: Every failure MUST raise remo's typed errors with an actionable
-  message (principle III): forwarding refused (naming the ssh server setting),
-  Zellij too old (naming the upgrade or install command), door or web server
-  failed to start (naming the log file on the host), project not enabled
-  (naming the enabling command).
+  message (principle III): forwarding refused (naming the ssh setting), host
+  scripts too old (naming the upgrade command), image unsupported (naming the
+  reason), door or editor failed to start (naming the log file on the host),
+  project not enabled (naming the enabling command).
 
 **The front door**
 
-- **FR-010**: On every remote host the door MUST listen only on a unix socket.
-  It MUST NOT listen on any TCP port. On a local host it MUST listen only on a
-  loopback port (127.0.0.1), and never on another address (see OQ-2).
-- **FR-011**: The socket MUST be mode 0600, owned by the remo user, in a folder
-  of mode 0700 owned by the remo user, under the remo user's home (not under
-  `/run/user/<uid>`). The door MUST refuse to start if the folder exists with
-  another owner or wider permissions, as `remo_pin_session_dir` does.
-- **FR-012**: The login link's secret MUST be random (at least 128 bits),
-  issued for one `remo ide` run, accepted at most once, and refused after 120
-  seconds even if unused. It MUST NOT be written to the host's logs, to remo's
-  output, or to the workstation's disk.
+- **FR-010**: On every remote host the door MUST listen only on a unix socket,
+  never on a TCP port. On a local host it MUST listen only on a loopback port
+  (127.0.0.1) (OQ-2).
+- **FR-011**: The door's socket MUST be mode 0600, owned by the remo user, in a
+  folder of mode 0700 owned by the remo user, under the remo user's home. The
+  door MUST refuse to start if the folder exists with another owner or wider
+  permissions.
+- **FR-012**: The login link's secret MUST be random (at least 128 bits), issued
+  for one `remo ide` run, accepted at most once, and refused after 120 seconds.
+  It MUST NOT be written to the host's logs, to remo's output, or to the
+  workstation's disk.
 - **FR-013**: The door cookie MUST be `HttpOnly` and `SameSite=Strict`, MUST
   carry a name unique to the host, and MUST last at most 30 days. Its secret
-  MUST be stored on the host only in a file of mode 0600 under the folder of
+  MUST be stored on the host only in a file of mode 0600 in the folder of
   FR-011. `--logout` replaces it.
 - **FR-014**: Every request without a valid cookie MUST get 401, except the
   login path. A wrong or used login secret MUST get 403.
-- **FR-015**: The door MUST reject any request whose `Host` header is not the
-  loopback address and port (or loopback host name) it was opened on, so a web
-  page that points its own domain at 127.0.0.1 cannot use the door.
-- **FR-016**: The door MUST reject every websocket upgrade, and every request
-  that changes state, whose `Origin` header is not exactly the door's own
-  origin.
-- **FR-017**: Pages served through the door MUST be framable only by pages of
-  the door's own origin (`frame-ancestors 'self'`); the door MUST NOT remove
-  framing protection beyond that.
-- **FR-018**: remo MUST NOT give any dev container the Zellij socket folder
-  or the container engine's socket, by any mount, variable or configuration it
-  adds. The exploration
-  showed that either one gives the container a shell on the host. `remo ide`
-  SHOULD warn when the project's running container has either mounted by the
-  project's own configuration.
-- **FR-019**: The door MUST log each refused request (status and path, never a
-  secret or cookie) to a file on the host readable only by the remo user.
+- **FR-015**: The door MUST reject any request whose `Host` header is not one it
+  was opened on.
+- **FR-016**: Each enabled project MUST be served under its own loopback host
+  name (for example `<project>.<host-id>.localhost`, chosen after validation
+  item 6), with its own cookie scope, so script served by one project's editor
+  cannot use another project's routes. The door MUST reject every websocket
+  upgrade, and every request that changes state, whose `Origin` is not exactly
+  that project's own origin.
+- **FR-017**: The door's routes MUST be only: the login path, an index of the
+  host's enabled projects, and each enabled project's editor. Pages MUST be
+  framable only by their own origin.
+- **FR-018**: remo MUST NOT give any dev container a host multiplexer's socket
+  or socket folder, or the container engine's socket, by any mount, variable or
+  configuration it adds, and MUST NOT run a multiplexer client on the host
+  against a socket a container controls (spec 033). `remo ide` SHOULD warn
+  when the running container has the engine socket or a host socket folder
+  mounted by the project's own configuration.
+- **FR-019**: The door MUST connect to a project's editor only through that
+  project's socket folder, and MUST NOT follow a symbolic link or connect to
+  anything there that is not a socket (the folder is writable from inside the
+  container). The door MUST log each refused request (status and path, never a
+  secret or cookie) to a file readable only by the remo user.
 
-**The Zellij web server and sessions**
+**The editor**
 
-- **FR-020**: The browser session MUST be enabled per project by a marker file
-  `<project>/.remo-ide`. `remo ide` MUST ask before creating it in a terminal,
-  accept `--yes`, and otherwise refuse with the enabling command. remo SHOULD
-  add the marker's name to the repository's local exclude file so it is not
-  committed by accident. A host-wide switch is a later change.
-- **FR-021**: The door MUST serve only the sessions of enabled projects; a
-  request for any other session name MUST be refused with 404 before it
-  reaches the Zellij web server.
-- **FR-022**: The Zellij web server MUST listen only on 127.0.0.1, on a port
-  remo chooses and records on the host, and MUST require a Zellij web token.
-- **FR-023**: remo MUST create the Zellij web token on first use, MUST NOT
-  write it to any file on the host (Zellij's own token store aside), MUST
-  store it on the
-  workstation only in a file of mode 0600 under `REMO_HOME` (as `tab-secret`
-  is), and MUST NOT put it in a URL, the browser's history or a log. A person
-  MUST NOT need to enter it more than once per browser while Zellij's
-  remembered login lasts.
-- **FR-024**: Every pane of a project session MUST run the session shell,
-  whichever path created the session: `project-menu`, `project-launch`,
-  `remo ide` in the background, or the Zellij web client. The plan chooses the
-  mechanism (a `default_shell` in a Zellij configuration remo owns, or a
-  verified command-line option) and MUST show that a session that is not a
-  project still gets the login shell, and that no path loops. On local hosts
-  remo MUST NOT edit the person's own Zellij configuration (spec 029).
-- **FR-025**: The Zellij web server MUST run as the remo user with the same
-  session folder as every other entry point (Edge Cases), and MUST be the same
-  Zellij version as the sessions it shows.
-- **FR-026**: Neither the door nor the Zellij web server may start an exec
-  session in any container or call the container engine. Only the session
-  shell does, as today.
+- **FR-020**: The editor MUST be enabled per project by a marker file
+  `<project>/.remo-ide`; `remo ide` MUST ask before creating it, accept
+  `--yes`, and otherwise refuse with the enabling command. remo SHOULD add the
+  marker's name to the repository's local exclude file. A host-wide switch is a
+  later change.
+- **FR-021**: The editor MUST run inside the project's dev container, as the
+  container's user, from the read-only editor folder, listening only on a unix
+  socket (mode 0600) in the project's socket folder, with its own login off
+  (the socket's permissions and the door are the gate).
+- **FR-022**: Nothing in the project's files or image may change to bring the
+  editor in.
+- **FR-023**: The editor's settings MUST be injected by remo, not taken from the
+  project: the extension's terminal profile as the default
+  (`terminal.integrated.defaultProfile.linux`), `hideOnStartup: "whenEmpty"`,
+  `showExitAlert: false`, the editor's own terminal profiles hidden, and the AI
+  chat panel off (`chat.disableAIFeatures`). The person's own settings and
+  extensions MUST persist across container rebuilds, in a per-project
+  editor-data folder on the host (never shared between projects, so one
+  container cannot plant an extension in another).
+- **FR-024**: Neither the door nor the editor may call the container engine.
+  The only container access from the host is the devcontainer runtime's `exec`
+  with fixed arguments.
 
-**The stop rule**
+**The terminal panel (the editor extension)**
 
-- **FR-027**: The stop rule of `remo-session-shell` MUST be unchanged. Every
-  scenario of User Story 3 MUST hold, and the existing automated tests of the
-  rule (`tests/unit/test_session_shell_container_ownership.py`) MUST pass
-  unchanged.
+- **FR-040**: remo MUST ship an editor extension that makes the terminal panel
+  the list of the session's terminals, using only spec 033's `remo-term`
+  (`list`, `new`, `attach N`, `end N`, `busy N`). Every viewer it starts runs
+  inside the container.
+- **FR-041**: On open, the extension MUST show one native terminal per live
+  session terminal, in number order, named by number and name, and keep the
+  panel in step with the session within 2 seconds (created and ended
+  terminals, names).
+- **FR-042**: "+" (and split) MUST create a new session terminal through
+  `remo-term new`.
+- **FR-043**: The extension's terminals MUST be transient, so the editor's own
+  terminal persistence never revives them by itself; the extension alone
+  restores them.
+- **FR-044**: The trash icon (and "Kill Terminal") MUST end that session terminal
+  everywhere; when `remo-term busy N` says a program other than the shell is
+  running, the extension MUST ask first, naming the program. Closing a window,
+  a tab or the browser MUST end no terminal.
+- **FR-045**: When it is deactivated (window closed, reload), the extension MUST
+  end the viewers it started, never the terminals, so closed windows leave no
+  viewers behind.
+- **FR-046**: Editor viewers MUST attach with tmux's status area off (no tab bar,
+  no status bar).
+- **FR-047**: The extension MUST be installed offline from a file shipped with
+  remo; it MUST NOT be fetched from a marketplace at run time.
+
+**The editor's life and the stop rule**
+
+- **FR-050**: The stop rule MUST be spec 033's (today's rule plus "no terminal
+  exists"), with no editor-specific exception: the running editor counts as an
+  exec session, so the container stays up while it runs.
+- **FR-051**: The editor MUST be started by a remo launcher that, when the editor
+  exits for any reason, ends its whole process group and then runs spec 033's
+  check.
+- **FR-052**: The editor MUST stop after an idle time with no browser connected
+  (code-server's idle timeout; 30 minutes unless the plan finds a reason
+  otherwise), so an editor nobody looks at does not keep the container up.
 
 **Installing the parts**
 
-- **FR-030**: On hosts remo configures, the proxy binary MUST be downloaded at
-  a pinned version, checked against a digest committed in remo's repository
-  (not one fetched beside the download), and installed only on a match; a
-  mismatch MUST fail the run with a message naming the expected and actual
-  digests. The same play MUST be idempotent.
-- **FR-031**: The minimum Zellij version on hosts remo configures MUST be the
-  version that provides the web client features this feature uses (see
-  OQ-4). On local hosts `remo local check` and `remo ide` MUST detect the
-  version and refuse with the install hint, never install.
-- **FR-032**: On local hosts the proxy is a detected prerequisite, as Zellij
-  is: `remo local check` reports it and `remo ide` refuses with an install
-  hint when it is missing or older than the minimum version remo supports.
-- **FR-033**: Everything new on the host MUST be rendered from the shared
-  host-scripts tasks (`roles/user_setup/tasks/host_scripts.yml`), so remote
-  and local hosts get the same scripts (spec 029), and MUST work with the
-  host's bash 4 or later and BSD userland on macOS.
+- **FR-060**: On hosts remo configures, the editor (code-server, one pinned
+  version per architecture) and the proxy MUST each be downloaded at a pinned
+  version, checked against a SHA-256 committed in remo's repository (not one
+  fetched beside the download), and installed only on a match; a mismatch MUST
+  fail the run naming both digests. The play MUST be idempotent.
+- **FR-061**: Each editor version MUST be installed in its own folder; an
+  upgrade MUST NOT replace the folder a running editor uses.
+- **FR-062**: On local hosts the proxy is a detected prerequisite; the editor
+  (a Linux build that runs in containers) follows spec 033's OQ-3 answer for
+  container-side tools.
+- **FR-063**: Everything new on the host MUST be rendered from the shared
+  host-scripts tasks (`roles/user_setup/tasks/host_scripts.yml`), and work with
+  bash 4 or later and BSD userland on macOS.
 
 **Host types**
 
-- **FR-040**: Nothing in this feature may depend on the provider type
-  (principle II). The only difference between hosts is the transport: ssh
-  forwarding to a socket for every remote host, a loopback port for a local
-  host (`HostAccess`).
+- **FR-070**: Nothing in this feature may depend on the provider type
+  (principle II). The only differences are the transport (ssh forwarding to a
+  socket, or a loopback port on a local host) and, on macOS, how the door
+  reaches the editor (OQ-2).
 
 **Documentation**
 
-- **FR-050**: `README.md`, `docs/local.md` and the per-provider docs MUST
-  describe `remo ide`, the marker, what it exposes and what it does not, the
-  keys the browser keeps, and how to stop and log out, in the same change as
-  the code (principle VIII). `docs/web-session-interface.md` MUST point to it.
+- **FR-080**: `README.md`, `docs/local.md` and the per-provider docs MUST describe
+  `remo ide`, the marker, what it exposes and what it does not, the terminal
+  panel, the terminal-only layout (User Story 3), the keys the editor and the
+  browser keep, the memory cost, and how to stop and log out, in the same
+  change as the code (principle VIII). `docs/web-session-interface.md` MUST
+  point to it.
 
 ### Expected support by host type
 
 | Remo host | Expected to work | Not tested yet |
 | --- | --- | --- |
-| Hetzner server, EC2 instance, host added over ssh (Linux) | Yes: door on a socket, ssh forwarding (**Inferred**) | ssh forwarding to a socket on any real host; EC2 through the Systems Manager proxy command |
-| Incus or Proxmox container or virtual machine | Yes: step 1 puts nothing inside dev containers, so nested Docker does not matter until step 2 (**Inferred**) | everything on a real Incus or Proxmox host |
-| Local Linux host | Yes, with a loopback door (OQ-2) (**Inferred**) | the loopback door; session folder handling under the web server |
-| Local macOS host | Yes, with a loopback door and the pinned session folder (**Inferred**) | everything: no macOS run so far |
+| Hetzner server, EC2 instance, host added over ssh (Linux) | Yes: door on a socket, ssh forwarding, editor in the container (**Inferred**) | everything on a real host; ssh forwarding to a socket; EC2 through the Systems Manager proxy; x64 |
+| Incus or Proxmox container or virtual machine | Yes, with nested Docker for the mounts and the socket folder (**Inferred**) | a socket created in a nested container reached from the host |
+| Local Linux host | Yes, with a loopback door (OQ-2) (**Inferred**) | the loopback door |
+| Local macOS host | Yes, with a loopback door and a loopback port published by the container (OQ-2) (**Inferred**) | everything: no macOS run so far |
 | Local host reached over ssh from another workstation (spec 030) | As a remote host (**Inferred**) | as above |
-| Hosts whose container engine is rootless Podman | Step 1 adds no engine calls, so as today (**Inferred**) | not run |
+| Hosts using rootless Podman | As spec 033, plus the socket folder's ownership under user-namespace mapping (**Inferred**) | not run |
 
 ### Key Entities
 
-- **Front door**: one per remo host. Socket (remote) or loopback port (local),
-  routes per enabled project, a cookie secret, a log of refusals.
+- **Front door**: one per remo host; socket (remote) or loopback port (local);
+  one loopback host name per enabled project; a cookie secret; a log of
+  refusals.
 - **Login link**: one per `remo ide` run; single use; expires in 120 seconds.
-- **Door cookie**: one per browser per host; at most 30 days; revoked by
-  `--logout`.
-- **Zellij web server**: one per remo host and Zellij version; loopback port;
-  token-gated.
-- **Zellij web token**: created once per workstation and host; stored on the
-  workstation only.
-- **Enable marker**: `<project>/.remo-ide`; its presence enables the browser
-  for that project.
+- **Door cookie**: per browser, host and project origin; at most 30 days;
+  revoked by `--logout`.
+- **Editor**: one per enabled project with the editor open; inside the dev
+  container; a socket in the project's socket folder; started by the launcher;
+  stops when idle.
+- **Editor extension**: shipped with remo; maps native terminals to session
+  terminals through `remo-term`.
+- **Socket folder** and **editor-data folder**: per project, on the host,
+  mounted into that project's container only.
+- **Enable marker**: `<project>/.remo-ide`.
 
 ## Success Criteria *(mandatory)*
 
-These are checked by a person on real remo hosts, once on a virtual machine
-type (Hetzner or EC2) and once on an Incus or Proxmox container, with a scratch
-project named `ide-scratch` that has a dev container, never a project in daily
-use.
+Checked by a person on real remo hosts, once on a virtual machine type (Hetzner
+or EC2) and once on an Incus or Proxmox container, with `ide-scratch`, never a
+project in daily use.
 
 ### Measurable Outcomes
 
-- **SC-001**: From `remo ide <host> -p ide-scratch`, the browser shows a shell
-  inside the dev container, whose `hostname` is the container's.
-- **SC-002**: With the container already running, the browser shows the
-  session within 5 seconds of the command starting (the exploration opened
-  the session in under 1 second without ssh).
-- **SC-003**: The browser and an ssh client attached to the same session show
-  the same panes; text typed in either appears in both within 1 second.
-- **SC-004**: A browser reload brings back the same session with its history,
-  without a new login.
-- **SC-005**: With the browser open, the host's TCP listeners differ from
-  before only by the Zellij web server on 127.0.0.1; from a second machine
-  neither the door, nor the Zellij web server, nor a session can be reached;
+- **SC-001**: From `remo ide <host> -p ide-scratch`, the editor opens on the
+  project and a terminal in its panel reports the container's host name.
+- **SC-002**: With the container and editor already running, the browser shows
+  the workbench within 5 seconds of the command starting (the explorations
+  measured 0.9 to 1.5 seconds without ssh).
+- **SC-003**: The editor's panel and the ssh tab bar list the same terminals at
+  all times, within 2 seconds of any change on either side.
+- **SC-004**: Ten reloads and ten fresh-profile openings show exactly the live
+  terminals each time; the viewer count per terminal afterwards equals the
+  count with one editor open.
+- **SC-005**: With the editor open on a remote host, the host's TCP listeners
+  are the same as before; from a second machine nothing new can be reached;
   the door's socket is mode 0600 in a 0700 folder.
-- **SC-006**: A used or 120-second-old login link is refused; a request
-  without the cookie gets 401; a websocket from another origin is refused.
-- **SC-007**: Every scenario of User Story 3 gives the same container state
-  and the same exit message as the same steps without a browser.
-- **SC-008**: Running `remo ide` a second time starts no new process on the
-  host.
-- **SC-009**: The door and the Zellij web server together add no more than
-  64 MB of memory on the host (the exploration measured about 33 MB).
-- **SC-010**: `remo ide <host> --stop` leaves no door socket and no Zellij web
-  listener, and every session and container is in the state it was before.
-- **SC-011**: `remo`'s own Ctrl-key binding (`Ctrl d`) and, if OQ-1 is
-  accepted, the pane bindings reach the session from a browser tab; the keys
-  the browser keeps are listed in the documentation.
+- **SC-006**: A used or 120-second-old login link is refused; a request without
+  the cookie gets 401; a websocket from another origin, including another
+  project's, is refused; a symbolic link in a socket folder is refused.
+- **SC-007**: Every scenario of User Story 5 gives the container state spec
+  033's rule says, with the editor stopped within 1 minute of its idle time.
+- **SC-008**: Running `remo ide` a second time starts no new process on the host.
+- **SC-009**: The door adds no more than 64 MB of memory on the host (about
+  22 MB measured); the editor's memory per project is measured on each host
+  type and documented (about 1.2 GiB measured).
+- **SC-010**: `remo ide <host> --stop` leaves no door socket and no editor
+  process, and every terminal is in the state it was before.
 
 ## Validation Before Planning Commits
 
-The exploration could not test these. The plan's first task runs them on real
-hosts, with the scratch project, and records each result in `research.md`;
-any failure goes back to the owner before implementation goes further.
+Spec 033 and its real-host validation (ssh, tabs and Claude Code) come first.
+When this step starts, its plan's first task runs these on real hosts with the
+scratch project and records each result in `research.md`; any failure goes
+back to the owner before implementation goes further.
 
-1. ssh forwarding from a workstation port to the door's socket on a real host
-   (`ssh -N -L 127.0.0.1:<port>:<socket path> <host>`), including EC2 through
-   its proxy command.
-2. The Zellij web client served under a path prefix through the door, with
-   routes limited to enabled projects, including its websocket paths.
-3. Per-session web sharing in Zellij (decides OQ-5).
+1. ssh forwarding from a workstation port to the door's socket on a real host,
+   including EC2 through its proxy command.
+2. code-server inside the dev container from the read-only folder, on x64 and
+   arm64, through `deacon exec`, with the fragment passed on the command line;
+   repeat the deacon 0.5.0 `exec --workspace-folder` check.
+3. Every editor-extension behaviour of User Story 2, with tmux behind
+   `remo-term` (the explorations ran them with zmx), including clicking the
+   trash icon itself and the busy confirmation (designed, not built).
 4. A single-use, 120-second login link with the chosen proxy (decides OQ-3).
-5. Every pane of a session created in the background, or by the web client,
-   runs the session shell; the `--create-background … --default-shell`
-   observation repeated with the Zellij version remo will require; a
-   non-project session gets the login shell without looping.
-6. Per-host loopback host names (`<host-id>.localhost`) for cookie isolation
-   in Chrome, Firefox and Safari.
-7. Which keys reach the session in a browser tab and in an installed web app
-   window.
-8. The same flow on an Incus or Proxmox container host, a local Linux host, a
-   local macOS host, and a host using rootless Podman.
+5. The door refusing a symbolic link in a socket folder (FR-019).
+6. Per-project loopback host names (`<project>.<host-id>.localhost`) for cookie
+   and origin isolation in Chrome, Firefox and Safari.
+7. Which keys reach a terminal in a browser tab and in an installed web app
+   window, including `Ctrl ]`.
+8. The socket folder across nested Docker on an Incus or Proxmox host; a local
+   Linux host; a local macOS host (OQ-2); rootless Podman.
+9. *(Low priority; only if already supported, build nothing for it.)* When a
+   person reopens the editor for a project, does it come back in the layout
+   they last used for that project (side bars hidden, terminal maximised, which
+   terminal had focus)? Same browser after a reload; same browser after the
+   editor server restarted; a different browser or device. Record where the
+   editor keeps that memory (browser storage or server side).
+10. The Claude Code extension in code-server (optional; it is on Open VSX,
+    **Read**).
+11. Memory with one language server running, on the smallest host size the
+    owner uses.
 
 ## Dependencies and Known Problems
 
-- **Zellij 0.43 or later** for the web client; **0.44 or later** for
-  read-only tokens and a configurable base URL, which a path prefix needs
-  (**Read**). The exploration used 0.46.1. remo's floor is 0.40 today (OQ-4).
-- **`--create-background` ignored `--default-shell`** once in 0.46.1
-  (**Tested, one try**). Proposed handling: give project sessions their shell
-  through a Zellij configuration remo owns rather than the command-line
-  option. Setting `default_shell` globally on remote hosts is safe for
-  sessions that are not projects, because `remo-session-shell` already hands
-  over to the login shell when the session's name is not a project, when the
-  project has no dev container, or inside a dev container (template lines 68
-  to 85, **Read**); the same fallback already runs today for plain projects
-  under the per-session option. Two cautions: a session the person creates by
-  hand with a project's name would now start that project's dev container;
-  and on local hosts remo must not change the person's own configuration, so
-  there it passes a remo-owned configuration file only to the sessions and
-  the web server it starts (validation item 5).
-- **The proxy.** Caddy 2.11.9 was used and worked (**Tested**). remo would
-  install it like deacon but stricter: a pinned version per architecture with
-  its SHA-512 digests committed in remo's defaults, checked by the download
-  task before install (FR-030). Smaller options, none tested: the
-  distribution's nginx package (signed by the distribution, so no digest to
-  maintain, but a different configuration on every distribution and a
-  separate install on macOS); a purpose-built door shipped with remo's host
-  scripts (smallest, but remo would then own security-critical code for
-  cookies, headers and websockets). A static Caddy configuration cannot by
-  itself make a login link single-use; that needs a reload after use or a
-  small helper (validation item 4).
+- **Spec 033** must ship first: terminals, `remo-term`, the stop rule, the tool
+  mount.
+- **code-server 4.146.0** (MIT, Open VSX), pinned per architecture with its
+  SHA-256 committed (the exploration's download matched GitHub's asset digest,
+  **Tested**). Needs glibc 2.28 or later (**Read**). About 1.2 GiB per open
+  editor (**Tested**).
+- **The proxy.** Caddy 2.11.9 worked (**Tested**), installed pinned with its
+  digests (FR-060). Alternatives, not tested: the distribution's nginx package
+  (signed by the distribution, but a different configuration per distribution
+  and a separate install on macOS); a purpose-built door shipped with remo's
+  host scripts (smallest, but remo would own security-critical code). A static
+  Caddy configuration cannot by itself make a login link single-use; that
+  needs a reload after use or a small helper (validation item 4).
+- **The devcontainer runtime** adds mounts without editing the project:
+  deacon's configuration fragment (**Tested**; the 0.5.0 `exec` failure with
+  the settings file is a dependency, **Tested**), the reference tool's `up
+  --mount` (**Read**). Enabling the editor for a running container recreates
+  it once.
 - **OpenSSH** forwarding to a unix socket (OpenSSH 6.7 and later, **Read**),
-  allowed by the host's ssh server (default allowed).
+  allowed by the host's ssh server (allowed by default).
 - **remo-host protocol**: a new operation advertised in `remo-host
   capabilities` (additive; protocol version 1 unchanged).
 - **The deprecated web console** stays as it is; this feature does not depend
   on it.
+- **No separate plain browser view** and no web terminal program: none is a
+  dependency (decided 2026-12-05).
 
 ## Assumptions
 
 - The person can already reach the host with `remo shell`; `remo ide` adds no
   new way to authenticate to the host.
-- One remo user per host runs the sessions; the door serves that user only.
+- One remo user per host; the door serves that user only.
 - The workstation's browser is a current Chrome, Firefox or Safari.
-- The door and the Zellij web server may keep running when no browser is
-  attached; they are small (SC-009) and `--stop` ends them.
-- Panes in a project session already run inside the dev container through the
-  session shell; this feature adds no new way into the container.
+- The door may keep running when no browser is attached; it is small (SC-009)
+  and `--stop` ends it. Editors stop by themselves when idle.
+- Terminals of a dev-container project already run inside the dev container
+  (spec 033); this feature adds no new way into the container beyond the
+  editor itself, which runs there as the container's user.
 
-## Later Steps (out of scope for this spec)
+## Later: `remo fork` (out of scope for this spec)
 
-Each becomes its own spec after this one ships. What the exploration already
-established is recorded here so it is not lost.
+Its own spec, after this one. What the first exploration established is kept
+here so it is not lost.
 
-### Step 2: the editor beside the session
-
-- **Shape**: code-server (4.146.0 was used, MIT licence, Open VSX extension
-  marketplace) runs **inside** the project's dev container, so its language
-  servers see the container's toolchain. It is not baked into the image: a
-  host copy is mounted read-only into every opted-in container through
-  deacon's host-wide configuration fragment (`~/.deacon/settings.json`
-  `mergeConfig`, or `--merge-config`), and started with `deacon exec`. It
-  listens on a unix socket in a per-project host folder that is mounted into
-  the container, and the door routes `/p/<project>/code/` to it. All of this
-  ran end to end (**Tested**). The remo session opens as an editor tab
-  (the built-in Simple Browser on the session's door address), which also ran
-  (**Tested**), and is why FR-017 allows framing from the door's own origin.
-- **Two kinds of terminal**: a Zellij pane (shared with every client, as in
-  step 1) and the editor's own terminal (private to the browser, survives a
-  reload). The guidance: start Claude Code in the session tab.
-- **Stop rule**: the running editor is an exec session (**Tested**:
-  `ExecIDs` went from 0 to 1), so it keeps the container up while it runs. It
-  needs code-server's idle timeout (`--idle-timeout-seconds`, present in
-  4.146, **Tested**) and a launcher that, when code-server exits, runs the same
-  last-one-out check as the session shell (that check would move into
-  `remo-lib.sh`).
-- **Known bug**: in deacon 0.5.0, with the fragment applied through
-  `settings.json`, `deacon exec --workspace-folder` reported that no running
-  container was found; it worked with `--merge-config` or `--container-id`
-  (**Tested**). deacon pull request #802 (merged after 0.5.0) may fix it
-  (**Unverified**). deacon also wrote `~/.deacon/cache/audit.jsonl` even with
-  `--user-data-folder` set (**Tested**).
-- **Other findings**: code-server 4.146 opens an AI chat panel that takes
-  keyboard focus (disable it in injected settings); about 1.2 GiB of memory
-  per project with the editor open (**Tested**); the Claude Code extension
-  exists on Open VSX but was not tried in code-server; a local macOS host needs
-  a loopback port or an exec bridge, because Docker's file sharing there cannot
-  carry a unix socket (**Inferred**).
-
-### Step 3: `remo fork <project> [name]`, a new isolated dev container
-
-- **Shape**: a git worktree created with `--relative-paths`, its own dev
-  container (`deacon up --mount-git-worktree-common-dir`), and its own remo
-  session `<project>@<name>`, listed in the project index so `remo shell -p`
-  and the door see it. `remo fork --done` removes the container and the
-  worktree. A new pane is still a shell in the same container; a fork is the
-  separate, explicit action for parallel agents or throwaway experiments.
+- **Shape**: `remo fork <project> [name]` creates a git worktree with
+  `--relative-paths`, its own dev container (`deacon up
+  --mount-git-worktree-common-dir`), and its own remo session
+  `<project>@<name>` with its own terminals, listed in the project index so
+  `remo shell -p` and the door see it. `remo fork --done` removes the container
+  and the worktree. A new terminal is still a shell in the same container; a
+  fork is the separate, explicit action for parallel agents or throwaway
+  experiments.
 - **Established**: git inside the container worked only with relative-path
   worktrees plus `--mount-git-worktree-common-dir` (**Tested**); each fork's
   container came up in 0.7 to 2.3 seconds from a cached image (**Tested**);
-  the session bookkeeping already keys on the project folder, so the stop
-  rule works per fork (**Read**).
+  the session bookkeeping already keys on the project folder, so the stop rule
+  works per fork (**Read**).
 - **Rules**: share package caches (uv, pnpm, cargo) through the same deacon
   fragment; never clone `.venv` (virtual environments record absolute paths,
   **Inferred**); a fork publishes no fixed ports (two forks would collide),
   using deacon's automatic forwarding or none.
 
-### What this supersedes
+## What This Supersedes
 
-An earlier trial, kept on a branch outside this repository, ran code-server
-inside the dev container with tmux terminals, a published loopback port and a
-password per project. Its terminal was separate from the remo session, and
-each project needed its own port and password. This feature and its later
-steps replace that approach; it will not be merged.
+- The first version of this spec (2026-12-03), whose step 1 was a terminal page
+  through Zellij's web client. Zellij is gone (spec 033) and the owner does not
+  want a separate plain view; the editor is the browser view.
+- An earlier trial, kept on a branch outside this repository, ran code-server
+  inside the dev container with tmux terminals of its own, a published
+  loopback port and a password per project. Its terminals were separate from
+  the remo session, and each project needed its own port and password. This
+  feature replaces it; it will not be merged.
