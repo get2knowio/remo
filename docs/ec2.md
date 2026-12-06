@@ -68,7 +68,7 @@ remo ec2 list
 remo ec2 upgrade alice
 
 # Update only specific tools
-remo ec2 upgrade alice --only zellij --only fzf
+remo ec2 upgrade alice --only tmux --only fzf
 
 # Update but skip specific tools
 remo ec2 upgrade alice --skip docker --skip nodejs
@@ -118,7 +118,15 @@ remo ec2 snapshot delete <instance> <snap-name> [-y]    # Remove snapshot
 | `--skip <tool>` | Skip specified tool (can repeat) |
 | `NAME` | Positional, required. Resource namespace (the instance's `remo` name). |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `zellij`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+
+
+> **Terminals and tmux (6.0.0).** remo's sessions are tmux's now, on every host
+> type: `--only tmux` / `--skip tmux` select it (`--only zellij` is refused with a
+> message naming `tmux`). If a host has live Zellij sessions of its projects, the
+> switch is deferred until they end ([upgrading to 6](upgrading-to-6.md)). A
+> project's dev container whose image has no init process leaves zombie processes
+> behind long-running terminals; set `"init": true` in its `devcontainer.json`.
 
 `remo ec2 upgrade` also refreshes the instance's IP/instance-id in the local registry as a side effect; it never touches the EBS volume size.
 

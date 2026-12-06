@@ -1,6 +1,6 @@
 """project-launch / project-menu record the tab's project (spec 028 FR-007/FR-009).
 
-project-launch is executed against a fake zellij and a fake ``remo-host`` in a
+project-launch is executed against a fake remo-session-shell and a fake ``remo-host`` in a
 tmp HOME so the ordering (record BEFORE attach) and the guards (no key, detach,
 failing recorder) are proven by running it, not by reading it.
 """
@@ -41,9 +41,9 @@ def env(tmp_path: Path):
     shims.mkdir()
     log = tmp_path / "calls.log"
 
-    zellij = shims / "zellij"
-    zellij.write_text(f'#!/bin/bash\necho "zellij $*" >>"{log}"\nexit 0\n')
-    zellij.chmod(0o755)
+    shell = home / ".local" / "bin" / "remo-session-shell"
+    shell.write_text(f'#!/bin/bash\necho "remo-session-shell $*" >>"{log}"\nexit 0\n')
+    shell.chmod(0o755)
 
     script = tmp_path / "project-launch"
     script.write_text(_render("project-launch.sh.j2", projects))
@@ -74,12 +74,8 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
 
 def _is_attach(call: str) -> bool:
-    """The session is created with remo-session-shell as its shell, in the project."""
-    return (
-        call.startswith("zellij attach --create alpha options --default-shell ")
-        and "/.local/bin/remo-session-shell --default-cwd " in call
-        and call.endswith("/projects/alpha")
-    )
+    """The attach is remo-session-shell, started for the project (spec 033)."""
+    return call == "remo-session-shell --project alpha"
 
 
 def test_records_before_attach(env) -> None:
@@ -87,7 +83,7 @@ def test_records_before_attach(env) -> None:
     set_remo_host()
     result = run("--project", "alpha", tab_key=KEY)
     assert result.returncode == 0, result.stderr
-    seen = [c for c in calls() if not c.startswith("zellij list-sessions")]
+    seen = calls()
     assert len(seen) == 2
     assert seen[0] == f"remo-host sessions record --key {KEY} --project alpha"
     assert _is_attach(seen[1])
@@ -144,7 +140,7 @@ def test_project_menu_records_before_attach_guarded() -> None:
         body,
     )
     assert record, "project-menu launch_session lacks the guarded sessions record call"
-    attach = body.index('zellij attach --create "$project_name"')
+    attach = body.index('"$HOME/.local/bin/remo-session-shell" --project "$project_name"')
     assert record.start() < attach
     assert body.index('cd "$project_dir"') < record.start()
 
@@ -158,9 +154,9 @@ def test_without_a_projects_dir_an_unknown_name_is_not_resolved_against_root(tmp
     shims = tmp_path / "shims"
     shims.mkdir()
     log = tmp_path / "calls.log"
-    zellij = shims / "zellij"
-    zellij.write_text(f'#!/bin/bash\necho "zellij $*" >>"{log}"\nexit 0\n')
-    zellij.chmod(0o755)
+    shell = home / ".local" / "bin" / "remo-session-shell"
+    shell.write_text(f'#!/bin/bash\necho "remo-session-shell $*" >>"{log}"\nexit 0\n')
+    shell.chmod(0o755)
     def render_without_projects_dir(name: str) -> str:
         return Environment(autoescape=False).from_string((TEMPLATES / name).read_text()).render(
             dev_workspace_dir="", devcontainer_cli_bin="devcontainer", devcontainer_up_extra_args=""

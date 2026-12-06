@@ -5,7 +5,7 @@
 #   orb create ubuntu remo-mbp -u orbadmin -c docs/examples/orbstack-cloud-init.yaml
 #
 # Deliberately minimal: this installs ONLY what Ansible needs in order to
-# connect and take over. Docker, Node.js, zellij, fzf, the GitHub CLI, the
+# connect and take over. Docker, Node.js, tmux, fzf, the GitHub CLI, the
 # devcontainers CLI and remo-host are all installed by `remo configure`, which
 # is idempotent — duplicating any of that here would only drift.
 #

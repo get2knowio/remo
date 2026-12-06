@@ -30,7 +30,29 @@ Every configure playbook (including the Hetzner and EC2 plugins', via `remo_core
 - a devcontainer runtime: deacon (default for new hosts) or @devcontainers/cli (the reference CLI — kept on legacy hosts, nested-overlayfs hosts, and by explicit request; see `tasks/resolve_devcontainer_runtime.yml`)
 - GitHub CLI (gh)
 - fzf
-- Zellij terminal multiplexer
+- tmux terminals: remo's own pinned static build (several terminals per project session), plus the switch from Zellij
+
+### tmux and the switch from Zellij (spec 033)
+
+- `roles/tmux` downloads `tmux-<release>-linux-<arch>.tar.gz` from this
+  repository's `tmux-<release>` GitHub release (built by
+  `.github/workflows/tmux-build.yml`) and **verifies its SHA-256 against
+  `tmux_sha256` before unpacking**. A release without both digests fails the
+  play, naming it; the committed values are a placeholder until the first
+  published release (`specs/033-tmux-terminals/tasks.md` T054).
+  Layout: `~/.local/share/remo/tmux/<release>/` (host build, remo-configured hosts
+  only) and `~/.local/share/remo/container-tools/<release>/` (+ `CURRENT`),
+  which dev containers get mounted read-only at `/opt/remo` or streamed into
+  `/tmp/remo-tools/`. `remo_local_install: true` (local setup) installs only the
+  container tools.
+- `tasks/multiplexer_switch_probe.yml` runs first in `user_setup` and
+  `local_setup.yml`: a live Zellij session named after one of the host's
+  projects sets `remo_switch_deferred`, which skips the host scripts, `host-info`
+  and the `.bashrc` edits (the run still configures everything unrelated and says
+  how to end the sessions). Once `host-info` says `multiplexer=tmux`, the probe is
+  skipped and the run is a no-op. `roles/user_setup/tasks/switch_from_zellij.yml`
+  removes remo's own former Zellij files only when their SHA-256 is in
+  `roles/user_setup/files/zellij-legacy.sha256`, and never the Zellij binary.
 
 ## Running Playbooks
 
@@ -65,7 +87,7 @@ Every configure playbook (including the Hetzner and EC2 plugins', via `remo_core
 | `deacon` | Installs the pinned deacon devcontainer runtime (the default for new hosts since spec 026; `--devcontainer-runtime auto`) |
 | `github_cli` | Installs GitHub CLI (`gh`) |
 | `fzf` | Installs fzf fuzzy finder |
-| `zellij` | Installs and configures Zellij terminal multiplexer |
+| `tmux` | Installs remo's pinned static tmux (host build + the read-only container tools folder with `tmux.conf`, `remo-term` and terminal descriptions), verifying a SHA-256 committed in `defaults/main.yml` before unpacking; prunes release folders no running server uses. The Zellij role is gone (spec 033) |
 
 ## Configuration
 
@@ -89,8 +111,8 @@ play; owner/group are omitted when `remo_local_install` is true) into `$HOME`,
 and writes `~/.local/state/remo/local.env` (`REMO_BASH` and
 `REMO_PROJECTS_DIR`, verbatim `KEY=value` lines) and `~/.remo-version`. The scripts
 include `remo-lib.sh` (per-host project index and macOS portability helpers)
-and `remo-session-shell` (starts the devcontainer from a Zellij
-`--default-shell`). A second run reports `changed=0`
+and `remo-session-shell` (brings the devcontainer up and runs the tmux viewer
+inside it; for a plain project, on the host). A second run reports `changed=0`
 (`tests/unit/test_local_setup_playbook.py`).
 
 ## Project Structure
@@ -104,7 +126,9 @@ ansible/
 ├── incus_bootstrap.yml       # Incus: install Incus on host
 ├── local_setup.yml           # remo local setup: this machine, no SSH, no become
 ├── tasks/
-│   └── configure_dev_tools.yml  # Shared dev tools configuration
+│   ├── configure_dev_tools.yml  # Shared dev tools configuration
+│   ├── multiplexer_switch_probe.yml     # live Zellij sessions of projects defer the switch to tmux
+│   └── multiplexer_switch_deferred.yml  # the deferral warning (task names are what the CLI shows)
 ├── roles/
 │   ├── incus_bootstrap/
 │   ├── incus_container/
@@ -115,7 +139,7 @@ ansible/
 │   ├── devcontainers/
 │   ├── github_cli/
 │   ├── fzf/
-│   └── zellij/
+│   └── tmux/                 # remo's tmux, remo-term and tmux.conf (replaces the zellij role)
 ├── inventory/
 │   └── hosts.yml
 └── group_vars/

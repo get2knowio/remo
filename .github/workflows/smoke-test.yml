@@ -527,8 +527,8 @@ jobs:
             $SSH_CMD "gh --version"
             echo "--- fzf ---"
             $SSH_CMD "fzf --version"
-            echo "--- Zellij ---"
-            $SSH_CMD "zellij --version"
+            echo "--- tmux (remo's own build) ---"
+            $SSH_CMD "for t in ~/.local/share/remo/tmux/*/bin/tmux; do echo \"\$t\"; \"\$t\" -V; done"
             echo "--- User / sudo ---"
             $SSH_CMD "id remo"
             $SSH_CMD "sudo -n true"
@@ -560,8 +560,8 @@ jobs:
             $SSH_CMD "gh --version"
             echo "--- fzf ---"
             $SSH_CMD "fzf --version"
-            echo "--- Zellij ---"
-            $SSH_CMD "zellij --version"
+            echo "--- tmux (remo's own build) ---"
+            $SSH_CMD "for t in ~/.local/share/remo/tmux/*/bin/tmux; do echo \"\$t\"; \"\$t\" -V; done"
             echo "--- User / sudo ---"
             $SSH_CMD "id remo"
             $SSH_CMD "sudo -n true"
@@ -953,10 +953,20 @@ jobs:
             echo 'placeholder' > ~/projects/smoke-proj/README"
 
           # --- Foreground --exec on a no-devcontainer project (Case 4) ---
-          OUT=$(uv run remo shell -p smoke-proj --exec 'echo hello-$REMO_PROJECT-$REMO_INSTANCE && pwd' 2>&1)
+          # The command runs in a new terminal of the project's tmux session
+          # and the CLI shows it (FR-072), so a terminal is needed: `script`
+          # gives remo one (with TERM set, as any real terminal has), and the
+          # checks read what the command wrote, over SSH, because the viewer's
+          # alternate screen makes captured output unreliable.
+          $SSH_CMD "rm -f ~/projects/smoke-proj/.ci-exec-out"
+          TERM=xterm-256color timeout 600 script -qec "stty cols 120 rows 40; uv run remo shell -p smoke-proj \
+            --exec 'echo hello-\$REMO_PROJECT-\$REMO_INSTANCE > .ci-exec-out && pwd >> .ci-exec-out'" \
+            /dev/null > /tmp/smoke-exec.log 2>&1 || {
+              echo "FAIL: foreground --exec exited non-zero"; tail -c 4000 /tmp/smoke-exec.log; exit 1; }
+          OUT=$($SSH_CMD "cat ~/projects/smoke-proj/.ci-exec-out" 2>&1 || true)
           echo "$OUT"
           echo "$OUT" | grep -q "hello-smoke-proj-" || {
-            echo "FAIL: --exec did not run / env vars missing"; exit 1; }
+            echo "FAIL: --exec did not run / env vars missing"; tail -c 4000 /tmp/smoke-exec.log; exit 1; }
           echo "$OUT" | grep -q "/projects/smoke-proj" || {
             echo "FAIL: --exec did not cd into project dir"; exit 1; }
           echo "remo shell -p --exec (foreground): PASS"
@@ -989,11 +999,12 @@ jobs:
 
       # A real devcontainer project, through the paths spec 029 moved off
       # .bashrc: project-launch's detached start-up, and a foreground session
-      # whose devcontainer start-up runs in remo-session-shell (zellij
-      # --default-shell). The host is Ubuntu; seeing Debian bookworm proves the
-      # command ran INSIDE the container. Each check drops a marker file in the
-      # bind-mounted project dir and verifies it over SSH, because zellij's
-      # alternate screen makes captured output unreliable.
+      # whose devcontainer start-up runs in remo-session-shell, which then runs
+      # the tmux viewer inside the container (spec 033). The host is Ubuntu;
+      # seeing Debian bookworm proves the command ran INSIDE the container. Each
+      # check drops a marker file in the bind-mounted project dir and verifies
+      # it over SSH, because tmux's alternate screen makes captured output
+      # unreliable.
       - name: Test a devcontainer project (session shell + container start-up)
         run: |
           SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
@@ -1018,25 +1029,26 @@ jobs:
             echo "FAIL: detached --exec did not run inside the devcontainer"; diag; exit 1; }
           echo "devcontainer --detach --exec: PASS"
 
-          # --- 2. Foreground --exec through zellij + remo-session-shell ---
-          # `script` gives remo a real local terminal (zellij needs one).
-          timeout 600 script -qec "stty cols 120 rows 40; uv run remo shell -p dc-proj \
+          # --- 2. Foreground --exec through a terminal (remo-session-shell + remo-term) ---
+          # `script` gives remo a real local terminal (the tmux viewer needs one).
+          TERM=xterm-256color timeout 600 script -qec "stty cols 120 rows 40; uv run remo shell -p dc-proj \
             --exec 'grep -q bookworm /etc/os-release && touch .ci-session-in-container'" \
             /dev/null > /tmp/session-1.log 2>&1 || {
               echo "FAIL: foreground devcontainer --exec exited non-zero"; tail -c 4000 /tmp/session-1.log; diag; exit 1; }
           $SSH_CMD "test -f ~/projects/dc-proj/.ci-session-in-container" || {
             echo "FAIL: session-shell --exec did not run inside the devcontainer"
             tail -c 4000 /tmp/session-1.log; diag; exit 1; }
-          echo "devcontainer session --exec (zellij + remo-session-shell): PASS"
+          echo "devcontainer session --exec (remo-session-shell + remo-term): PASS"
 
           # --- 3. --exec exit status reaches the CLI (#279) ---
-          # A failed --exec pauses for a key inside the pane; a slow stream of
-          # Enter answers it. The timeout turns a hang into a failure.
+          # The command's status is the exit status of its terminal (FR-072); the
+          # stream of Enter keys is kept as a safety net against any prompt. The
+          # timeout turns a hang into a failure.
           # The feeder must stop on its own once script(1) exits: loop on
           # printf (fails with EPIPE then), not on sleep — and the whole
           # pipeline is under one timeout so nothing in it can hang the job.
           set +e
-          timeout 600 bash -c '
+          TERM=xterm-256color timeout 600 bash -c '
             ( while printf "\n" 2>/dev/null; do sleep 5; done ) | script -qec \
               "stty cols 120 rows 40; uv run remo shell -p dc-proj --exec \"exit 3\"; echo REMO_RC=\$?" \
               /dev/null' > /tmp/session-2.log 2>&1

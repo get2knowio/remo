@@ -16,6 +16,13 @@
 #      remo_file_mtime_iso, remo_sha256, remo_strip_ansi, remo_detach,
 #      remo_timeout.
 #
+#   3. remo's TMUX (spec 033): where remo's tmux and its tools live on this
+#      host, how a terminal helper (remo-term) is reached - on the host for a
+#      project without a dev container, through the devcontainer runtime's
+#      `exec` for one with - and the stop rule for a container remo started
+#      (remo_stop_rule_check), shared by remo-session-shell, `remo-host
+#      sessions list` and project-menu.
+#
 # No `set -e`/`set -u` here: the sourcing script owns its shell options, and
 # every function reports failure through its return status.
 
@@ -274,55 +281,13 @@ remo_project_remove() {
 }
 
 # ---------------------------------------------------------------------------
-# Session directory and tool PATH (spec 030)
+# Tool PATH (spec 030) and remo's tmux (spec 033)
 # ---------------------------------------------------------------------------
-
-# One session directory per user on macOS. Zellij keeps its session sockets under
-# a per-LOGIN-SESSION temp directory there, so a Terminal tab at the desk and an
-# `ssh host <command>` channel see different sessions on the same machine.
-# Pinning ZELLIJ_SOCKET_DIR to a private directory under the user's home makes
-# every entry point (desk, ssh login, ssh command, the web console) share one.
-#
-# Darwin only, and only when the user has not set the variable themselves. On
-# Linux the XDG_RUNTIME_DIR normalisation in each script already does this job,
-# so this is a no-op there. The directory must be owned by the user and closed
-# to everyone else: sessions are shell access, so a directory that is not is an
-# error, never shared. Returns 1 (after saying why) in that case.
-remo_pin_session_dir() {
-    [[ "$(uname -s 2>/dev/null)" == "Darwin" ]] || return 0
-    [[ -z "${ZELLIJ_SOCKET_DIR:-}" ]] || return 0
-
-    local dir="$HOME/.local/state/remo/zellij" owner mode
-    if [[ ! -d "$dir" ]]; then
-        # Two remo scripts can get here at once on first use (the console's
-        # discovery calls, a second tab): losing the mkdir race is fine, the
-        # owner/mode check below still applies to whatever directory won.
-        mkdir -p -m 0700 "$HOME/.local/state/remo" 2>/dev/null
-        mkdir -m 0700 "$dir" 2>/dev/null || [[ -d "$dir" ]] || {
-            echo "remo: cannot create the session directory $dir" >&2
-            return 1
-        }
-    fi
-    owner="$(stat -c %u "$dir" 2>/dev/null || stat -f %u "$dir" 2>/dev/null)"
-    mode="$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)"
-    # Each refusal names the one command that fixes it: chmod cannot repair a
-    # directory someone else owns, so that case says to remove it instead.
-    if [[ "$owner" != "$(id -u)" ]]; then
-        echo "remo: refusing to use the session directory $dir: it is owned by uid ${owner:-unknown}, not you (sessions are shell access). Fix: remove it (as its owner or root) and re-run: rm -rf '$dir'" >&2
-        return 1
-    fi
-    if (( 8#${mode:-777} & 8#077 )); then
-        echo "remo: refusing to use the session directory $dir: it is accessible to others (mode ${mode:-unknown}; it must be 0700, since sessions are shell access). Fix: chmod 700 '$dir'" >&2
-        return 1
-    fi
-    export ZELLIJ_SOCKET_DIR="$dir"
-    return 0
-}
 
 # Put the tool directories recorded by `remo local setup` (REMO_PATH in local.env:
 # Homebrew and friends) on PATH. A non-interactive `ssh host <command>` shell on
 # macOS starts with a bare system PATH, so without this the scripts cannot find
-# zellij, fzf or the container tooling that a desk terminal finds. No local.env
+# tmux, fzf or the container tooling that a desk terminal finds. No local.env
 # (every remote host) or no REMO_PATH line: nothing changes. Idempotent: a
 # directory already on PATH is not added again. No rc file is read or written.
 remo_load_local_path() {
@@ -429,3 +394,449 @@ remo_timeout() {
     wait "$watchdog" 2>/dev/null
     return "$rc"
 }
+
+# ---------------------------------------------------------------------------
+# remo's tmux (spec 033)
+# ---------------------------------------------------------------------------
+
+REMO_TOOLS_ROOT="${REMO_TOOLS_ROOT:-$HOME/.local/share/remo/container-tools}"
+REMO_RELEASE_RE='^[0-9]+\.[0-9]+[a-z]?-r[0-9]+$'
+
+# The tmux release this host runs (the tmux role writes it beside the folders).
+remo_tools_release() {
+    local rel
+    rel="$(head -n 1 "$REMO_TOOLS_ROOT/CURRENT" 2>/dev/null)" || return 1
+    [[ "$rel" =~ $REMO_RELEASE_RE ]] || return 1
+    printf '%s\n' "$rel"
+}
+
+# The current release's tools folder (remo-term, tmux.conf, the container
+# tmux); the folder dev containers are given read-only at /opt/remo.
+remo_tools_dir() {
+    local rel
+    rel="$(remo_tools_release)" || return 1
+    [[ -f "$REMO_TOOLS_ROOT/$rel/remo-term" ]] || return 1
+    printf '%s\n' "$REMO_TOOLS_ROOT/$rel"
+}
+
+# The tmux binary for host-side sessions (projects without a dev container).
+# A local machine runs the tmux it detected (REMO_TMUX in local.env); a host
+# remo configures runs remo's own build.
+remo_host_tmux() {
+    local env_file="${REMO_LOCAL_ENV:-$HOME/.local/state/remo/local.env}" line value="" rel
+    if [[ -f "$env_file" ]]; then
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ "$line" == REMO_TMUX=* ]] && value="${line#REMO_TMUX=}"
+        done <"$env_file"
+    fi
+    if [[ -n "$value" ]]; then
+        printf '%s\n' "$value"
+        return 0
+    fi
+    rel="$(remo_tools_release)" || return 1
+    [[ -x "$HOME/.local/share/remo/tmux/$rel/bin/tmux" ]] || return 1
+    printf '%s\n' "$HOME/.local/share/remo/tmux/$rel/bin/tmux"
+}
+
+# The host-side folder for remo's tmux sockets (FR-025): ~/.local/state/remo/tmux,
+# created 0700; refused when it is not ours alone, since a socket there is shell
+# access. (remo-term itself moves to a short /tmp folder when a socket path
+# would be too long, and says so.)
+remo_tmux_socket_dir() {
+    local base="${REMO_STATE_DIR:-$HOME/.local/state/remo}" dir owner mode
+    dir="$base/tmux"
+    if [[ ! -d "$dir" ]]; then
+        mkdir -p -m 0700 "$base" 2>/dev/null
+        mkdir -m 0700 "$dir" 2>/dev/null || [[ -d "$dir" ]] || {
+            echo "remo: cannot create the socket folder $dir" >&2
+            return 1
+        }
+    fi
+    if [[ -L "$dir" ]]; then
+        echo "remo: refusing to use the socket folder $dir: it is a link (sockets there are shell access). Fix: rm '$dir'" >&2
+        return 1
+    fi
+    owner="$(stat -c %u "$dir" 2>/dev/null || stat -f %u "$dir" 2>/dev/null)"
+    mode="$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)"
+    if [[ "$owner" != "$(id -u)" ]]; then
+        echo "remo: refusing to use the socket folder $dir: it is owned by uid ${owner:-unknown}, not you (sockets there are shell access). Fix: remove it (as its owner or root) and re-run: rm -rf '$dir'" >&2
+        return 1
+    fi
+    if (( 8#${mode:-777} & 8#077 )); then
+        echo "remo: refusing to use the socket folder $dir: it is accessible to others (mode ${mode:-unknown}; it must be 0700, since sockets there are shell access). Fix: chmod 700 '$dir'" >&2
+        return 1
+    fi
+    printf '%s\n' "$dir"
+}
+
+# `--mouse off` for remo-term when the person turned the mouse off (FR-123).
+remo_mouse_args() {
+    if [[ -e "$HOME/.config/remo/tmux-mouse-off" ]]; then
+        printf '%s\n' "--mouse off"
+    fi
+}
+
+# Run remo-term on THIS host (a project without a dev container): remo's own
+# tmux, remo's own socket folder, never tmux's default socket. Never called for
+# a dev-container project: its terminals are reached only through
+# remo_container_term (FR-021, FR-022).
+#   remo_host_term PROJECT DIR [remo-term options...] VERB [ARGS...]
+remo_host_term() {
+    remo_host_term_argv "$@" || return $?
+    "${REMO_HT_ARGV[@]}"
+}
+
+# The argv of that call, in REMO_HT_ARGV, for callers that wrap it in a timeout.
+remo_host_term_argv() {
+    local project="$1" dir="$2" tools tmux sockdir
+    shift 2
+    tools="$(remo_tools_dir)" || {
+        echo "remo: remo's tmux tools are not installed on this host. Run: remo configure (or remo local setup on this machine)" >&2
+        return 3
+    }
+    tmux="$(remo_host_tmux)" || {
+        echo "remo: tmux 3.4 or later is not available on this host. Run: remo configure (or install tmux 3.4+ on this machine)" >&2
+        return 3
+    }
+    sockdir="$(remo_tmux_socket_dir)" || return 6
+    REMO_HT_ARGV=(sh "$tools/remo-term" --project "$project" --dir "$dir" --tmux "$tmux" --socket-dir "$sockdir" "$@")
+}
+
+# A fixed script for the container side: find remo-term in the read-only mount
+# or in the streamed copy, then become it. Built only from the release (which
+# matches REMO_RELEASE_RE); the project name reaches it as the REMO_PROJECT
+# variable `env` sets (a project name may hold spaces, quotes or `$`), so
+# nothing from the container or from a person is ever interpolated into it.
+# Exit 9: the tools are not in the container.
+_remo_container_script() {
+    local release="$1"
+    printf 'r=%s; for d in /opt/remo/$r /tmp/remo-tools/$r; do if [ -f "$d/remo-term" ] && [ -f "$d/VERSION" ]; then exec sh "$d/remo-term" --project "$REMO_PROJECT" "$@"; fi; done; exit 9' \
+        "$release"
+}
+
+# Run remo-term INSIDE a project's dev container, through the runtime's exec
+# with fixed arguments (FR-021). The host reads only the exit status and, for
+# list/count, lines it validates itself.
+#   remo_container_term CLI DIR PROJECT [remo-term options...] VERB [ARGS...]
+remo_container_term() {
+    remo_container_term_argv "$@" || return $?
+    "${REMO_CT_ARGV[@]}"
+}
+
+# The argv of that call, in REMO_CT_ARGV, for callers that wrap it in a timeout.
+remo_container_term_argv() {
+    local cli="$1" dir="$2" project="$3" release script
+    shift 3
+    release="$(remo_tools_release)" || return 9
+    script="$(_remo_container_script "$release")"
+    REMO_CT_ARGV=("$cli" exec --workspace-folder "$dir"
+        env REMO_INSTANCE="${REMO_INSTANCE:-$(hostname)}" REMO_PROJECT="$project"
+        sh -c "$script" remo-term "$@")
+}
+
+# Does the container already carry this release's tools? Prints nothing; only
+# the status is read: 0 in the mount, 1 in a streamed copy, 2 absent.
+remo_container_tools_present() {
+    local cli="$1" dir="$2" release rc
+    release="$(remo_tools_release)" || return 2
+    "$cli" exec --workspace-folder "$dir" sh -c \
+        "r=$release; for d in /opt/remo/\$r /tmp/remo-tools/\$r; do if [ -f \"\$d/remo-term\" ] && [ -f \"\$d/VERSION\" ]; then exit 0; fi; done; exit 1" \
+        >/dev/null 2>&1
+    rc=$?
+    [[ "$rc" -eq 0 ]] && return 0
+    return 2
+}
+
+# Put the tools into a running container that has no read-only mount (R4): the
+# host writes a tar stream into a pipe, the container unpacks it into its own
+# /tmp. Status 3: the image has no tar (the container must be recreated to get
+# the mount); anything else non-zero: the stream failed.
+remo_container_tools_stream() {
+    local cli="$1" dir="$2" release tools rc
+    release="$(remo_tools_release)" || return 1
+    tools="$REMO_TOOLS_ROOT/$release"
+    [[ -d "$tools" ]] || return 1
+    tar -C "$tools" -cf - . 2>/dev/null | "$cli" exec --workspace-folder "$dir" sh -c \
+        "r=$release; d=/tmp/remo-tools/\$r; command -v tar >/dev/null 2>&1 || exit 3; umask 022; rm -rf \"\$d.part\" && mkdir -p \"\$d.part\" && tar -xf - -C \"\$d.part\" && chmod 0555 \"\$d.part/remo-term\" \"\$d.part/tmux\" && rm -rf \"\$d\" && mv \"\$d.part\" \"\$d\"" \
+        >/dev/null 2>&1
+    rc="${PIPESTATUS[1]}"
+    return "$rc"
+}
+
+# How many terminals a project has: a number, or "null" when that could not be
+# told within 2 seconds (FR-073). A project whose container is not running has 0
+# and nothing is started to find out. Only lines this function validates
+# itself are read from the container (FR-033).
+#   remo_project_terminals PROJECT DIR RUNTIME_CLI
+remo_project_terminals() {
+    local project="$1" dir="$2" cli="$3" running out
+    # A host without remo's tmux tools has no terminals: nothing could have
+    # started one (a half-upgraded host never gets here: its scripts are old).
+    if ! remo_tools_release >/dev/null 2>&1; then
+        echo 0
+        return 0
+    fi
+    if [[ -d "$dir/.devcontainer" || -f "$dir/.devcontainer.json" ]]; then
+        running="$(docker ps -q --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)" || { echo null; return 0; }
+        if [[ -z "$running" ]]; then
+            echo 0
+            return 0
+        fi
+        remo_container_term_argv "$cli" "$dir" "$project" count 2>/dev/null || { echo null; return 0; }
+        out="$(remo_timeout 2 "${REMO_CT_ARGV[@]}" 2>/dev/null)" || { echo null; return 0; }
+    else
+        if ! remo_host_tmux >/dev/null 2>&1; then
+            echo 0
+            return 0
+        fi
+        remo_host_term_argv "$project" "$dir" count 2>/dev/null || { echo null; return 0; }
+        out="$(remo_timeout 2 "${REMO_HT_ARGV[@]}" 2>/dev/null)" || { echo null; return 0; }
+    fi
+    out="$(printf '%s\n' "$out" | head -n 1)"
+    if [[ "$out" =~ ^[0-9]{1,3}$ ]]; then
+        echo "$((10#$out))"
+    else
+        echo null
+    fi
+}
+
+# End every terminal of a host-side (plain) project's session: the numbers come
+# from `list`, validated to digits, one `end` each. Best effort. A dev-container
+# project's terminals end with its container.
+remo_end_host_terminals() {
+    local project="$1" dir="$2" line n
+    remo_host_term_argv "$project" "$dir" list 2>/dev/null || return 0
+    while IFS= read -r line; do
+        n="${line%% *}"
+        [[ "$n" =~ ^[0-9]{1,3}$ ]] || continue
+        remo_host_term "$project" "$dir" end "$n" >/dev/null 2>&1 || true
+    done < <(remo_timeout 5 "${REMO_HT_ARGV[@]}" 2>/dev/null)
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# The stop rule (#297, spec 033 FR-040..FR-044)
+# ---------------------------------------------------------------------------
+#
+# A container remo started is stopped when the last remo session for the
+# project ends, but only when nothing else uses it: no other remo session
+# shell, neither keep-running marker, remo's `owner` record matches what is
+# running, no `exec` session is open - and, since spec 033, no TERMINAL exists
+# in it (`remo-term idle` exits 0). Bookkeeping lives in
+# <state>/sessions/<host>-<hash of project dir>/: one `pid-N` per live session
+# shell, an `owner` file with the `id StartedAt` of each container remo started,
+# and a mkdir lock held only around the register/check and check/stop steps.
+#
+# NOTE: the bash array-length form (dollar, brace, hash) is deliberately avoided
+# in this file. Ansible templates it through Jinja2, which reads a brace-hash
+# sequence as a comment opener and swallows everything after it; star expansion
+# is the safe emptiness check. See the docstring of
+# tests/unit/test_ansible_templates.py.
+
+REMO_SESS_DIR=""
+REMO_SESS_LOCKED=0
+REMO_SESS_REGISTERED=0
+REMO_SESS_OTHERS=0
+REMO_STATE_ROOT=""
+
+# remo_sess_init PROJECT_DIR: where this project's session records live.
+remo_sess_init() {
+    REMO_STATE_ROOT="${REMO_STATE_DIR:-$HOME/.local/state/remo}"
+    # The host name keeps a home directory shared between hosts from mixing
+    # records (pids mean nothing on another host). On macOS `hostname` follows
+    # the network, so use the stable LocalHostName there.
+    local host=""
+    if [[ "$(uname -s 2>/dev/null)" == "Darwin" ]]; then
+        host="$(scutil --get LocalHostName 2>/dev/null | tr -cd 'A-Za-z0-9.-')"
+    fi
+    [[ -n "$host" ]] || host="$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9.-')"
+    REMO_SESS_DIR="$REMO_STATE_ROOT/sessions/$host-$(printf '%s' "$1" | remo_sha256)"
+    REMO_SESS_LOCKED=0
+    REMO_SESS_REGISTERED=0
+    REMO_SESS_OTHERS=0
+}
+
+# mkdir is atomic on every filesystem and on macOS. The holder's pid is kept so
+# a lock left by a killed shell can be broken, and a lock older than 2 minutes is
+# broken whatever its pid says (a dead holder's pid may have been reused). A
+# stale lock is renamed aside before it is removed, so two waiters breaking it at
+# once cannot both delete a lock a third has just taken, except in the instant
+# between the age check and the rename. Waits up to $1 seconds, then returns 1.
+remo_sess_lock() {
+    local tries=$(($1 * 10)) i=0 holder stale
+    mkdir -p "$REMO_SESS_DIR" 2>/dev/null || return 1
+    while ! mkdir "$REMO_SESS_DIR/lock" 2>/dev/null; do
+        holder="$(cat "$REMO_SESS_DIR/lock/pid" 2>/dev/null || true)"
+        stale=0
+        if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
+            stale=1
+        elif [[ -n "$(find "$REMO_SESS_DIR/lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]]; then
+            stale=1
+        fi
+        if [[ "$stale" -eq 1 ]]; then
+            if mv "$REMO_SESS_DIR/lock" "$REMO_SESS_DIR/lock.stale.$$" 2>/dev/null; then
+                rm -rf "$REMO_SESS_DIR/lock.stale.$$"
+            fi
+            continue
+        fi
+        i=$((i + 1))
+        [[ "$i" -ge "$tries" ]] && return 1
+        sleep 0.1
+    done
+    printf '%s\n' "$$" >"$REMO_SESS_DIR/lock/pid" 2>/dev/null || true
+    REMO_SESS_LOCKED=1
+    return 0
+}
+
+remo_sess_unlock() {
+    if [[ "$REMO_SESS_LOCKED" -eq 1 ]]; then
+        rm -rf "$REMO_SESS_DIR/lock"
+        REMO_SESS_LOCKED=0
+    fi
+}
+
+# Register this process as a live session shell for the project.
+remo_sess_register() {
+    if mkdir -p "$REMO_SESS_DIR" 2>/dev/null && : >"$REMO_SESS_DIR/pid-$$" 2>/dev/null; then
+        REMO_SESS_REGISTERED=1
+    fi
+}
+
+remo_sess_cleanup() {
+    if [[ "$REMO_SESS_REGISTERED" -eq 1 ]]; then
+        rm -f "$REMO_SESS_DIR/pid-$$"
+    fi
+    remo_sess_unlock
+}
+
+# Count the OTHER live session shells into REMO_SESS_OTHERS; drop records of dead ones.
+remo_sess_count_others() {
+    local f pid
+    REMO_SESS_OTHERS=0
+    for f in "$REMO_SESS_DIR"/pid-*; do
+        [[ -e "$f" ]] || continue
+        pid="${f##*/pid-}"
+        [[ "$pid" == "$$" ]] && continue
+        if kill -0 "$pid" 2>/dev/null; then
+            REMO_SESS_OTHERS=$((REMO_SESS_OTHERS + 1))
+        else
+            rm -f "$f"
+        fi
+    done
+}
+
+# Print "id StartedAt" for each running container of the project dir $1. Returns
+# 1 when the engine cannot be queried (the caller must then treat the answer as
+# unknown).
+remo_sess_container_records() {
+    local ids id started
+    ids="$(docker ps -q --filter "label=devcontainer.local_folder=$1" 2>/dev/null)" || return 1
+    for id in $ids; do
+        started="$(docker inspect --format '{% raw %}{{.State.StartedAt}}{% endraw %}' "$id" 2>/dev/null)" || return 1
+        [[ -n "$started" ]] || return 1
+        printf '%s %s\n' "$id" "$started"
+    done
+    return 0
+}
+
+# Succeeds (meaning "in use") when any given container has an open exec session
+# - an editor, a `deacon exec` shell, Claude Code - or when that cannot be told.
+remo_sess_has_exec_sessions() {
+    local id n
+    for id in "$@"; do
+        n="$(docker inspect --format '{% raw %}{{len .ExecIDs}}{% endraw %}' "$id" 2>/dev/null)" || return 0
+        [[ "$n" =~ ^[0-9]+$ ]] || return 0
+        [[ "$n" -gt 0 ]] && return 0
+    done
+    return 1
+}
+
+# remo_stop_rule_check PROJECT_DIR RUNTIME_CLI PROJECT [own]
+#
+# Decide, and act on, whether the project's container is stopped now. With
+# `own` the caller is a session shell: its own pid record is removed first and
+# the lock wait is the long one. Sets REMO_STOP_MESSAGE to the one line the
+# caller shows (the reason it was left running, or "Stopping devcontainer...")
+# and REMO_STOPPED=1 when it stopped a container. Never prints; a caller that
+# speaks JSON on stdout can call it freely. The conditions, in the order that
+# matters (the lock first, the terminal check last so a hung exec costs only
+# the 10 s timeout, FR-040):
+#   1. no other remo session shell for the project is alive
+#   2. neither keep-running marker exists
+#   3. remo started the container (owner record), still the same id+start time
+#   4. the engine could be queried
+#   5. no exec session is open in it
+#   6. no terminal exists in it: `remo-term idle` exits 0 (FR-040: any other
+#      status, an error, or a 10 s timeout means keep running)
+remo_stop_rule_check() {
+    local project_dir="$1" cli="$2" project="$3" mode="${4:-}"
+    local stop_ids=() reason="" records rec idle_rc
+    REMO_STOP_MESSAGE=""
+    REMO_STOPPED=0
+    remo_sess_init "$project_dir"
+    if remo_sess_lock 60; then
+        # Unregister first (a session shell), then look at who is left.
+        [[ "$mode" == own ]] && rm -f "$REMO_SESS_DIR/pid-$$"
+        remo_sess_count_others
+        if [[ "$REMO_SESS_OTHERS" -gt 0 ]]; then
+            reason="$REMO_SESS_OTHERS other remo session(s) are still using it"
+        elif [[ -e "$project_dir/.devcontainer-keep-running" ]]; then
+            reason="$project_dir/.devcontainer-keep-running exists"
+        elif [[ -e "$REMO_STATE_ROOT/keep-running" ]]; then
+            reason="$REMO_STATE_ROOT/keep-running exists"
+        elif [[ ! -s "$REMO_SESS_DIR/owner" ]]; then
+            reason="remo did not start it"
+        elif ! records="$(remo_sess_container_records "$project_dir")"; then
+            # The owner record is kept: a later exit can still act on it.
+            reason="the container engine could not be queried"
+        else
+            while IFS= read -r rec; do
+                [[ -n "$rec" ]] || continue
+                if grep -qxF "$rec" "$REMO_SESS_DIR/owner" 2>/dev/null; then
+                    stop_ids+=("${rec%% *}")
+                fi
+            done <<<"$records"
+            if [[ -z "${stop_ids[*]}" ]]; then
+                # Gone, or restarted/recreated by someone else: no longer remo's.
+                rm -f "$REMO_SESS_DIR/owner"
+                reason="remo did not start the container that is running"
+            elif remo_sess_has_exec_sessions "${stop_ids[@]}"; then
+                stop_ids=()
+                reason="another client has a session in it"
+            else
+                idle_rc=0
+                if remo_container_term_argv "$cli" "$project_dir" "$project" idle; then
+                    remo_timeout 10 "${REMO_CT_ARGV[@]}" >/dev/null 2>&1 || idle_rc=$?
+                else
+                    idle_rc=9
+                fi
+                if [[ "$idle_rc" -eq 1 ]]; then
+                    stop_ids=()
+                    reason="terminals are still open in it"
+                elif [[ "$idle_rc" -ne 0 ]]; then
+                    stop_ids=()
+                    reason="it could not be checked for open terminals"
+                fi
+            fi
+        fi
+    else
+        reason="could not check for other remo sessions"
+    fi
+    if [[ -n "${stop_ids[*]}" ]]; then
+        REMO_STOP_MESSAGE="Stopping devcontainer..."
+        # Reported rather than silenced: a stop that fails while claiming success
+        # is what hid the original bug. -t 10 is explicit so the lock wait (60s)
+        # always outlasts the stop. The ids are an array, one argument each.
+        if docker stop -t 10 "${stop_ids[@]}" >/dev/null 2>&1; then
+            rm -f "$REMO_SESS_DIR/owner"
+            REMO_STOPPED=1
+        else
+            REMO_STOP_MESSAGE="Warning: could not stop container(s): ${stop_ids[*]}"
+        fi
+    elif [[ -n "$reason" ]]; then
+        REMO_STOP_MESSAGE="Leaving the devcontainer running: $reason."
+    fi
+    remo_sess_unlock
+    return 0
+}
+

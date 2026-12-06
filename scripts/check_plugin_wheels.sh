@@ -50,8 +50,17 @@ for name in ("local_setup.yml",
              "roles/user_setup/tasks/host_scripts.yml",
              "roles/user_setup/templates/remo-lib.sh.j2",
              "roles/user_setup/templates/remo-session-shell.sh.j2",
-             "roles/user_setup/templates/host-info.j2"):
+             "roles/user_setup/templates/host-info.j2",
+             # remo's tmux (spec 033): the role, its templates and the switch from Zellij
+             "roles/tmux/templates/remo-term.sh.j2",
+             "roles/tmux/templates/tmux.conf.j2",
+             "roles/tmux/tasks/main.yml",
+             "roles/tmux/defaults/main.yml",
+             "tasks/multiplexer_switch_probe.yml",
+             "tasks/multiplexer_switch_deferred.yml",
+             "roles/user_setup/files/zellij-legacy.sha256"):
     assert (core / name).is_file(), f"{name} missing from the remo-cli wheel ({core})"
+assert not (core / "roles" / "zellij").exists(), f"the zellij role is still in the remo-cli wheel ({core})"
 print(f"OK: local-host playbook and templates are in the wheel ({core})")
 EOF
 meta="$("$bin/python" -c 'from importlib.metadata import metadata; print("\n".join(metadata("remo-cli").get_all("Requires-Dist") or []))')"

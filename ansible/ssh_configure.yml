@@ -20,7 +20,7 @@
 #     plugin (os.path.expanduser), so no client-side expansion is needed.
 #   configure_docker / configure_user_setup / configure_nodejs /
 #   configure_devcontainers / configure_github_cli / configure_fzf /
-#   configure_zellij: per-tool toggles — see tasks/configure_dev_tools.yml
+#   configure_tmux: per-tool toggles — see tasks/configure_dev_tools.yml
 #
 # Host key checking is INHERITED from ansible.cfg, which disables it repo-wide
 # (host_key_checking=False AND StrictHostKeyChecking=no in ssh_args). That is a
@@ -232,7 +232,7 @@
           - Docker (with docker-compose plugin)
           - User '{{ remo_user }}' with sudo NOPASSWD access and docker group
           - Node.js LTS (v{{ nodejs_version }})
-          - fzf, @devcontainers/cli, GitHub CLI (gh), Zellij
+          - fzf, @devcontainers/cli, GitHub CLI (gh), tmux
           - remo-host, which is what makes this host appear in 'remo web'
 
           Connect with:

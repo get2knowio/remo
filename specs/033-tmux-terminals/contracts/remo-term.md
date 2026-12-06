@@ -15,9 +15,28 @@ the variables below.
 | Option | Default | Rule |
 | --- | --- | --- |
 | `--project` | `$REMO_PROJECT` | Required for every verb; `[A-Za-z0-9._-]{1,64}`, else exit 2. |
+| `--socket-dir` | `$REMO_TERM_SOCKET_DIR`, else `/tmp/remo-tmux-<uid>` | *(Amended 2026-12-06, slice 1 review.)* The socket folder. The host passes `~/.local/state/remo/tmux` for a project without a dev container (FR-025); inside a container the default applies. Checked like the default (0700, owned, not a link), and replaced by the short `/tmp` folder when a socket path would be too long. |
 | `--dir` | `$PWD` | Absolute project/workspace folder; the terminal's start folder; part of `Session.key`. |
 | `--tmux` | `<dirname $0>/tmux` | The tmux binary for a **new** server; an existing server is always attached with the path in its `<key>.tmux` record (FR-063). |
 | `--mouse` | `on` | Viewer verbs only. |
+
+*Amendment (2026-12-06, slice 1 review):* `--project` accepts any name remo's
+project index accepts (not empty, no control character, no `/`, no leading
+`.`, at most 255 characters); the `[A-Za-z0-9._-]{1,64}` rule above would have
+locked out projects whose names hold spaces, which the index has always
+allowed. Only the session key keeps the safe characters (data-model
+`Session.key`); the name itself is only ever an argument or single-quoted,
+and the host passes it into a container as the `REMO_PROJECT` variable, never
+as script text. tmux expands a start directory (`-c`) as a format, so every
+`#` of `--dir` is doubled before it reaches tmux.
+
+*Amendment (2026-12-06, slice 1 review; R6):* viewer sessions keep
+`destroy-unattached on` for ordinary detaches and dropped connections, but the
+`view --exec` hook turns it off before it detaches its viewer from outside, and
+`remo-term` removes that session itself. On tmux 3.4 and 3.5a, a grouped
+session that option destroys when its client is detached from outside just
+after a window of the group was killed crashes the whole server (every
+terminal of the project); reproduced on private sockets, not on tmux 3.8.
 
 ## Verbs
 
@@ -25,7 +44,7 @@ the variables below.
 | --- | --- | --- | --- |
 | `list` | none | one line per terminal: `^[0-9]+( [A-Za-z0-9._-]{0,32})?$` (number, optional name), ascending | 0; 0 with no output when no server |
 | `count` | none | one line, digits | 0 |
-| `idle` | none | nothing | 0 only when no server or no terminal exists; 1 when any exists; any other status means "keep running" to the caller |
+| `idle` | none | nothing | 0 only when no server or no terminal exists; 1 when any exists; any other status means "keep running" to the caller. *(Amended 2026-12-06:* "no server" is only tmux's "no server running" or a socket that no longer exists; a socket that cannot be reached for any other reason is status 7, and windows held by any session count.) |
 | `new [-- CMD…]` | create a terminal (lowest free number) | its number | 0; 5 at the cap of 32 |
 | `attach N [--bare]` | attach a new viewer showing terminal N; `--bare` hides the status row (spec 032) | — | 0 on detach; 4 when N does not exist |
 | `end N` | kill terminal N everywhere (no prompt; surfaces confirm first using `busy`) | nothing | 0; 4 when N does not exist |

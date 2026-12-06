@@ -244,7 +244,7 @@ def build_ssh_base_cmd(
         The registered host to connect to.
     tty:
         When ``True``, force remote TTY allocation with ``-tt`` (used for
-        attaching to an interactive remote session, e.g. Zellij). When
+        attaching to an interactive remote session, e.g. a tmux viewer). When
         ``False`` (the default), no TTY flag is added, matching a plain
         ``ssh <opts> <target>`` invocation.
     multiplex:
@@ -673,7 +673,7 @@ def shell_connect(
     # uses (build_attach_argv), so both paths share one SSH-argv-construction
     # layer. `-L` tunnel flags (extra_opts) land before any `-tt`/target,
     # matching today's flag ordering; `-tt` is added only for the
-    # *interactive* project-launch flow, so zellij+devcontainer reach the
+    # *interactive* project-launch flow, so the tmux viewer and devcontainer reach the
     # user's terminal.
     #
     # Detaching must NOT allocate a pty. sshd kills the pty session's

@@ -26,8 +26,6 @@ docker_nested_overlayfs: "{{ '-orbstack-' in (ansible_kernel | default('')) }}"
 # Development workspace directory (used by devshell script)
 dev_workspace_dir: "/home/{{ remo_user }}/projects"
 
-# Zellij Configuration
-zellij_session_name: "main"  # Session name for SSH auto-attach
 
 # Node.js Configuration
 nodejs_version: "24"  # LTS version

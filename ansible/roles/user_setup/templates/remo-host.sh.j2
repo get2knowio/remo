@@ -46,25 +46,9 @@ REMO_LIB_PATH="$(dirname "${BASH_SOURCE[0]}")/remo-lib.sh"
 # shellcheck source=/dev/null
 . "$REMO_LIB_PATH"
 
-# Pin zellij's session namespace. zellij keeps session sockets in
-# $XDG_RUNTIME_DIR/zellij, falling back to /tmp/zellij-$UID when that variable
-# is unset — and ssh sets it only for a LOGIN SESSION (`ssh host`, a shell
-# channel), not for `ssh host <command>`, which is what `remo shell -p`, the web
-# console and the SSM connector all use. Without this the two contexts see
-# different sessions on the same host: `remo shell` reattached while
-# `remo shell -p NAME` created a duplicate in /tmp, and `remo-host sessions
-# list` reported no active sessions to the console.
-#
-# Guarded on the directory existing, so a host without systemd-logind keeps
-# today's /tmp fallback instead of pointing somewhere nothing will create.
-if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
-    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-fi
-# The tool PATH recorded at setup (spec 030). The macOS session directory
-# (remo_pin_session_dir) is NOT pinned here: it is pinned inside each verb that
-# reaches zellij (the sessions verbs, projects delete and rebuild), so an
-# insecure session directory refuses those verbs only, while capabilities,
-# host stats and the projects index keep answering (#286).
+# The tool PATH recorded at setup (spec 030). remo's tmux is reached only through
+# remo-term (remo_host_term / remo_container_term in remo-lib.sh): never the
+# default tmux socket, and never a client against a container's socket.
 remo_load_local_path
 DEVCONTAINER_BIN="{{ devcontainer_cli_bin }}"
 
@@ -102,8 +86,18 @@ json_escape() {
     printf '%s' "$s"
 }
 
-has_zellij() {
-    command -v zellij &>/dev/null
+# tmux 3.4 or later, remo's own build or the one a local machine detected, with
+# the container tools beside it (spec 033).
+has_tmux() {
+    local t ver major minor
+    remo_tools_dir >/dev/null 2>&1 || return 1
+    t="$(remo_host_tmux 2>/dev/null)" || return 1
+    [[ -x "$t" ]] || return 1
+    ver="$("$t" -V 2>/dev/null | sed -n 's/^tmux [^0-9]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')"
+    [[ -n "$ver" ]] || return 1
+    major="${ver% *}"
+    minor="${ver#* }"
+    [[ "$major" -gt 3 ]] || { [[ "$major" -eq 3 ]] && [[ "$minor" -ge 4 ]]; }
 }
 
 has_docker() {
@@ -124,12 +118,12 @@ get_host_tools_version() {
 # capabilities --json
 # ---------------------------------------------------------------------------
 cmd_capabilities() {
-    local version zellij_bool docker_bool rebuild_op host_kind host_kind_json
+    local version tmux_bool docker_bool rebuild_op host_kind host_kind_json
     version="$(get_host_tools_version)"
-    zellij_bool="false"
+    tmux_bool="false"
     docker_bool="false"
-    if has_zellij; then
-        zellij_bool="true"
+    if has_tmux; then
+        tmux_bool="true"
     fi
     if has_docker; then
         docker_bool="true"
@@ -151,12 +145,12 @@ cmd_capabilities() {
         local | remote) host_kind_json=",\"host_kind\":\"$host_kind\"" ;;
     esac
 
-    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status"],"zellij":%s,"docker":%s%s}\n' \
+    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status","terminals.count","terminals.list"],"zellij":false,"tmux":%s,"docker":%s%s}\n' \
         "$PROTOCOL_VERSION" \
         "$(json_escape "$version")" \
         "$(json_escape "$PROJECTS_DIR")" \
         "$rebuild_op" \
-        "$zellij_bool" \
+        "$tmux_bool" \
         "$docker_bool" \
         "$host_kind_json"
 }
@@ -164,51 +158,32 @@ cmd_capabilities() {
 # ---------------------------------------------------------------------------
 # sessions list --json
 #
-# Read-only (FR-010): only find / zellij list-sessions / docker ps / git
-# status+rev-list. Never calls project-launch, zellij attach, `git fetch`, or
-# anything mutating — so git ahead/behind reflect the last-known upstream and
-# may be stale until something else fetches.
+# Read-only (FR-010) apart from the stop rule of FR-043: find / remo-term count /
+# docker ps / git status+rev-list. Never calls project-launch, a tmux attach,
+# `git fetch`, or anything mutating - so git ahead/behind reflect the last-known
+# upstream and may be stale until something else fetches. A project's terminals
+# are counted through `remo-term count` (in its container through the runtime's
+# exec, only when the container is running; on the host for a project without
+# one), 2 s at most; the answer is a number or null (FR-073).
 # ---------------------------------------------------------------------------
-# One definition of "is this project's zellij session live" for `sessions list`
-# and `sessions lookup` (spec 028): listed and not EXITED, in the pinned
-# XDG_RUNTIME_DIR namespace. The listing is read once and cached so `sessions
-# list` does not spawn zellij per project.
-declare -A ZELLIJ_STATES=()
-ZELLIJ_STATES_LOADED=false
-
-load_zellij_states() {
-    ZELLIJ_STATES_LOADED=true
-    ZELLIJ_STATES=()
-    if has_zellij; then
-        local line sess_name
-        while IFS= read -r line; do
-            [[ -z "$line" ]] && continue
-            sess_name="$(printf '%s' "$line" | awk '{print $1}')"
-            [[ -z "$sess_name" ]] && continue
-            if printf '%s' "$line" | grep -q 'EXITED'; then
-                ZELLIJ_STATES["$sess_name"]="exited"
-            else
-                ZELLIJ_STATES["$sess_name"]="active"
-            fi
-        done < <(zellij list-sessions 2>/dev/null | remo_strip_ansi)
-    fi
-}
-
-# Sets ZELLIJ_STATE to active|exited|absent. Assigns rather than prints so
-# callers need no $(...) subshell: no fork per project in `sessions list`, and
-# the cache loaded here survives to the next call.
+# One definition of "is this project's session live" for `sessions list` and
+# `sessions lookup`. The field keeps its Zellij-era name and values for older
+# CLIs and the frozen console: `active` when the project has at least one
+# terminal (or the count is unknown, the safe direction for `remo resume`),
+# `absent` otherwise. `exited`, or any value an older CLI would reject, is
+# never produced (FR-091).
 ZELLIJ_STATE=""
+TERMINALS=""
 zellij_state_for() {
-    if [[ "$ZELLIJ_STATES_LOADED" != true ]]; then
-        load_zellij_states
-    fi
-    ZELLIJ_STATE="${ZELLIJ_STATES[$1]:-absent}"
+    # $1 = project name, $2 = its directory
+    TERMINALS="$(remo_project_terminals "$1" "$2" "$DEVCONTAINER_BIN")"
+    case "$TERMINALS" in
+        0) ZELLIJ_STATE="absent" ;;
+        *) ZELLIJ_STATE="active" ;;
+    esac
 }
 
 cmd_sessions_list() {
-    remo_pin_session_dir || exit 1
-    load_zellij_states
-
     local projects_json="" first=true
     local dir name has_dc zellij_state devcontainer_running container_id entry
     local git_tracked git_dirty git_ahead git_behind git_counts
@@ -226,16 +201,29 @@ cmd_sessions_list() {
                 has_dc="true"
             fi
 
-            zellij_state_for "$name"
-            zellij_state="$ZELLIJ_STATE"
-
             devcontainer_running="unknown"
+            container_id=""
             if [[ "$has_dc" == "true" ]] && has_docker; then
                 container_id="$(docker ps -q --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)"
                 if [[ -n "$container_id" ]]; then
                     devcontainer_running="running"
                 else
                     devcontainer_running="stopped"
+                fi
+            fi
+
+            zellij_state_for "$name" "$dir"
+            zellij_state="$ZELLIJ_STATE"
+
+            # FR-043: nothing runs on a timer, so the check for a container with
+            # no terminal left (and no viewer to run it) happens here: only for
+            # a count of exactly 0 (never null), with remo's owner record and a
+            # running container. Any message is dropped: stdout is JSON only.
+            if [[ "$has_dc" == "true" && "$TERMINALS" == "0" && -n "$container_id" ]]; then
+                remo_sess_init "$dir"
+                if [[ -s "$REMO_SESS_DIR/owner" ]]; then
+                    remo_stop_rule_check "$dir" "$DEVCONTAINER_BIN" "$name" >/dev/null 2>&1 || true
+                    [[ "${REMO_STOPPED:-0}" -eq 1 ]] && devcontainer_running="stopped"
                 fi
             fi
 
@@ -259,8 +247,8 @@ cmd_sessions_list() {
                 fi
             fi
 
-            entry="$(printf '{"name":"%s","has_devcontainer":%s,"zellij_state":"%s","devcontainer_running":"%s","git_tracked":%s,"git_dirty":%s,"git_ahead":%d,"git_behind":%d}' \
-                "$(json_escape "$name")" "$has_dc" "$zellij_state" "$devcontainer_running" \
+            entry="$(printf '{"name":"%s","has_devcontainer":%s,"zellij_state":"%s","terminals":%s,"devcontainer_running":"%s","git_tracked":%s,"git_dirty":%s,"git_ahead":%d,"git_behind":%d}' \
+                "$(json_escape "$name")" "$has_dc" "$zellij_state" "$TERMINALS" "$devcontainer_running" \
                 "$git_tracked" "$git_dirty" "$git_ahead" "$git_behind")"
 
             if $first; then
@@ -328,7 +316,6 @@ cmd_sessions_attach() {
 
     validate_project_exists "$name" || exit 3
 
-    remo_pin_session_dir || exit 1
     exec "$HOME/.local/bin/project-launch" --project "$name"
 }
 
@@ -389,9 +376,6 @@ cmd_sessions_record() {
     validate_tab_key "$key" || exit 3
     validate_project_exists "$project" "sessions record" || exit 3
 
-    # Records nothing in zellij itself, but it is a sessions verb: refused with
-    # the rest of them, so a tab is never recorded for a session that could not run.
-    remo_pin_session_dir || exit 1
     mkdir -p -m 0700 "$TABS_DIR"
     local tmp
     tmp="$(mktemp "$TABS_DIR/.tmp.XXXXXX")"
@@ -427,7 +411,6 @@ cmd_sessions_lookup() {
     fi
     validate_tab_key "$key" "sessions lookup" || exit 3
 
-    remo_pin_session_dir || exit 1
     local project="" epoch="" file="$TABS_DIR/$key"
     if [[ -f "$file" ]]; then
         IFS=$'\t' read -r project epoch <"$file" || true
@@ -445,7 +428,14 @@ cmd_sessions_lookup() {
         return 0
     fi
 
-    zellij_state_for "$project"
+    local project_dir
+    project_dir="$(remo_project_path "$project" 2>/dev/null)" || project_dir=""
+    if [[ -n "$project_dir" && -d "$project_dir" ]]; then
+        zellij_state_for "$project" "$project_dir"
+    else
+        # A recorded project that is gone has no terminals to resume.
+        ZELLIJ_STATE="absent"
+    fi
     printf '{"protocol_version":%d,"key":"%s","project":"%s","recorded_at":%d,"zellij_state":"%s"}\n' \
         "$PROTOCOL_VERSION" "$key" "$(json_escape "$project")" "$epoch" "$ZELLIJ_STATE"
 }
@@ -1065,7 +1055,8 @@ cmd_projects_list() {
 # ---------------------------------------------------------------------------
 # projects delete --project NAME --json
 #
-# Synchronous. Kills the project's zellij session, force-removes its
+# Synchronous. Ends the project's terminals (a plain project's host session; a
+# devcontainer project's end with its container), force-removes its
 # devcontainer containers (images stay — they are cache), then removes the
 # directory.
 # ---------------------------------------------------------------------------
@@ -1104,10 +1095,8 @@ cmd_projects_delete() {
     local dir
     dir="$(remo_project_path "$name")"
 
-    remo_pin_session_dir || exit 1
-    if has_zellij; then
-        zellij kill-session "$name" >/dev/null 2>&1 || true
-        zellij delete-session --force "$name" >/dev/null 2>&1 || true
+    if [[ ! -d "$dir/.devcontainer" ]] && [[ ! -f "$dir/.devcontainer.json" ]]; then
+        remo_end_host_terminals "$name" "$dir"
     fi
 
     if has_docker; then
@@ -1135,8 +1124,9 @@ cmd_projects_delete() {
 # ---------------------------------------------------------------------------
 # projects rebuild --project NAME [--no-cache] --json
 #
-# Detached job: kill the project's zellij session, then rebuild its
-# devcontainer via `up --remove-existing-container`. Supported by every
+# Detached job: rebuild the project's devcontainer via
+# `up --remove-existing-container` (which ends its terminals with the old
+# container; the new one gets remo's tools mounted read-only). Supported by every
 # runtime in REBUILD_SUPPORTED (the reference CLI and deacon); anything else
 # is refused here with exit 4 and never advertised.
 # ---------------------------------------------------------------------------
@@ -1192,16 +1182,12 @@ cmd_projects_rebuild() {
     if $no_cache; then
         up_args+=(--build-no-cache)
     fi
+    if remo_tools_release >/dev/null 2>&1; then
+        up_args+=({{ remo_container_tools_mount_flag | default('--mount') }} "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
+    fi
 
-    # Exported before the job starts, so the detached worker kills the session
-    # in the same namespace the console sees.
-    remo_pin_session_dir || exit 1
     local worker='set -e
 name="$1"; shift
-if command -v zellij >/dev/null 2>&1; then
-    zellij kill-session "$name" >/dev/null 2>&1 || true
-    zellij delete-session --force "$name" >/dev/null 2>&1 || true
-fi
 exec "$@"'
 
     start_job rebuild "$name" bash -c "$worker" remo-rebuild-worker \

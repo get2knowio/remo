@@ -35,3 +35,14 @@ def test_capability_host_kind():
     assert RemoteCapability.from_dict({**base, "host_kind": "odd"}).host_kind is None
     assert RemoteCapability.from_dict({**base, "host_kind": 3}).host_kind is None
     assert RemoteCapability.from_dict(base).host_kind is None
+
+
+def test_multiplexer_tmux_only_when_the_host_says_so():
+    # Spec 033: a switched host writes multiplexer=tmux; absent or any other
+    # value is a host still on Zellij.
+    assert HostInfo.parse("multiplexer=tmux\n").multiplexer == "tmux"
+    assert HostInfo.parse("host_kind=remote\n").multiplexer == "zellij"
+    assert HostInfo.parse("multiplexer=zellij\n").multiplexer == "zellij"
+    assert HostInfo.parse("multiplexer=screen\nmultiplexer=\n").multiplexer == "zellij"
+    assert HostInfo.parse(None).multiplexer == "zellij"
+    assert HostInfo.parse("multiplexer=tmux\r\n").multiplexer == "tmux"

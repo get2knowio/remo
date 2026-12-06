@@ -146,7 +146,7 @@ What remo does with `playbook_dir`:
   only the collections you add.
 - Runs `ansible-playbook DIR/<name>` **from remo's `ansible/` directory**, so
   remo's `ansible.cfg` applies and remo's shared roles (`user_setup`, `docker`,
-  `zellij`, …) resolve by name. Roles in `DIR/roles/` resolve too (Ansible looks
+  `tmux`, …) resolve by name. Roles in `DIR/roles/` resolve too (Ansible looks
   next to the playbook).
 - Passes `remo_core_ansible_dir` (an extra var) pointing at remo's `ansible/`.
 
