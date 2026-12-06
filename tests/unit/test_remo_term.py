@@ -61,12 +61,13 @@ class Term:
             'env > "$REMO_TEST_OUT/env.$REMO_TERMINAL"\npwd > "$REMO_TEST_OUT/pwd.$REMO_TERMINAL"\n',
             encoding="utf-8",
         )
-        # The login shell is the real binary, not a symlink to it: tmux reports a
-        # pane's program by the executable's own name on some platforms (macOS)
-        # and by the name it was started under on others (Linux), and only a
-        # path with no alias gives one answer on both. remo-term compares that
-        # name with $SHELL's basename (busy, Ctrl-] x), so the test must too.
-        login = Path(os.path.realpath(shutil.which("sh") or "/bin/sh"))
+        # The login shell is a real binary, not a symlink to it, and not /bin/sh:
+        # tmux reports a pane's program by the executable's own name on some
+        # platforms (macOS) and by the name it was started under on others
+        # (Linux), and /bin/sh is "bash" there. Only an unaliased path gives one
+        # answer on both. remo-term compares that name with $SHELL's basename
+        # (busy, Ctrl-] x), so the test must too.
+        login = Path(os.path.realpath(shutil.which("bash") or shutil.which("sh") or "/bin/sh"))
         self.shell_name = login.name
         self.env = clean_env(
             {"HOME": str(home), "SHELL": str(login), "REMO_TEST_OUT": str(self.out), "ENV": "", "BASH_ENV": ""}
@@ -282,7 +283,11 @@ def test_any_index_project_name_gets_terminals_and_is_never_run(term: Term, proj
     try:
         r = t.run("new")
         assert r.returncode == 0, r.stderr
-        wait_for(lambda: (t.out / "env.1").exists(), what="terminal 1's environment")
+        # `env > file` creates the file before it writes it: wait for the content.
+        wait_for(
+            lambda: (t.out / "env.1").exists() and "REMO_PROJECT=" in (t.out / "env.1").read_text(),
+            what="terminal 1's environment",
+        )
         env = (t.out / "env.1").read_text()
         assert f"REMO_PROJECT={project}\n" in env
         assert t.lines("count") == ["1"]
