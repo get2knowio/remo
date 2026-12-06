@@ -301,10 +301,16 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/<your-branch>/insta
 
 ## Testing Changes
 
-### Test Zellij Config Changes
+### Test tmux Changes
+
+`remo-term` and the tmux configuration are tested against a real tmux 3.4 or
+later on private sockets (`tests/unit/test_remo_term.py`,
+`tests/unit/test_tmux_config.py`); install tmux first, since a missing tmux
+**fails** those tests rather than skipping them. To try the role on a scratch
+container (never against a project you care about):
 
 ```bash
-remo incus upgrade <container> --only zellij
+remo incus upgrade <container> --only tmux
 ```
 
 ### Test Full Container Setup

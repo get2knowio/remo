@@ -263,12 +263,22 @@ def connect_to_host(
     # below: an added host that was never configured is a plain SSH box by the
     # operator's choice, and still drops straight into a login shell.
     menu_command = False
+    pending_switch = False
+    pending_host_kind: str | None = None
     if not no_update_check:
         local_version = get_current_version()
         # The probe also carries the host-info record (spec 030), so it runs
         # even when the local version is unknown; only the comparison is skipped.
         probe = probe_host_tools(host)
         menu_command = probe.info.menu_command
+        # A configured host (it has a version marker) that has not switched from
+        # Zellij to tmux yet (spec 033, FR-082): said once below, no new SSH call.
+        pending_host_kind = "local" if probe.info.is_local_managed and host.type != LOCAL_HOST_TYPE else None
+        pending_switch = (
+            probe.error is None
+            and probe.version is not None
+            and probe.info.multiplexer != "tmux"
+        )
         if local_version != "unknown":
             remote_version, remote_err = probe.version, probe.error
             # A host set up by `remo local setup` is upgraded by running that
@@ -338,6 +348,7 @@ def connect_to_host(
 
                 try:
                     _run_tools_upgrade(host)
+                    pending_switch = False  # the upgrade says what happened itself
                 except ProviderError as e:
                     # The playbook log has already been dumped, but the SSH
                     # connection (and any remote project picker) would scroll
@@ -348,6 +359,13 @@ def connect_to_host(
                         default=False,
                     ):
                         raise SystemExit(e.exit_code) from e
+
+    if pending_switch:
+        print_warning(
+            f"This host still uses Zellij: its switch to tmux is pending (live "
+            f"sessions: run `{upgrade_command_hint(host, host_kind=pending_host_kind)}` "
+            f"after ending them)."
+        )
 
     return shell_connect(
         host,

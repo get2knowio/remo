@@ -1,0 +1,15 @@
+---
+# The warning of a deferred switch to tmux (spec 033, FR-080), included by
+# multiplexer_switch_probe.yml only when live Zellij sessions defer it. A task
+# NAME is what the CLI shows (core/ansible_runner.py hides debug bodies), so the
+# warning and the exact commands are in the name.
+
+- name: >-
+    WARNING switch to tmux DEFERRED - {{ remo_live_zellij_sessions | length }} live Zellij session(s) would be
+    hidden by it. Save your work, then end each one: {% for n in remo_live_zellij_sessions %}`zellij kill-session {{ n }}` {% endfor %}
+    (or `exit` in each pane), then re-run this same upgrade
+  ansible.builtin.debug:
+    msg: >-
+      The host's scripts, host-info and .bashrc are unchanged and Zellij is untouched.
+      Live sessions: {{ remo_live_zellij_sessions | join(', ') }}. Everything unrelated
+      to sessions was still configured.

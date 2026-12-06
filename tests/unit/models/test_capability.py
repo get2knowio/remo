@@ -88,3 +88,11 @@ class TestFromDictProtocolVersionValidation:
     def test_none_protocol_version_raises(self):
         with pytest.raises(ValueError, match="protocol_version"):
             RemoteCapability.from_dict({"protocol_version": None})
+
+
+def test_tmux_field_defaults_false_and_reads_true():
+    from remo_cli.models.capability import RemoteCapability
+
+    assert RemoteCapability.from_dict({"protocol_version": 1}).tmux is False
+    cap = RemoteCapability.from_dict({"protocol_version": 1, "tmux": True, "zellij": False})
+    assert cap.tmux is True and cap.zellij is False

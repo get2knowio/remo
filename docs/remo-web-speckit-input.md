@@ -2,6 +2,11 @@
 > web console work. See [web-session-interface.md](web-session-interface.md) for the notice and the
 > conditions for removal. Do not use this document as a prompt for new web features.
 
+> **Historical wording.** This input was written when remo's persistent sessions were
+> Zellij. Since 6.0.0 they are tmux (spec 033); every "Zellij" below reads as "the project's tmux
+> session", and the `zellij_state` field name is kept for compatibility (its values are still
+> `active`/`absent`; `active` now means the project has at least one terminal).
+
 # Speckit Specify Input: Remo Web Session Interface
 
 Use the contents of this document as the feature description for Speckit's

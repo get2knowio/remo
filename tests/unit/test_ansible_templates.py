@@ -172,14 +172,18 @@ def test_remo_host_capabilities_json_stdout_only(rendered_script: Path, tmp_path
         "projects.remove",
         "projects.list",
         "jobs.status",
+        "terminals.count",
+        "terminals.list",
     ]
-    assert isinstance(payload["zellij"], bool)
+    # Spec 033: a switched host never reports Zellij; tmux needs remo's tools
+    # (none in this bare HOME).
+    assert payload["zellij"] is False
+    assert payload["tmux"] is False
     assert isinstance(payload["docker"], bool)
     # Degrades gracefully instead of crashing regardless of what's installed.
     # Compared against the PATH the script ran with (_run_remo_host's), not the
     # test process's: on macOS Homebrew's /opt/homebrew/bin is on the latter only.
     script_path = "/usr/bin:/bin:/usr/local/bin"
-    assert payload["zellij"] == (shutil.which("zellij", path=script_path) is not None)
     assert payload["docker"] == (shutil.which("docker", path=script_path) is not None)
 
 
@@ -891,7 +895,11 @@ def test_remo_host_clone_missing_repo_is_usage_error(
 
 
 def _delete_shims(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """zellij + docker shims recording argv; docker ps reports one container."""
+    """tmux/zellij + docker shims recording argv; docker ps reports one container.
+
+    The multiplexer shims must stay unused: a project without a remo tmux session
+    needs no multiplexer call, and a devcontainer project's terminals end with its
+    container (spec 033)."""
     shim_dir = tmp_path / "shims"
     zellij_log = tmp_path / "zellij-argv.log"
     docker_log = tmp_path / "docker-argv.log"
@@ -927,9 +935,7 @@ def test_remo_host_delete_removes_session_containers_and_dir(
     assert json.loads(result.stdout) == {"protocol_version": 1, "deleted": "alpha"}
     assert not project_dir.exists()
 
-    zellij_lines = zellij_log.read_text().strip().splitlines()
-    assert "kill-session alpha" in zellij_lines
-    assert "delete-session --force alpha" in zellij_lines
+    assert not zellij_log.exists(), "no multiplexer is called on delete"
 
     docker_lines = docker_log.read_text().strip().splitlines()
     assert docker_lines[0] == (
@@ -998,10 +1004,8 @@ def test_remo_host_rebuild_runs_devcontainer_up(
         expected += " --build-no-cache"
     assert dc_log.read_text().strip() == expected
 
-    # The job kills the project's zellij session before rebuilding.
-    zellij_lines = zellij_log.read_text().strip().splitlines()
-    assert "kill-session beta" in zellij_lines
-    assert "delete-session --force beta" in zellij_lines
+    # The rebuild ends the old container's terminals with it: no multiplexer call.
+    assert not zellij_log.exists()
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not available in this sandbox")
@@ -1249,10 +1253,6 @@ def _tabs_env(tmp_path: Path) -> dict[str, str]:
     return {"REMO_HOST_TABS_DIR": str(tmp_path / "tabs")}
 
 
-def _zellij_shim(shim_dir: Path, listing: str) -> None:
-    _write_shim(shim_dir, "zellij", f"cat <<'EOF_LIST'\n{listing}\nEOF_LIST")
-
-
 @pytest.mark.skipif(BASH is None, reason="bash not available in this sandbox")
 class TestSessionsRecordLookup:
     def test_record_writes_name_and_epoch(self, rendered_script: Path, tmp_path: Path) -> None:
@@ -1337,19 +1337,20 @@ class TestSessionsRecordLookup:
         assert result.stdout.count("\n") == 1
 
     @pytest.mark.parametrize(
-        ("listing", "expected"),
+        ("count_out", "expected"),
         [
-            ("alpha [Created 1h ago]\nbeta [Created 2h ago]", "active"),
-            ("alpha [Created 1h ago] (EXITED - attach to resurrect)", "exited"),
-            ("beta [Created 2h ago]", "absent"),
-            ("\x1b[32;1malpha\x1b[m [Created 1h ago]", "active"),
+            ("2", "active"),  # at least one terminal
+            ("0", "absent"),
+            ("", "active"),  # the count did not answer: the safe direction
+            ("lots", "active"),
         ],
     )
     def test_lookup_states(
-        self, rendered_script: Path, tmp_path: Path, listing: str, expected: str
+        self, rendered_script: Path, tmp_path: Path, count_out: str, expected: str
     ) -> None:
-        shims = tmp_path / "shims"
-        _zellij_shim(shims, listing)
+        from tests.unit.test_terminals_host_scripts import install_fake_term
+
+        install_fake_term(tmp_path / "home", count=count_out)
         env = _tabs_env(tmp_path)
         rec = _run_remo_host(
             rendered_script, tmp_path, "sessions", "record", "--key", TAB_KEY,
@@ -1358,15 +1359,16 @@ class TestSessionsRecordLookup:
         assert rec.returncode == 0, rec.stderr
         result = _run_remo_host(
             rendered_script, tmp_path, "sessions", "lookup", "--key", TAB_KEY, "--json",
-            env=env, path_prepend=shims,
+            env=env,
         )
         assert result.returncode == 0, result.stderr
         payload = json.loads(result.stdout)
         assert payload["project"] == "alpha"
+        # Only the values older CLIs know (FR-091): never "exited", never new ones.
         assert payload["zellij_state"] == expected
         assert isinstance(payload["recorded_at"], int)
 
-    def test_lookup_without_zellij_is_absent(self, rendered_script: Path, tmp_path: Path) -> None:
+    def test_lookup_without_remo_tools_is_absent(self, rendered_script: Path, tmp_path: Path) -> None:
         env = _tabs_env(tmp_path)
         _run_remo_host(
             rendered_script, tmp_path, "sessions", "record", "--key", TAB_KEY,
@@ -1376,7 +1378,7 @@ class TestSessionsRecordLookup:
             rendered_script, tmp_path, "sessions", "lookup", "--key", TAB_KEY, "--json", env=env
         )
         payload = json.loads(result.stdout)
-        assert payload["zellij_state"] == ("absent" if shutil.which("zellij") is None else payload["zellij_state"])
+        assert payload["zellij_state"] == "absent"
 
     def test_lookup_unparseable_record_is_no_record(self, rendered_script: Path, tmp_path: Path) -> None:
         tabs = tmp_path / "tabs"

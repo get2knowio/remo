@@ -1,4 +1,4 @@
-"""remo-session-shell: the devcontainer start-up that used to live in ~/.bashrc (spec 029).
+"""remo-session-shell: the devcontainer start-up and the terminal viewer (specs 029, 033).
 
 The rendered script is run in a temp HOME against shims for devcontainer, docker
 and the user's login shell, so what is asserted is what actually executes.
@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment
 
+RELEASE = "3.8-r1"
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "ansible" / "roles" / "user_setup" / "templates"
 BASH = shutil.which("bash")
@@ -24,7 +26,7 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 # tool can be left OUT (macOS has no sha256sum/timeout/setsid).
 TOOLS = (
     "bash sh sed grep awk cat cut date dirname basename mktemp mv rm mkdir find sort tr tail "
-    "head sleep id hostname env nohup printf chmod stat kill wc cp touch ln uname"
+    "head sleep id hostname env nohup printf chmod stat kill wc cp touch ln uname ls"
 ).split()
 
 
@@ -56,6 +58,20 @@ class Session:
         self.script.write_text(render("remo-session-shell.sh.j2", devcontainer_up_extra_args="--x"))
         self.script.chmod(0o755)
         self.tools = Path(tool_path(root / "tools", extra=(sha,)))
+        # remo's tmux tools on the host (the tmux role puts them there) and the
+        # tmux the host-side path of a plain project uses.
+        share = self.home / ".local" / "share" / "remo"
+        (share / "container-tools" / RELEASE).mkdir(parents=True)
+        (share / "container-tools" / "CURRENT").write_text(RELEASE + "\n")
+        (share / "container-tools" / RELEASE / "VERSION").write_text(RELEASE + "\n")
+        (share / "container-tools" / RELEASE / "remo-term").write_text(
+            f'echo "remo-term $*" >>"{self.log}"\nexit "${{TERM_RC:-0}}"\n'
+        )
+        (share / "tmux" / RELEASE / "bin").mkdir(parents=True)
+        host_tmux = share / "tmux" / RELEASE / "bin" / "tmux"
+        host_tmux.write_text("#!/bin/sh\nexit 0\n")
+        host_tmux.chmod(0o755)
+        self.host_tmux = host_tmux
         shims = root / "shims"
         shims.mkdir()
         self.shims = shims
@@ -95,8 +111,9 @@ class Session:
 
     def run(
         self,
-        session: str | None,
+        project: str | None,
         *,
+        extra_args: tuple[str, ...] = (),
         extra_env: dict[str, str] | None = None,
         stdin: str = "x",
         cwd: Path | None = None,
@@ -106,12 +123,11 @@ class Session:
             "HOME": str(self.home),
             "SHELL": str(self.shims / "login-shell"),
         }
-        if session is not None:
-            env["ZELLIJ_SESSION_NAME"] = session
         env.update(extra_env or {})
         assert BASH is not None
+        args = ["--project", project] if project is not None else []
         return subprocess.run(
-            [BASH, str(self.script)],
+            [BASH, str(self.script), *args, *extra_args],
             capture_output=True,
             text=True,
             env=env,
@@ -133,54 +149,82 @@ def session(tmp_path: Path) -> Session:
     return Session(tmp_path)
 
 
-def test_devcontainer_project_outside_projects_dir_up_then_exec(session: Session, tmp_path: Path) -> None:
+def test_devcontainer_project_outside_projects_dir_up_then_the_viewer_in_the_container(
+    session: Session, tmp_path: Path
+) -> None:
     proj = tmp_path / "code" / "demo"
     session.project(proj, devcontainer=True)
     result = session.run("demo")
     assert result.returncode == 0, result.stderr
     calls = session.calls()
     assert calls[0] == "docker info"  # the engine is checked before anything starts
-    # whether the container already runs is recorded before `up` (#297)
+    # whether the container already runs is recorded before `up` (#297), and
+    # whether one exists at all decides if `up` carries the tools mount
     assert calls[1].startswith("docker ps -q --filter label=devcontainer.local_folder=")
-    assert calls[2] == f"devcontainer up --workspace-folder {proj} --x [REMO_SESSION_SHELL=1]"
-    exec_call = next(c for c in calls if c.startswith("devcontainer exec"))
-    assert f"--workspace-folder {proj}" in exec_call
-    assert "REMO_PROJECT=demo" in exec_call and "/bin/bash -c " in exec_call
-    assert any(c.startswith("docker ps -q --filter label=devcontainer.local_folder=") for c in calls)
+    assert calls[2].startswith("docker ps -aq --filter label=devcontainer.local_folder=")
+    mount = f"--mount type=bind,source={session.home}/.local/share/remo/container-tools,target=/opt/remo,readonly"
+    assert calls[3] == f"devcontainer up --workspace-folder {proj} --x {mount} [REMO_SESSION_SHELL=1]"
+    view = next(c for c in calls if c.startswith("devcontainer exec") and "remo-term" in c and c.endswith(" remo-term view [REMO_SESSION_SHELL=1]"))
+    assert f"--workspace-folder {proj}" in view
+    assert "REMO_PROJECT=demo" in view
+    assert f"{RELEASE}" in view and "/opt/remo/$r" in view  # the fixed script finds the tools itself
     assert not any(c.startswith("login-shell") for c in calls)
 
 
-def test_remo_devcontainer_cmd_runs_inside_the_container(session: Session, tmp_path: Path) -> None:
+def test_exec_command_runs_in_a_new_terminal_and_its_status_is_the_exit_status(session: Session, tmp_path: Path) -> None:
     session.project(tmp_path / "demo", devcontainer=True)
-    session.run("demo", extra_env={"REMO_DEVCONTAINER_CMD": "make test && echo done"})
-    exec_call = next(c for c in session.calls() if c.startswith("devcontainer exec"))
-    assert "/bin/bash -lc make test && echo done" in exec_call
+    session._shim(
+        "devcontainer",
+        f'echo "devcontainer $*" >>"{session.log}"\ncase "$*" in *" view --exec "*) exit 9 ;; esac\nexit 0',
+    )
+    result = session.run("demo", extra_args=("--exec", "make test && echo done"))
+    assert result.returncode == 9, result.stderr
+    view = next(c for c in session.calls() if "remo-term view --exec make test && echo done" in c)
+    assert "remo-term" in view
+    assert "[Press any key" not in result.stdout  # a command's status never waits for a key
 
 
-def test_plain_project_execs_the_login_shell(session: Session, tmp_path: Path) -> None:
-    session.project(tmp_path / "plain", devcontainer=False)
-    result = session.run("plain")
-    assert result.returncode == 0, result.stderr
-    assert session.calls() == ["login-shell -l [REMO_SESSION_SHELL=1]"]
-
-
-def test_plain_project_keeps_the_directory_the_pane_started_in(session: Session, tmp_path: Path) -> None:
-    """Zellij starts a new pane in the focused pane's directory; a plain project
-    must keep it (only the devcontainer path moves to the project root)."""
+def test_plain_project_runs_remo_term_on_the_host_with_remos_own_tmux(session: Session, tmp_path: Path) -> None:
     proj = tmp_path / "plain"
     session.project(proj, devcontainer=False)
-    sub = proj / "src" / "deep"
-    sub.mkdir(parents=True)
-    session._shim("login-shell", f'echo "login-shell cwd=$PWD" >>"{session.log}"')
-    result = session.run("plain", cwd=sub)
+    result = session.run("plain")
     assert result.returncode == 0, result.stderr
-    assert session.calls() == [f"login-shell cwd={sub}"]
+    (call,) = session.calls()
+    sockdir = f"{session.home}/.local/state/remo/tmux"
+    assert call == f"remo-term --project plain --dir {proj} --tmux {session.host_tmux} --socket-dir {sockdir} view"
+    assert (session.home / ".local" / "state" / "remo" / "tmux").stat().st_mode & 0o777 == 0o700
+    assert not any(c.startswith(("devcontainer", "docker")) for c in session.calls())
 
 
-@pytest.mark.parametrize("name", [None, "unknown-project"])
-def test_no_session_or_unknown_project_falls_back_to_login_shell(session: Session, name: str | None) -> None:
-    session.run(name)
+def test_plain_project_exec_and_mouse_marker(session: Session, tmp_path: Path) -> None:
+    session.project(tmp_path / "plain", devcontainer=False)
+    marker = session.home / ".config" / "remo" / "tmux-mouse-off"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("")
+    result = session.run("plain", extra_args=("--exec", "make"), extra_env={"TERM_RC": "4"})
+    assert result.returncode == 4
+    (call,) = session.calls()
+    assert call.endswith("--socket-dir " + f"{session.home}/.local/state/remo/tmux --mouse off view --exec make")
+
+
+def test_plain_project_without_remo_tools_says_how_to_install_them(session: Session, tmp_path: Path) -> None:
+    session.project(tmp_path / "plain", devcontainer=False)
+    (session.home / ".local" / "share" / "remo" / "container-tools" / "CURRENT").unlink()
+    result = session.run("plain")
+    assert result.returncode == 3
+    assert "tools are not installed" in result.stderr
+
+
+def test_unknown_project_falls_back_to_login_shell(session: Session) -> None:
+    session.run("unknown-project")
     assert session.calls() == ["login-shell -l [REMO_SESSION_SHELL=1]"]
+
+
+def test_project_is_required_and_validated(session: Session) -> None:
+    assert session.run(None).returncode == 2
+    assert session.run("../x").returncode == 2
+    assert session.run("demo", extra_args=("--bogus",)).returncode == 2
+    assert session.calls() == []
 
 
 def test_inside_a_devcontainer_it_does_nothing_but_the_shell(session: Session, tmp_path: Path) -> None:
@@ -209,6 +253,7 @@ def test_up_failure_ends_the_session_with_status_1(session: Session, tmp_path: P
     result = session.run("demo")
     assert result.returncode == 1
     assert "devcontainer up failed" in result.stdout
+    assert not any("remo-term" in c for c in session.calls())
 
 
 def test_rebuild_when_the_config_hash_changes(session: Session, tmp_path: Path) -> None:
@@ -224,6 +269,7 @@ def test_rebuild_when_the_config_hash_changes(session: Session, tmp_path: Path) 
     result = session.run("demo")
     assert "Devcontainer config changed, rebuilding..." in result.stdout
     assert "--remove-existing-container" in _up(session)
+    assert "--mount type=bind" in _up(session)  # a rebuilt container gets the tools mount
 
 
 def test_manual_rebuild_flag_file_is_consumed(session: Session, tmp_path: Path) -> None:

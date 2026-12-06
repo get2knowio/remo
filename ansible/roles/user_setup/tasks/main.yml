@@ -293,6 +293,22 @@
     group: "{{ remo_user }}"
     mode: '0755'
 
+# Is the switch from Zellij allowed to run now? Live Zellij sessions of this
+# host's projects defer all of it (spec 033, FR-080): nothing below that changes
+# scripts, host-info or .bashrc runs, and the run says why. It must come before
+# the first task that reads remo_switch_deferred (the .bashrc blocks below).
+- name: Check whether live Zellij sessions defer the switch to tmux
+  ansible.builtin.include_tasks: "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/multiplexer_switch_probe.yml"
+
+# remo's tmux and its tools come first: a failed download or digest check stops
+# the play before any part of the new session model (the .bashrc guards, the
+# host scripts) is written (spec 033). `--only tmux` (no user_setup) gets the
+# role from tasks/configure_dev_tools.yml.
+- name: Install remo's tmux and terminal tools
+  ansible.builtin.include_role:
+    name: tmux
+  when: configure_tmux | default(true) | bool
+
 - name: Ensure ~/.local/bin is in PATH via .bashrc
   ansible.builtin.blockinfile:
     path: "/home/{{ remo_user }}/.bashrc"
@@ -332,10 +348,10 @@
       # Only trigger when:
       #   - Shell is interactive
       #   - Session is SSH (SSH_TTY or SSH_CONNECTION is set)
-      #   - Not already inside a zellij session
+      #   - Not already inside a remo terminal (REMO_TERMINAL, spec 033)
       #   - Not already inside a devcontainer
       #   - Not started by `remo shell` (REMO_MENU: the client already ran the menu)
-      if [[ $- == *i* ]] && [[ -n "$SSH_TTY" || -n "$SSH_CONNECTION" ]] && [[ -z "$ZELLIJ" ]] && [[ -z "$REMOTE_CONTAINERS" ]] && [[ -z "$REMO_MENU" ]]; then
+      if [[ $- == *i* ]] && [[ -n "$SSH_TTY" || -n "$SSH_CONNECTION" ]] && [[ -z "$REMO_TERMINAL" ]] && [[ -z "$REMOTE_CONTAINERS" ]] && [[ -z "$REMO_MENU" ]]; then
           project-menu
           # Exit code 0 = user chose "Exit to shell", stay in shell
           # Exit code 1 = user pressed Ctrl+C or selected project, exit
@@ -348,26 +364,18 @@
     group: "{{ remo_user }}"
     mode: '0644'
     insertafter: EOF
+  # A host whose switch from Zellij is deferred keeps its .bashrc as it is
+  # (spec 033, FR-080): its Zellij sessions still run the old guard.
+  when: not (remo_switch_deferred | default(false) | bool)
 
-- name: Configure devcontainer auto-start inside zellij sessions
+# The hand-over from the plain login shell to remo-session-shell was for
+# Zellij sessions; terminals now start remo-term's own shell (spec 033).
+- name: Remove the Zellij-era devcontainer auto-start hand-over
   ansible.builtin.blockinfile:
     path: "/home/{{ remo_user }}/.bashrc"
     marker: "# {mark} ANSIBLE MANAGED BLOCK - DEVCONTAINER AUTO-START"
-    block: |
-      # Sessions created before remo-session-shell existed start the plain login
-      # shell; hand those over to it. New sessions already run it (it exports
-      # REMO_SESSION_SHELL), so nothing runs twice. The devcontainer logic lives
-      # only in ~/.local/bin/remo-session-shell.
-      if [[ $- == *i* ]] && [[ -n "$ZELLIJ_SESSION_NAME" ]] && [[ -z "$REMOTE_CONTAINERS" ]] && [[ -z "${REMO_SESSION_SHELL:-}" ]]; then
-          if [[ -x "$HOME/.local/bin/remo-session-shell" ]]; then
-              exec "$HOME/.local/bin/remo-session-shell"
-          fi
-      fi
-    create: true
-    owner: "{{ remo_user }}"
-    group: "{{ remo_user }}"
-    mode: '0644'
-    insertafter: EOF
+    state: absent
+  when: not (remo_switch_deferred | default(false) | bool)
 
 - name: Ensure .bash_profile sources .bashrc for login shells
   ansible.builtin.blockinfile:
@@ -391,9 +399,17 @@
 
 # The host scripts are rendered by a task file the local machine's playbook
 # (ansible/local_setup.yml) includes too, so a remote host and a local one get
-# the same files from one definition (spec 029).
+# the same files from one definition (spec 029). Not while the switch from
+# Zellij is deferred by live sessions (spec 033, FR-080).
 - name: Install the remo host scripts
   ansible.builtin.include_tasks: host_scripts.yml
+  when: not (remo_switch_deferred | default(false) | bool)
+
+- name: Clean up after the switch from Zellij
+  ansible.builtin.include_tasks: switch_from_zellij.yml
+  when:
+    - not (remo_switch_deferred | default(false) | bool)
+    - not (remo_switch_already_done | default(false) | bool)
 
 - name: Verify remo user exists
   ansible.builtin.command: id {{ remo_user }}

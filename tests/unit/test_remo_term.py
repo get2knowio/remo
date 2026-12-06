@@ -1,0 +1,763 @@
+"""remo-term, the one interface to a project's terminals (spec 033, FR-020).
+
+Contract: specs/033-tmux-terminals/contracts/remo-term.md. The rendered script
+runs under every POSIX shell present (dash, bash, sh and busybox ash when
+installed) against a real tmux (3.4 or later) on a private socket folder under
+/tmp; a viewer is a real tmux client on a pseudo-terminal of the test's own.
+The login shell is a fake whose ``.profile`` records the terminal's
+environment. Nothing here touches tmux's default socket, a remo session, a
+container engine or a real project.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from tests.unit.tmux_harness import (
+    PtyClient,
+    clean_env,
+    make_tools,
+    render_template,
+    require_tmux,
+    short_dir,
+    wait_for,
+)
+
+LIST_LINE = re.compile(r"^[0-9]+( [A-Za-z0-9._-]{0,32})?$")
+
+SHELLS = [s for s in ("sh", "dash", "bash") if shutil.which(s)]
+if shutil.which("busybox"):
+    SHELLS.append("busybox sh")
+
+
+class Term:
+    """A project's remo-term, in a private tools folder and socket folder."""
+
+    def __init__(self, root: Path, *, project: str = "demo", shell: str = "sh", tmux: str | None = None) -> None:
+        self.tmux = require_tmux()
+        self.root = root
+        self.project = project
+        self.shell = shell.split()
+        self.tools = make_tools(root, tmux=tmux)
+        self.sockdir = root / "sock"
+        self.sockdir.mkdir(mode=0o700, exist_ok=True)
+        self.workdir = root / "work"
+        self.workdir.mkdir(exist_ok=True)
+        self.out = root / "out"
+        self.out.mkdir(exist_ok=True)
+        home = root / "home"
+        home.mkdir(exist_ok=True)
+        (home / ".profile").write_text(
+            'env > "$REMO_TEST_OUT/env.$REMO_TERMINAL"\npwd > "$REMO_TEST_OUT/pwd.$REMO_TERMINAL"\n',
+            encoding="utf-8",
+        )
+        login = root / "fakesh"
+        if not login.exists():
+            login.symlink_to(shutil.which("sh") or "/bin/sh")
+        self.env = clean_env(
+            {"HOME": str(home), "SHELL": str(login), "REMO_TEST_OUT": str(self.out), "ENV": "", "BASH_ENV": ""}
+        )
+
+    @property
+    def base(self) -> list[str]:
+        return [
+            *self.shell,
+            str(self.tools / "remo-term"),
+            "--project",
+            self.project,
+            "--dir",
+            str(self.workdir),
+            "--socket-dir",
+            str(self.sockdir),
+        ]
+
+    def run(self, *args: str, extra: list[str] | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        argv = [*self.base, *(extra or []), *args]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=30, env=env or self.env, check=False)
+
+    def viewer(self, *args: str, extra: list[str] | None = None) -> PtyClient:
+        return PtyClient([*self.base, *(extra or []), *args], env=self.env)
+
+    def lines(self, verb: str = "list") -> list[str]:
+        r = self.run(verb)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.splitlines()
+
+    def sock(self) -> Path:
+        socks = list(self.sockdir.glob("*.sock"))
+        assert len(socks) == 1, socks
+        return socks[0]
+
+    def tmuxcmd(self, *args: str) -> str:
+        r = subprocess.run(
+            [self.tmux, "-S", str(self.sock()), *args], capture_output=True, text=True, timeout=15, check=False
+        )
+        return r.stdout
+
+    def wait_shell(self, n: int) -> None:
+        """Wait until terminal n's foreground program is the login shell."""
+        wait_for(
+            lambda: self.tmuxcmd("display-message", "-p", "-t", f"=remo:{n}", "#{pane_current_command}").strip()
+            == "fakesh",
+            what=f"terminal {n}'s shell",
+        )
+
+    def kill(self) -> None:
+        for sock in self.sockdir.glob("*.sock"):
+            subprocess.run([self.tmux, "-S", str(sock), "kill-server"], capture_output=True, check=False)
+
+
+@pytest.fixture
+def term() -> Iterator[Term]:
+    with short_dir() as root:
+        t = Term(root)
+        try:
+            yield t
+        finally:
+            t.kill()
+
+
+@pytest.fixture(params=SHELLS)
+def term_in_each_shell(request: pytest.FixtureRequest) -> Iterator[Term]:
+    with short_dir() as root:
+        t = Term(root, shell=request.param)
+        try:
+            yield t
+        finally:
+            t.kill()
+
+
+def test_rendered_script_is_posix_shellcheck_clean(tmp_path: Path) -> None:
+    exe = shutil.which("shellcheck")
+    if exe is None:
+        pytest.fail("shellcheck is required by this test and is not installed")
+    script = tmp_path / "remo-term"
+    script.write_text(render_template("remo-term.sh.j2"), encoding="utf-8")
+    r = subprocess.run([exe, "-s", "sh", str(script)], capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert script.read_text().startswith("#!/bin/sh\n")
+
+
+# --------------------------------------------------------------- every verb
+
+
+def test_no_server_lists_nothing_counts_zero_and_is_idle(term_in_each_shell: Term) -> None:
+    t = term_in_each_shell
+    r = t.run("list")
+    assert (r.returncode, r.stdout) == (0, "")
+    assert t.run("count").stdout.strip() == "0"
+    assert t.run("idle").returncode == 0
+
+
+def test_new_creates_terminals_and_returns_the_lowest_free_number(term_in_each_shell: Term) -> None:
+    t = term_in_each_shell
+    assert t.run("new").stdout.strip() == "1"
+    assert t.run("new").stdout.strip() == "2"
+    assert t.run("new").stdout.strip() == "3"
+    assert t.run("end", "2").returncode == 0
+    assert t.lines() == ["1", "3"]
+    assert t.run("new").stdout.strip() == "2"
+    assert t.lines() == ["1", "2", "3"]
+    assert t.run("count").stdout.strip() == "3"
+    assert t.run("idle").returncode == 1
+
+
+def test_list_lines_match_the_contract_and_names_are_filtered(term: Term) -> None:
+    term.run("new")
+    term.run("new")
+    assert term.run("name", "1", "build; rm -rf /$(x)").returncode == 0
+    assert term.run("name", "2", "x" * 40).returncode == 0
+    lines = term.lines()
+    assert all(LIST_LINE.match(line) for line in lines), lines
+    assert lines[0] == "1 buildrm-rfx"
+    assert lines[1] == "2 " + "x" * 32
+    assert term.run("name", "1", "").returncode == 0
+    assert term.lines()[0] == "1"
+
+
+def test_cap_of_32_terminals(term: Term) -> None:
+    for expected in range(1, 33):
+        assert term.run("new").stdout.strip() == str(expected)
+    r = term.run("new")
+    assert r.returncode == 5
+    assert r.stdout == ""
+    assert term.run("count").stdout.strip() == "32"
+    r = term.run("view", "--new")
+    assert r.returncode == 5
+
+
+def test_busy_and_idle_both_outcomes(term: Term) -> None:
+    assert term.run("new").stdout.strip() == "1"
+    term.wait_shell(1)
+    assert term.run("busy", "1").returncode == 1  # at a prompt: not busy
+    assert term.run("new", "--", "sleep 100").stdout.strip() == "2"
+    wait_for(lambda: term.run("busy", "2").returncode == 0, what="terminal 2 to run its command")
+    assert term.run("idle").returncode == 1
+    assert term.run("end", "1").returncode == 0
+    assert term.run("end", "2").returncode == 0
+    wait_for(lambda: term.run("idle").returncode == 0, what="the server to go away with its last terminal")
+    assert term.lines() == []
+
+
+def test_idle_is_yes_only_when_the_server_is_certainly_gone(term: Term) -> None:
+    """FR-040: only "no terminal exists" may stop a container. A socket nobody
+    listens on is no server (0); a socket that cannot be reached for any other
+    reason (here: permission denied) is unknown, so "keep running" (non-zero)."""
+    import socket as socketlib
+
+    digest = hashlib.sha256(str(term.workdir).encode()).hexdigest()[:8]
+    sock = term.sockdir / f"demo-{digest}.sock"
+    listener = socketlib.socket(socketlib.AF_UNIX)
+    try:
+        listener.bind(str(sock))  # bound, never listening: "no server running"
+        assert term.run("idle").returncode == 0
+        sock.chmod(0)  # "error connecting ... (Permission denied)"
+        r = term.run("idle")
+        assert r.returncode not in (0, 1), r.stderr
+    finally:
+        listener.close()
+        sock.unlink(missing_ok=True)
+
+
+def test_idle_counts_a_terminal_held_only_by_a_viewer_session(term: Term) -> None:
+    """A terminal is a terminal whichever session holds it: with the base
+    session gone, a viewer's grouped session still holds the windows."""
+    assert term.run("new", "--", "sleep 100").returncode == 0
+    term.tmuxcmd("new-session", "-d", "-t", "=remo", "-s", "v-00000001")
+    term.tmuxcmd("kill-session", "-t", "=remo")
+    assert term.tmuxcmd("list-windows", "-a", "-F", "#{window_index}").split() == ["1"]
+    assert term.run("idle").returncode == 1
+
+
+@pytest.mark.parametrize("verb", [["end", "9"], ["attach", "9"], ["busy", "9"], ["name", "9", "x"]])
+def test_unknown_terminal_is_status_4(term: Term, verb: list[str]) -> None:
+    assert term.run(verb[0], *verb[1:]).returncode == 4
+    term.run("new")
+    assert term.run(verb[0], *verb[1:]).returncode == 4
+
+
+def test_view_terminal_unknown_lists_existing_on_stderr_and_exits_4(term: Term) -> None:
+    term.run("new")
+    r = term.run("view", "--terminal", "7")
+    assert r.returncode == 4
+    assert r.stdout == ""
+    assert "1" in r.stderr.splitlines()[-1]
+
+
+@pytest.mark.parametrize("project", ["", "../x", "a/b", ".hidden", "x" * 256, "a\nb", "a\tb"])
+def test_invalid_project_is_a_usage_error(term: Term, project: str) -> None:
+    t = Term(term.root, project="demo")
+    r = subprocess.run(
+        [*t.shell, str(t.tools / "remo-term"), "--project", project, "--dir", str(t.workdir), "list"],
+        capture_output=True,
+        text=True,
+        env=t.env,
+        check=False,
+    )
+    assert r.returncode == 2
+
+
+@pytest.mark.parametrize("project", ["a b", "a;b", "$(id)", "it's", "x" * 65, "#{session_name}#(id)"])
+def test_any_index_project_name_gets_terminals_and_is_never_run(term: Term, project: str) -> None:
+    """remo's project index accepts names with spaces, quotes and `$` (spec 029):
+    such a project still gets terminals, its name reaches the terminal as is,
+    and nothing in it is ever run as a command or a tmux format."""
+    t = Term(term.root, project=project)
+    try:
+        r = t.run("new")
+        assert r.returncode == 0, r.stderr
+        wait_for(lambda: (t.out / "env.1").exists(), what="terminal 1's environment")
+        env = (t.out / "env.1").read_text()
+        assert f"REMO_PROJECT={project}\n" in env
+        assert t.lines("count") == ["1"]
+        assert not list(t.root.rglob("PWNED*"))
+    finally:
+        t.kill()
+
+
+def test_a_folder_named_like_a_tmux_format_is_not_run(term: Term) -> None:
+    """tmux expands a start directory (-c) as a format: a folder named with
+    `#(...)` must reach the terminal as a path, never run."""
+    folder = term.root / "w#(touch $HOME.PWNED)#{session_name}"
+    folder.mkdir()
+    t = Term(term.root)
+    t.workdir = folder
+    try:
+        assert t.run("new").returncode == 0
+        wait_for(lambda: (t.out / "pwd.1").exists(), what="terminal 1's folder")
+        time.sleep(0.5)
+        assert (t.out / "pwd.1").read_text().strip() == str(folder)
+        assert not (term.root / "home.PWNED").exists()
+    finally:
+        t.kill()
+
+
+def test_other_usage_errors(term: Term) -> None:
+    assert term.run("frobnicate").returncode == 2
+    assert term.run("new", "--bogus").returncode == 2
+    assert term.run("end").returncode == 2
+    assert term.run("list", extra=["--mouse", "sideways"]).returncode == 2
+    assert term.run("list", extra=["--dir", "relative/path"]).returncode == 2
+
+
+# -------------------------------------------------------------- sockets (R12)
+
+
+def test_socket_folder_with_group_or_other_access_is_refused(term: Term) -> None:
+    term.sockdir.chmod(0o755)
+    for verb in (["list"], ["new"], ["idle"], ["count"]):
+        assert term.run(*verb).returncode == 6, verb
+    assert not list(term.sockdir.glob("*.sock"))
+    term.sockdir.chmod(0o700)
+    assert term.run("new").returncode == 0
+
+
+def test_socket_folder_owned_by_someone_else_is_refused(term: Term) -> None:
+    other = Path("/usr")  # root-owned on every system the tests run on
+    assert other.stat().st_uid != os.getuid()
+    r = term.run("new", extra=["--socket-dir", str(other)])
+    assert r.returncode == 6
+    assert not list(other.glob("*.sock"))
+
+
+def test_socket_folder_that_is_a_link_is_refused(term: Term) -> None:
+    link = term.root / "link"
+    link.symlink_to(term.sockdir)
+    assert term.run("new", extra=["--socket-dir", str(link)]).returncode == 6
+
+
+def test_a_socket_folder_is_created_private_when_missing(term: Term) -> None:
+    fresh = term.root / "fresh"
+    r = term.run("new", extra=["--socket-dir", str(fresh)])
+    assert r.returncode == 0
+    assert stat.S_IMODE(fresh.stat().st_mode) == 0o700
+
+
+def test_session_key_is_name_dash_eight_hex_of_the_folder_digest(term: Term) -> None:
+    term.run("new")
+    digest = hashlib.sha256(str(term.workdir).encode()).hexdigest()[:8]
+    assert term.sock().name == f"demo-{digest}.sock"
+    assert (term.sockdir / f"demo-{digest}.tmux").exists()
+
+
+def test_session_key_filters_and_truncates_the_name() -> None:
+    with short_dir() as root:
+        t = Term(root, project="a.b_c-" + "z" * 58)  # 64 characters, all allowed
+        try:
+            assert t.run("new").returncode == 0
+            name = t.sock().name
+            assert len(name) <= 64 + len(".sock")
+            assert name.startswith("a.b_c-zzz")
+            digest = hashlib.sha256(str(t.workdir).encode()).hexdigest()[:8]
+            assert name.endswith(f"-{digest}.sock")
+        finally:
+            t.kill()
+
+
+def test_two_folders_with_one_project_name_get_two_sessions() -> None:
+    with short_dir() as root:
+        a = Term(root / "a" if (root / "a").mkdir() is None else root)
+        b = Term(root / "b" if (root / "b").mkdir() is None else root)
+        try:
+            a.run("new")
+            b.run("new")
+            assert a.sock() != b.sock()
+        finally:
+            a.kill()
+            b.kill()
+
+
+def test_a_long_socket_path_falls_back_to_a_short_private_folder_and_says_so() -> None:
+    with short_dir() as root:
+        deep = root / ("d" * 90) / "state"
+        deep.mkdir(parents=True, mode=0o700)
+        project = f"longpath{os.getpid()}"
+        t = Term(root, project=project)
+        fallback = Path(f"/tmp/remo-tmux-{os.getuid()}")
+        existed = fallback.exists()
+        try:
+            r = t.run("new", extra=["--socket-dir", str(deep)])
+            assert r.returncode == 0, r.stderr
+            assert str(fallback) in r.stderr
+            assert not list(deep.glob("*.sock"))
+            socks = list(fallback.glob(f"{project}-*.sock"))
+            assert len(socks) == 1
+            assert stat.S_IMODE(fallback.stat().st_mode) == 0o700
+        finally:
+            for sock in fallback.glob(f"{project}-*.sock"):
+                subprocess.run([t.tmux, "-S", str(sock), "kill-server"], capture_output=True, check=False)
+            for leftover in fallback.glob(f"{project}-*"):
+                leftover.unlink(missing_ok=True)
+            if not existed and fallback.exists() and not any(fallback.iterdir()):
+                fallback.rmdir()
+
+
+# ----------------------------------------------------------- tmux versions
+
+
+def _shim_tmux(root: Path, version_line: str, name: str = "tmux-shim") -> Path:
+    shim = root / name
+    shim.write_text(f"#!/bin/sh\n[ \"$1\" = -V ] && {{ echo '{version_line}'; exit 0; }}\nexit 99\n", encoding="utf-8")
+    shim.chmod(0o755)
+    return shim
+
+
+@pytest.mark.parametrize("version_line", ["tmux 3.3a", "tmux 2.9", "tmux 3.0", "tmux"])
+def test_tmux_older_than_3_4_is_status_3(term: Term, version_line: str) -> None:
+    shim = _shim_tmux(term.root, version_line)
+    for verb in (["new"], ["view"], ["view", "--new"]):
+        r = term.run(*verb, extra=["--tmux", str(shim)])
+        assert r.returncode == 3, (verb, r.stderr)
+    assert not list(term.sockdir.glob("*.sock"))
+
+
+def test_missing_tmux_is_status_3(term: Term) -> None:
+    assert term.run("new", extra=["--tmux", str(term.root / "nowhere")]).returncode == 3
+
+
+@pytest.mark.parametrize("version_line", ["tmux 3.4", "tmux 3.8", "tmux 4.0", "tmux next-3.5"])
+def test_tmux_3_4_or_later_is_accepted_by_the_version_check(term: Term, version_line: str) -> None:
+    shim = term.root / "tmux-shim"
+    shim.write_text(
+        f"#!/bin/sh\n[ \"$1\" = -V ] && {{ echo '{version_line}'; exit 0; }}\nexec {term.tmux} \"$@\"\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    assert term.run("new", extra=["--tmux", str(shim)]).returncode == 0
+
+
+def test_record_is_written_before_the_server_starts_and_names_the_binary(term: Term) -> None:
+    witness = term.root / "witness"
+    shim = term.root / "tmux-recorder"
+    shim.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in *new-session*)\n'
+        f'  ls "{term.sockdir}"/*.tmux >"{witness}" 2>&1 ;;\n'
+        "esac\n"
+        f'exec {term.tmux} "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    assert term.run("new", extra=["--tmux", str(shim)]).returncode == 0
+    assert witness.read_text().strip().endswith(".tmux")
+    record = next(term.sockdir.glob("*.tmux"))
+    assert record.read_text().strip() == str(shim)
+
+
+def test_an_existing_server_is_reached_with_the_binary_in_its_record(term: Term) -> None:
+    old = term.root / "tmux-old"
+    old.symlink_to(term.tmux)
+    assert term.run("new", extra=["--tmux", str(old)]).returncode == 0
+    # A later call names another (even missing) tmux: the record wins (FR-063).
+    r = term.run("list", extra=["--tmux", str(term.root / "does-not-exist")])
+    assert (r.returncode, r.stdout.strip()) == (0, "1")
+    r = term.run("new", extra=["--tmux", str(_shim_tmux(term.root, "tmux 3.3a"))])
+    assert (r.returncode, r.stdout.strip()) == (0, "2")
+
+
+def test_every_tmux_call_names_remo_socket_and_config(term: Term) -> None:
+    log = term.root / "calls.log"
+    shim = term.root / "tmux-logger"
+    shim.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$*" >>"{log}"\nexec {term.tmux} "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    term.run("new", extra=["--tmux", str(shim)])
+    term.run("list")
+    term.run("count")
+    term.run("idle")
+    term.run("busy", "1")
+    calls = [c for c in log.read_text().splitlines() if not c.startswith("-V")]
+    assert calls
+    for call in calls:
+        assert call.startswith(f"-S {term.sock()} -f {term.tools}/tmux.conf "), call
+
+
+# ------------------------------------------------- terminals, views, groups
+
+
+def test_view_creates_terminal_1_with_the_terminal_environment_and_it_outlives_the_viewer(term: Term) -> None:
+    viewer = term.viewer("view")
+    try:
+        wait_for(lambda: (term.out / "env.1").exists(), what="terminal 1's shell to start")
+        env = dict(line.split("=", 1) for line in (term.out / "env.1").read_text().splitlines() if "=" in line)
+        assert env["REMO_TERMINAL"] == "1"
+        assert env["REMO_PROJECT"] == "demo"
+        assert "REMO_INSTANCE" in env and env["REMO_INSTANCE"]
+        assert "TMUX" not in env and "TMUX_PANE" not in env
+        assert (term.out / "pwd.1").read_text().strip() == str(term.workdir)
+        assert term.lines() == ["1"]
+        viewer.send(b"\x1dd")  # Ctrl-] d
+        assert viewer.wait_exit() == 0
+    finally:
+        viewer.close()
+    # Detaching ended no terminal (FR-002), and a second view sees it.
+    assert term.lines() == ["1"]
+    second = term.viewer("view")
+    try:
+        wait_for(lambda: b"\x1b" in bytes(second.output), what="the second viewer to draw")
+        assert term.lines() == ["1"]
+        sessions = term.tmuxcmd("list-sessions", "-F", "#{session_name}").split()
+        assert len([s for s in sessions if s.startswith("v-")]) == 1
+    finally:
+        second.close()
+
+
+def test_a_dropped_viewer_leaves_no_ghost_session_and_no_terminal_ends(term: Term) -> None:
+    viewer = term.viewer("view")
+    wait_for(lambda: term.lines() == ["1"], what="terminal 1")
+    wait_for(
+        lambda: any(s.startswith("v-") for s in term.tmuxcmd("list-sessions", "-F", "#{session_name}").split()),
+        what="the viewer's session",
+    )
+    viewer.close()  # hangs up the pty, like a dropped ssh connection (FR-026)
+    wait_for(
+        lambda: not any(s.startswith("v-") for s in term.tmuxcmd("list-sessions", "-F", "#{session_name}").split()),
+        what="the viewer's session to go",
+    )
+    assert term.lines() == ["1"]
+
+
+def test_ending_a_view_exec_terminal_from_elsewhere_never_takes_the_server_down(term: Term) -> None:
+    """The other terminals outlive a `view --exec` terminal that someone ends
+    (Ctrl-] then x, `remo-term end`). When the --exec hook detached a viewer
+    whose grouped session tmux's destroy-unattached then destroyed, tmux 3.4
+    (the runners' tmux) lost its whole server in about a third of these runs:
+    FR-002, a terminal lives until someone ends IT."""
+    assert term.run("new", "--", "sleep 100000").stdout.strip() == "1"
+    for _ in range(15):
+        viewer = term.viewer("view", "--exec", "sleep 100")
+        try:
+            wait_for(lambda: len(term.lines()) == 2, what="the --exec terminal")
+            n = term.lines()[-1].split()[0]
+            time.sleep(0.2)
+            assert term.run("end", n).returncode == 0
+            viewer.wait_exit(10)
+        finally:
+            viewer.close()
+        assert term.run("idle").returncode == 1, "the tmux server went away with every terminal"
+        assert term.lines() == ["1"]
+
+
+def test_view_new_and_view_terminal_by_number_and_name(term: Term) -> None:
+    term.run("new")
+    term.run("name", "1", "main")
+    viewer = term.viewer("view", "--new")
+    try:
+        wait_for(lambda: term.lines() == ["1 main", "2"], what="the new terminal")
+        wait_for(lambda: b"\x1b" in bytes(viewer.output), what="the viewer to draw")
+        viewer.send(b"\x1dd")
+        assert viewer.wait_exit() == 0
+    finally:
+        viewer.close()
+    shown = term.viewer("view", "--terminal", "main")
+    try:
+        wait_for(
+            lambda: term.tmuxcmd("list-sessions", "-F", "#{session_name} #{window_index}").split()[-1:] == ["1"]
+            or "1" in term.tmuxcmd("list-sessions", "-F", "#{window_index}").split(),
+            what="the viewer to show terminal 1",
+        )
+        wait_for(lambda: b"\x1b" in bytes(shown.output), what="the viewer to draw")
+        shown.send(b"\x1dd")
+        assert shown.wait_exit() == 0
+    finally:
+        shown.close()
+
+
+def test_view_exec_runs_in_a_new_terminal_and_exits_with_its_status(term: Term) -> None:
+    term.run("new")
+    for command, status in (("exit 7", 7), ("true", 0), ("exit 3", 3)):
+        viewer = term.viewer("view", "--exec", command)
+        try:
+            assert viewer.wait_exit(20) == status, command
+        finally:
+            viewer.close()
+        # The command's terminal ended with it; the existing one is untouched.
+        wait_for(lambda: term.lines() == ["1"], what=f"the terminal of {command!r} to end")
+
+
+def test_view_exec_runs_cmd_even_when_the_session_already_exists_and_sees_the_terminal_variables(term: Term) -> None:
+    term.run("new")
+    marker = term.root / "marker"
+    viewer = term.viewer(
+        "view", "--exec", f'printf "%s %s %s" "$REMO_PROJECT" "$REMO_TERMINAL" "${{TMUX-unset}}" > {marker}; exit 0'
+    )
+    try:
+        assert viewer.wait_exit(20) == 0
+    finally:
+        viewer.close()
+    assert marker.read_text() == "demo 2 unset"
+
+
+def test_two_viewers_choose_their_own_terminal_and_share_the_window_list(term: Term) -> None:
+    for _ in range(3):
+        term.run("new")
+    one = term.viewer("attach", "1")
+    two = term.viewer("attach", "2")
+    try:
+
+        def shown() -> list[str]:
+            out = term.tmuxcmd("list-sessions", "-F", "#{session_name} #{window_index} #{session_windows}")
+            return sorted(line.split()[1] for line in out.splitlines() if line.startswith("v-"))
+
+        wait_for(lambda: shown() == ["1", "2"], what="the two viewers to show different terminals")
+        assert term.run("new").stdout.strip() == "4"
+        for line in term.tmuxcmd("list-sessions", "-F", "#{session_name} #{session_windows}").splitlines():
+            if line.startswith("v-"):
+                assert line.split()[1] == "4"
+        # A name set once is shown in both viewers' window lists.
+        term.run("name", "3", "logs")
+        for line in term.tmuxcmd("list-sessions", "-F", "#{session_name}").splitlines():
+            if line.startswith("v-"):
+                names = term.tmuxcmd("list-windows", "-t", line, "-F", "#{window_index}:#{window_name}").split()
+                assert "3:logs" in names
+        assert shown() == ["1", "2"]  # still their own
+    finally:
+        one.close()
+        two.close()
+
+
+def test_view_shows_the_terminal_a_viewer_showed_last(term: Term) -> None:
+    """FR-070: a plain `view` attaches to the most recently shown terminal."""
+
+    def viewer_shows() -> list[str]:
+        out = term.tmuxcmd("list-sessions", "-F", "#{session_name} #{window_index}")
+        return [line.split()[1] for line in out.splitlines() if line.startswith("v-")]
+
+    for _ in range(3):
+        term.run("new")
+    first = term.viewer("view")
+    try:
+        wait_for(lambda: viewer_shows() == ["1"], what="view to show terminal 1")
+        first.send(b"\x1d3")  # Ctrl-] then 3
+        wait_for(lambda: viewer_shows() == ["3"], what="the viewer to move to terminal 3")
+        first.send(b"\x1dd")  # Ctrl-] then d: detach
+        assert first.wait_exit() == 0
+    finally:
+        first.close()
+    second = term.viewer("view")
+    try:
+        wait_for(lambda: viewer_shows() == ["3"], what="the next view to show terminal 3")
+    finally:
+        second.close()
+
+
+def test_ending_a_middle_terminal_keeps_the_others_numbers(term: Term) -> None:
+    for _ in range(3):
+        term.run("new")
+    assert term.run("end", "2").returncode == 0
+    assert term.lines() == ["1", "3"]
+    assert term.run("new").stdout.strip() == "2"
+
+
+# ------------------------------------------------------ Ctrl-] x (US11)
+
+
+def _screen_text(viewer: PtyClient) -> str:
+    raw = bytes(viewer.output).decode(errors="replace")
+    return re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Za-z0-9]|\x1b[=>]", "", raw)
+
+
+def test_ctrl_bracket_x_on_an_idle_shell_ends_it_at_once(term: Term) -> None:
+    term.run("new")
+    term.run("new")
+    term.wait_shell(1)
+    term.wait_shell(2)
+    viewer = term.viewer("attach", "2")
+    try:
+        wait_for(lambda: b"\x1b" in bytes(viewer.output), what="the viewer to draw")
+        viewer.send(b"\x1dx")
+        wait_for(lambda: term.lines() == ["1"], what="terminal 2 to end")
+    finally:
+        viewer.close()
+
+
+def test_ctrl_bracket_x_on_a_running_program_asks_naming_it_and_ends_only_on_y(term: Term) -> None:
+    term.run("new")
+    assert term.run("new", "--", "sleep 100").stdout.strip() == "2"
+    wait_for(lambda: term.run("busy", "2").returncode == 0, what="terminal 2 to run sleep")
+    viewer = term.viewer("attach", "2")
+    try:
+        wait_for(lambda: b"\x1b" in bytes(viewer.output), what="the viewer to draw")
+        viewer.send(b"\x1dx")
+        wait_for(lambda: "(y/n)" in _screen_text(viewer), what="the confirmation")
+        text = _screen_text(viewer)
+        assert "sleep" in text and "End terminal 2" in text
+        assert term.lines() == ["1", "2"]  # asked, not ended
+        viewer.send(b"n")
+        wait_for(lambda: "(y/n)" not in _screen_text(viewer)[-200:], what="the prompt to close")
+        assert term.lines() == ["1", "2"]
+        viewer.send(b"\x1dx")
+        wait_for(lambda: _screen_text(viewer).count("(y/n)") >= 2, what="the second confirmation")
+        viewer.send(b"y")
+        wait_for(lambda: term.lines() == ["1"], what="terminal 2 to end")
+    finally:
+        viewer.close()
+
+
+def test_a_second_viewer_of_an_ended_terminal_moves_to_another_and_ends_with_the_last(term: Term) -> None:
+    term.run("new")
+    term.run("new")
+    watcher = term.viewer("attach", "2")
+    try:
+        wait_for(
+            lambda: "2" in term.tmuxcmd("list-sessions", "-F", "#{window_index}").split(), what="the watcher on terminal 2"
+        )
+        assert term.run("end", "2").returncode == 0  # no prompt through the helper (FR-050)
+        wait_for(lambda: term.lines() == ["1"], what="terminal 2 to end")
+        wait_for(
+            lambda: [s for s in term.tmuxcmd("list-sessions", "-F", "#{session_name} #{window_index}").splitlines() if s.startswith("v-")][0].endswith(" 1"),
+            what="the watcher to move to terminal 1",
+        )
+        assert term.run("end", "1").returncode == 0
+        assert watcher.wait_exit() == 0  # its session ended with the last window
+    finally:
+        watcher.close()
+    wait_for(lambda: term.run("idle").returncode == 0, what="no server")
+
+
+# ----------------------------------------------- a vanished server (US1.6)
+
+
+def _server_pid(term: Term) -> int:
+    return int(term.tmuxcmd("display-message", "-p", "#{pid}").strip())
+
+
+def test_the_record_goes_with_the_last_terminal(term: Term) -> None:
+    term.run("new")
+    record = next(term.sockdir.glob("*.tmux"))
+    assert record.exists()
+    assert term.run("end", "1").returncode == 0
+    wait_for(lambda: not record.exists(), what="the record to go with the last terminal")
+    # A fresh view after a normal end says nothing about lost terminals.
+    viewer = term.viewer("view")
+    try:
+        wait_for(lambda: term.lines() == ["1"], what="terminal 1")
+        assert b"ended with their tmux server" not in bytes(viewer.output)
+    finally:
+        viewer.close()
+
+
+def test_a_killed_server_is_reported_and_terminal_1_is_created_again(term: Term) -> None:
+    term.run("new")
+    term.run("new")
+    record = next(term.sockdir.glob("*.tmux"))
+    os.kill(_server_pid(term), 9)  # no exit path runs: the record and socket stay
+    wait_for(lambda: term.run("idle").returncode == 0, what="the server to be gone")
+    assert record.exists()
+    r = subprocess.run(
+        [*term.base, "view", "--new"], capture_output=True, text=True, env=term.env, timeout=20, check=False
+    )
+    # No tty for a viewer here, so attaching fails; what matters is what was said
+    # and that a terminal was created on a fresh server.
+    assert "ended with their tmux server" in r.stderr
+    assert term.lines() == ["1"]
+    term.kill()

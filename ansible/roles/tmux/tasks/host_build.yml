@@ -1,0 +1,74 @@
+---
+# The host-side tmux: ~/.local/share/remo/tmux/<release>/{bin/tmux,terminfo,licenses}.
+# Only the plain-project path and `remo-host` capabilities use it; a project
+# with a dev container runs tmux inside the container (FR-021).
+
+- name: Look for the release folder's marker
+  ansible.builtin.stat:
+    path: "{{ tmux_home }}/.local/share/remo/tmux/{{ tmux_release }}/VERSION"
+  register: tmux_host_marker
+
+- name: Fetch and unpack the release for the host
+  ansible.builtin.include_tasks: fetch_release.yml
+  when: not (tmux_host_marker.stat.exists | default(false))
+
+- name: Create the host bin folder
+  ansible.builtin.file:
+    path: "{{ tmux_home }}/.local/share/remo/tmux/{{ tmux_release }}/bin"
+    state: directory
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0755'
+  when: not (tmux_host_marker.stat.exists | default(false))
+
+- name: Install the host build
+  ansible.builtin.copy:
+    src: "{{ tmux_unpacked }}/{{ item.src }}"
+    dest: "{{ tmux_home }}/.local/share/remo/tmux/{{ tmux_release }}/{{ item.dest }}"
+    remote_src: true
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: 'bin/tmux', dest: 'bin/tmux', mode: '0755' }
+  when: not (tmux_host_marker.stat.exists | default(false))
+
+- name: Install the host terminfo and licences
+  ansible.builtin.copy:
+    src: "{{ tmux_unpacked }}/{{ item }}/"
+    dest: "{{ tmux_home }}/.local/share/remo/tmux/{{ tmux_release }}/{{ item }}/"
+    remote_src: true
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0444'
+    directory_mode: '0755'
+  loop: ['terminfo', 'licenses']
+  when: not (tmux_host_marker.stat.exists | default(false))
+
+# Folders unpacked from a tarball can carry any mode: make them readable by
+# whoever the container runs as (the folder is mounted read-only).
+- name: Make the unpacked folders readable
+  ansible.builtin.file:
+    path: "{{ tmux_home }}/.local/share/remo/tmux/{{ tmux_release }}/{{ item }}"
+    state: directory
+    recurse: true
+    mode: 'u=rwX,go=rX'
+  loop: ['terminfo', 'licenses']
+  when: not (tmux_host_marker.stat.exists | default(false))
+
+# Written last: its presence means the folder is complete, so an interrupted
+# run is redone and a finished one is skipped (second run changed=0).
+- name: Mark the host build complete
+  ansible.builtin.copy:
+    dest: "{{ tmux_home }}/.local/share/remo/tmux/{{ tmux_release }}/VERSION"
+    content: "{{ tmux_release }}\n"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0644'
+
+- name: Remove the scratch folder
+  ansible.builtin.file:
+    path: "{{ tmux_scratch.path }}"
+    state: absent
+  when: tmux_scratch.path is defined
+  changed_when: false

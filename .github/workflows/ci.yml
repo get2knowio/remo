@@ -29,6 +29,14 @@ jobs:
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
 
+      # remo's tests run a real tmux (3.4 or later) on private sockets; the runner
+      # image's apt package is 3.4 (spec 033). A missing tmux fails those tests.
+      - name: Install tmux
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tmux
+          tmux -V
+
       # Core only: the first-party provider plugins (plugins/*) are left out
       # so remo's own suite proves it needs none of them. Each plugin's suite
       # runs in its own job below, with the plugin installed.
@@ -233,10 +241,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       # macOS ships bash 3.2 and BSD sed/date/df: the host scripts must run
-      # with a Homebrew bash >= 4 on the BSD userland (spec 029). zellij and
+      # with a Homebrew bash >= 4 on the BSD userland (spec 029). tmux and
       # fzf are the real tools the scripts shell out to.
       - name: Install the host-script prerequisites
-        run: brew install bash zellij fzf
+        run: brew install bash tmux fzf
 
       # Pinned: uv otherwise picks the runner's newest CPython (3.15), where
       # ansible-core 2.19 crashes on import (#271) and every playbook test fails.
@@ -256,8 +264,10 @@ jobs:
           tests/unit/test_devcontainer_stop_cleanup.py
           tests/unit/test_project_launch_tab_record.py
           tests/unit/test_project_launch_exec_status.py
-          tests/unit/test_zellij_socket_dir.py
-          tests/unit/test_session_dir_pin.py
+          tests/unit/test_remo_term.py
+          tests/unit/test_tmux_config.py
+          tests/unit/test_session_shell_terminals.py
+          tests/unit/test_terminals_host_scripts.py
           tests/unit/test_host_info.py
           tests/unit/test_bashrc_menu_hook.py
           tests/unit/test_local_setup_playbook.py

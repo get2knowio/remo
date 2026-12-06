@@ -149,7 +149,7 @@ def configure(
     """Install or refresh remo's dev tools on a host added with 'remo add'.
 
     Runs the same configure play the providers use, so NAME gains remo-host,
-    zellij and project-launch — which is what makes it appear as a session
+    tmux and project-launch — which is what makes it appear as a session
     target in 'remo web' instead of showing "update req.".
 
     Configures the account NAME is registered with, and grants it passwordless

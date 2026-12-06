@@ -147,7 +147,7 @@ def test_header_documents_the_required_default_user_flag(path: Path) -> None:
 @pytest.mark.parametrize("path", ALL_EXAMPLES, ids=lambda p: p.name)
 def test_does_not_duplicate_what_remo_configure_installs(path: Path) -> None:
     # Duplicating the toolchain here would drift from the Ansible role list.
-    for owned_by_configure in ("docker-ce", "docker.io", "nodejs", "zellij"):
+    for owned_by_configure in ("docker-ce", "docker.io", "nodejs", "zellij", "tmux"):
         assert owned_by_configure not in _load(path)["packages"]
 
 

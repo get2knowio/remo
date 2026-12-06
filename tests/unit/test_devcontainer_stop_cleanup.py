@@ -1,6 +1,7 @@
 """The devcontainer stop-on-exit cleanup must stop EVERY container it finds.
 
-`roles/user_setup/templates/remo-session-shell.sh.j2` (formerly the
+`remo_stop_rule_check` in `roles/user_setup/templates/remo-lib.sh.j2` (run by
+remo-session-shell; formerly a block of it, and before that the
 `.bashrc` block in tasks/main.yml) stops the project's
 devcontainer when the user exits it. It used to do::
 
@@ -38,25 +39,27 @@ ANSIBLE_DIR = REPO_ROOT / "ansible"
 BASH = shutil.which("bash")
 
 
-def _stop_snippet() -> str:
-    """The session-bookkeeping helpers plus the exit block, from the RENDERED script.
+def _lib() -> str:
+    """The RENDERED remo-lib.sh, where the stop rule lives (spec 033 moved it
+    there so `remo-host sessions list` and the menu can run it too)."""
+    from tests.unit.test_session_shell import render
 
-    Anchored on user-visible markers rather than implementation details, so a
+    return render("remo-lib.sh.j2")
+
+
+def _stop_snippet() -> str:
+    """The stop-and-report part of remo_stop_rule_check, from the rendered lib.
+
+    Anchored on user-visible text rather than implementation details, so a
     rewrite that is still broken is *found and executed* rather than silently
     skipped (a missing extraction would be a false negative).
     """
-    from tests.unit.test_session_shell import render
-
-    text = render("remo-session-shell.sh.j2")
-    start = text.index("# --- session bookkeeping")
-    end = text.index("trap sess_cleanup EXIT")
-    helpers = text[start:end]
-    tail_start = text.index("_stop_ids=()")
-    tail_end = text.index("# Exit the zellij session")
-    assert 0 < start < end < tail_start < tail_end
-    # The helpers compute the session directory (needs remo-lib's sha helper);
-    # the caller overrides _sess_dir/_state_root between the two halves.
-    return helpers + "\n@@OVERRIDES@@\n" + text[tail_start:tail_end]
+    text = _lib()
+    start = text.index("remo_stop_rule_check() {")
+    tail_start = text.index('if [[ -n "${stop_ids[*]}" ]]; then', start)
+    tail_end = text.index("remo_sess_unlock\n    return 0", tail_start)
+    assert 0 < start < tail_start < tail_end
+    return text[tail_start:tail_end]
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not available")
@@ -98,15 +101,24 @@ class TestEveryContainerIsStopped:
         )
         fake.chmod(0o755)
 
-        # The block only stops containers recorded in the owner file (#297).
-        sess_dir = tmp_path / "sess"
-        sess_dir.mkdir()
-        (sess_dir / "owner").write_text("".join(f"{i} T1\n" for i in ids), encoding="utf-8")
-        overrides = f"_sess_dir={sess_dir}\n_state_root={tmp_path}/state\n"
+        # The rule only stops containers recorded in the owner file (#297), and
+        # asks the container whether terminals exist (`devcontainer exec ... idle`).
+        devcontainer = bin_dir / "devcontainer"
+        devcontainer.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        devcontainer.chmod(0o755)
+        lib = tmp_path / "remo-lib.sh"
+        lib.write_text(_lib(), encoding="utf-8")
+        tools = tmp_path / ".local" / "share" / "remo" / "container-tools"
+        tools.mkdir(parents=True)
+        (tools / "CURRENT").write_text("3.8-r1\n", encoding="utf-8")
+        owner = "".join(f"{i} T1\n" for i in ids)
         script = (
-            "remo_sha256() { echo hash; }\n_project_dir=/home/dev/projects/demo\n"
-            + _stop_snippet().replace("@@OVERRIDES@@", overrides)
-            + "\n"
+            f'export REMO_STATE_DIR="{tmp_path}/state" HOME="{tmp_path}"\n. "{lib}"\n'
+            "remo_sess_init /home/dev/projects/demo\n"
+            'mkdir -p "$REMO_SESS_DIR"\n'
+            f"printf '%s' '{owner}' >\"$REMO_SESS_DIR/owner\"\n"
+            "remo_stop_rule_check /home/dev/projects/demo devcontainer demo own\n"
+            'echo "$REMO_STOP_MESSAGE"\n'
         )
         assert BASH is not None
         result = subprocess.run(
@@ -162,7 +174,7 @@ class TestFailureIsReportedNotSwallowed:
         """`|| true` is what let a broken stop look successful. The replacement
         stays non-fatal — a failed cleanup must not break the user's shell exit —
         but it says so."""
-        snippet = _stop_snippet().split("@@OVERRIDES@@")[1]
+        snippet = _stop_snippet()
         assert "|| true" not in snippet, (
             "a bare `|| true` hides exactly the failure this block got wrong"
         )

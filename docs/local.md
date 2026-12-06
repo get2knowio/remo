@@ -1,7 +1,7 @@
 # Your own machine as a remo host
 
 `remo local` makes the machine you are sitting at a remo host: the same project
-menu, Zellij sessions and devcontainers as a remote host, with **no SSH server,
+menu, tmux sessions and devcontainers as a remote host, with **no SSH server,
 no VM and no root**. Nothing is installed system-wide, no user is created and no
 shell startup file (`~/.zshrc`, `~/.bashrc`, `~/.profile` …) is touched.
 
@@ -38,7 +38,7 @@ and register nothing.
 |------|----------|-------|---------------|--------|------|
 | bash 4 or newer (macOS ships 3.2) | yes | `brew install bash` | `sudo apt install bash` | `sudo dnf install bash` | `sudo pacman -S bash` |
 | git | yes | `brew install git` | `sudo apt install git` | `sudo dnf install git` | `sudo pacman -S git` |
-| zellij | yes | `brew install zellij` | [install guide](https://zellij.dev/documentation/installation) | `sudo dnf install zellij` | `sudo pacman -S zellij` |
+| tmux 3.4 or newer | yes (for projects without a devcontainer) | `brew install tmux` | `sudo apt install tmux` (Debian 12 and Ubuntu 22.04 ship older: [install a newer one](https://github.com/tmux/tmux/wiki/Installing)) | `sudo dnf install tmux` | `sudo pacman -S tmux` |
 | fzf | yes | `brew install fzf` | `sudo apt install fzf` | `sudo dnf install fzf` | `sudo pacman -S fzf` |
 | devcontainer runtime: `deacon` (preferred) or `devcontainer` | yes | `brew install deacon` or `npm install -g @devcontainers/cli` | same | same | same |
 | container engine (`docker` on PATH) | yes | Docker Desktop, OrbStack or Colima | Docker Engine | Docker Engine | Docker Engine |
@@ -70,16 +70,41 @@ or a missing directory is refused with a message saying how to fix it.
 
 ```bash
 remo shell                              # project menu (pick `local` if you have several hosts)
-remo shell local -p api                 # straight into api's Zellij session / devcontainer
+remo shell local -p api                 # straight into api's tmux session / devcontainer
 remo shell local -p api --exec 'git status'   # run a command in its devcontainer; its exit status is yours
 remo shell local -p api --detach --exec 'make long-job'
 remo resume                             # put this terminal tab back where it was
 ```
 
-Choosing a project lands you in its Zellij session, inside its devcontainer
-when it has one, otherwise in your login shell in the project folder. The
-devcontainer is started by a Zellij session shell (`remo-session-shell`), not by
-a `.bashrc` block, which is why no rc file needs to change.
+Choosing a project lands you in its tmux session: inside its devcontainer when
+it has one, otherwise in your login shell in the project folder. Press `Ctrl ]`
+then `d` to detach; the terminals keep running ([the keys](../README.md#persistent-sessions-and-several-terminals)).
+The devcontainer is started by `remo-session-shell`, not by a `.bashrc` block,
+which is why no rc file needs to change.
+
+### tmux on a local machine
+
+- **Your tmux is only the host-side one.** remo uses the tmux it detects (3.4 or
+  newer; `remo local check` says which) for projects *without* a devcontainer.
+  It never installs or upgrades it. It runs that tmux with **its own socket and
+  its own configuration** (`~/.local/state/remo/tmux/`, remo's `tmux.conf`), so your
+  own tmux, its sessions and your `~/.tmux.conf` are never read, changed or
+  listed (this closes #298's concern about a shared default socket). Inside a
+  remo terminal your own tmux starts normally: remo removes `TMUX` from its
+  environment.
+- **A download, and an amendment of spec 029.** Dev containers cannot use your
+  host's tmux, so `remo local setup` now downloads remo's own static tmux build
+  for the containers (digest-checked against a SHA-256 committed in remo) into
+  `~/.local/share/remo/container-tools/<release>/`, together with remo's tmux
+  configuration and `remo-term`. Spec 029's statement that remo never installs
+  anything locally is therefore amended: it still installs nothing system-wide,
+  needs no root, and writes only under `~/.local/{bin,share,state}`, `~/.config/remo`
+  and `~/.remo-version`; the folder is mounted read-only into containers.
+- **Migration.** A machine whose own Zellij sessions run projects defers the
+  switch until they end (`zellij kill-session NAME`, then `remo local setup`
+  again). A person's own Zellij sessions that are not remo projects never
+  block it. After the switch the Zellij binary is left in place, unused, and
+  remo removes only the Zellij files it wrote itself.
 
 When the session ends, remo stops the devcontainer only under the rules in
 [When remo stops a project's devcontainer](../README.md#when-remo-stops-a-projects-devcontainer),
@@ -97,17 +122,13 @@ at it or reach it over SSH from another workstation.
    the desk, no `remo configure` needed. (The menu start rides on the
    pre-connect version check, so it is skipped with `--no-update-check` and you
    get a plain login shell instead.)
-3. **Sessions are shared.** On macOS the host scripts pin Zellij to one private
-   per-user directory (`~/.local/state/remo/zellij`), so a project you started at
-   the desk is the one you reattach to over SSH, and the other way round.
-   Sessions that were started *before* upgrading to this version keep running
-   outside that directory; `remo local setup` tells you how many, and you reach
-   them with `zellij attach NAME` (outside remo) until they end. A plain
-   `zellij` you run by hand at the desk does not see remo's sessions unless you
-   `export ZELLIJ_SOCKET_DIR=~/.local/state/remo/zellij` first.
+3. **Sessions are shared.** A project you started at the desk is the one you
+   reattach to over SSH, and the other way round: a project's terminals live in
+   one tmux server per project, in remo's own socket folder, whichever way you
+   arrive.
 4. **Tools just work over SSH.** `remo local setup` records the directories of
    the tools it found (Homebrew and friends) so `ssh host <command>` shells,
-   which start with a bare system PATH on macOS, still find zellij, fzf and the
+   which start with a bare system PATH on macOS, still find tmux, fzf and the
    container tooling. No rc file is edited.
 5. **Updating the machine** is done on the machine: `remo local setup`. From
    another workstation, `remo shell` says so instead of offering `remo

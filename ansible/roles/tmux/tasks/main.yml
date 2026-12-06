@@ -1,0 +1,41 @@
+---
+# remo's tmux (spec 033): the host-side build (hosts remo configures), the
+# container tools every host type needs, and the pruning of unused releases.
+#
+# Principle V: every registered variable below is read with | default().
+
+- name: Work out the build architecture
+  ansible.builtin.set_fact:
+    tmux_arch: >-
+      {{ 'aarch64' if (ansible_architecture | default(ansible_facts.architecture | default('x86_64')))
+         in ['aarch64', 'arm64'] else 'x86_64' }}
+
+- name: Refuse a release this remo does not know
+  ansible.builtin.assert:
+    that:
+      - tmux_release in tmux_releases
+    fail_msg: "tmux release {{ tmux_release }} is not one of the releases this remo can install ({{ tmux_releases | join(', ') }})"
+    quiet: true
+
+- name: Refuse a release without both pinned digests
+  ansible.builtin.assert:
+    that:
+      - (tmux_sha256[tmux_release] | default({}))[tmux_arch] is defined
+      - (tmux_sha256[tmux_release] | default({}))[tmux_arch] is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      remo's tmux build digests are not set; see specs/033-tmux-terminals/tasks.md T054.
+      (release {{ tmux_release }}, architecture {{ tmux_arch }}:
+      {{ ((tmux_sha256 | default({}))[tmux_release] | default({}))[tmux_arch] | default('no pin') }})
+    quiet: true
+
+# The host build runs on hosts remo configures. A local machine uses the tmux
+# it detected (remo local check); it only gets the container tools.
+- name: Install remo's tmux on the host
+  ansible.builtin.include_tasks: host_build.yml
+  when: not (remo_local_install | default(false) | bool)
+
+- name: Install the tools dev containers use
+  ansible.builtin.include_tasks: container_tools.yml
+
+- name: Remove tmux releases nothing uses any more
+  ansible.builtin.include_tasks: prune.yml

@@ -1,0 +1,89 @@
+---
+# Is the host's switch from Zellij to tmux allowed to run now? (spec 033,
+# contracts/migration.md, FR-080/FR-081)
+#
+# The rule of the former zellij upgrade guard, applied to the whole switch: an
+# upgrade must never hide live work. Zellij sessions live in the binary, and the
+# switch replaces the scripts that reach them, so a host with a live Zellij
+# session for one of its PROJECTS is left exactly as it is until that session is
+# ended. A person's own Zellij sessions (a local machine's) never count.
+#
+# Inputs (all optional):
+#   remo_user, remo_scripts_home   whose home to look in (remote: /home/<remo_user>)
+#   remo_local_install             true on the local machine: no become
+#   dev_workspace_dir              the projects folder, when there is one
+# Output facts:
+#   remo_live_zellij_sessions      names of live sessions that are projects
+#   remo_switch_deferred           true when any exists (the switch must wait)
+#   remo_switch_already_done       true when host-info already says multiplexer=tmux
+#
+# Principle V: every registered value is read with | default().
+
+- name: Read the host's session-tool record
+  ansible.builtin.slurp:
+    src: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.local/state/remo/host-info"
+  register: remo_host_info_record
+  failed_when: false
+
+- name: Note whether the host already runs tmux
+  ansible.builtin.set_fact:
+    remo_switch_already_done: >-
+      {{ (remo_host_info_record.content | default('') | b64decode) is search('(?m)^multiplexer=tmux\s*$') }}
+  when: remo_host_info_record.content is defined
+
+- name: Note that the host has no session-tool record yet
+  ansible.builtin.set_fact:
+    remo_switch_already_done: false
+  when: remo_host_info_record.content is not defined
+
+# Both namespaces a session may live in (the login-session directory and the
+# /tmp fallback), and on macOS the private directory remo once pinned. EXITED
+# sessions are skipped: nothing runs in them. A probe that cannot run reports
+# nothing: a broken zellij must not block the switch.
+- name: Look for live Zellij sessions of this host's projects
+  ansible.builtin.shell: |
+    PATH="$PATH:/usr/local/bin:/usr/bin:/opt/homebrew/bin"
+    command -v zellij >/dev/null 2>&1 || exit 0
+    uid="$(id -u)"
+    names="$({
+        cut -f1 "$HOME/.local/state/remo/projects.tsv" 2>/dev/null
+        if [ -n "${REMO_PROJECTS_ROOT:-}" ] && [ -d "$REMO_PROJECTS_ROOT" ]; then
+            ls -1 "$REMO_PROJECTS_ROOT" 2>/dev/null
+        fi
+    } | sort -u)"
+    [ -n "$names" ] || exit 0
+    {
+        if [ -d "/run/user/$uid" ]; then
+            XDG_RUNTIME_DIR="/run/user/$uid" zellij list-sessions --no-formatting 2>/dev/null
+        fi
+        ( unset XDG_RUNTIME_DIR; zellij list-sessions --no-formatting 2>/dev/null )
+        if [ -d "$HOME/.local/state/remo/zellij" ]; then
+            ZELLIJ_SOCKET_DIR="$HOME/.local/state/remo/zellij" zellij list-sessions --no-formatting 2>/dev/null
+        fi
+    } | grep -F '[Created' | grep -vF 'EXITED' | awk '{print $1}' | sort -u | grep -Fxf <(printf '%s\n' "$names")
+  args:
+    executable: /bin/bash
+  environment:
+    HOME: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}"
+    REMO_PROJECTS_ROOT: "{{ dev_workspace_dir | default('') }}"
+  become: "{{ not (remo_local_install | default(false) | bool) }}"
+  become_user: "{{ remo_user | default(omit) }}"
+  register: remo_zellij_live_probe
+  changed_when: false
+  failed_when: false
+  when: not (remo_switch_already_done | default(false) | bool)
+
+- name: Decide whether the switch to tmux must wait
+  ansible.builtin.set_fact:
+    remo_live_zellij_sessions: >-
+      {{ (remo_zellij_live_probe.stdout | default('')).splitlines() | map('trim') | select | list
+         if not (remo_switch_already_done | default(false) | bool) else [] }}
+    remo_switch_deferred: >-
+      {{ (not (remo_switch_already_done | default(false) | bool))
+         and (((remo_zellij_live_probe.stdout | default('')) | trim | length) > 0) }}
+
+# The warning lives in its own file, included only when deferred: a skipped
+# task still prints its (templated) name, and the CLI shows names.
+- name: Say that the switch to tmux is deferred
+  ansible.builtin.include_tasks: "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/multiplexer_switch_deferred.yml"
+  when: remo_switch_deferred | default(false) | bool

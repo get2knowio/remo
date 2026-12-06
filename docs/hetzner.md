@@ -58,7 +58,7 @@ remo hetzner list
 remo hetzner upgrade my-server
 
 # Refresh only specific tools
-remo hetzner upgrade my-server --only zellij --only fzf
+remo hetzner upgrade my-server --only tmux --only fzf
 
 # Refresh but skip specific tools
 remo hetzner upgrade my-server --skip docker --skip nodejs
@@ -99,7 +99,15 @@ writes.
 | `NAME` | Positional, required. Server name. |
 | `-v` | Verbose output |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `zellij`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+
+
+> **Terminals and tmux (6.0.0).** remo's sessions are tmux's now, on every host
+> type: `--only tmux` / `--skip tmux` select it (`--only zellij` is refused with a
+> message naming `tmux`). If a host has live Zellij sessions of its projects, the
+> switch is deferred until they end ([upgrading to 6](upgrading-to-6.md)). A
+> project's dev container whose image has no init process leaves zombie processes
+> behind long-running terminals; set `"init": true` in its `devcontainer.json`.
 
 ### Resize Options
 

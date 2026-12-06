@@ -1,0 +1,99 @@
+---
+# The folder dev containers get (mounted read-only at /opt/remo, or streamed
+# into a running container): ~/.local/share/remo/container-tools/<release>/
+#   tmux  terminfo/  tmux.conf  remo-term  VERSION
+# Shared by remote hosts and `remo local setup` (FR-065): the owner is omitted
+# when remo_local_install is true (no root, the invoking user owns everything).
+
+- name: Look for the release folder's marker
+  ansible.builtin.stat:
+    path: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}/VERSION"
+  register: tmux_tools_marker
+
+- name: Fetch and unpack the release for containers
+  ansible.builtin.include_tasks: fetch_release.yml
+  when: not (tmux_tools_marker.stat.exists | default(false))
+
+- name: Create the container tools folder
+  ansible.builtin.file:
+    path: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}"
+    state: directory
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0755'
+
+- name: Install tmux for containers
+  ansible.builtin.copy:
+    src: "{{ tmux_unpacked }}/bin/tmux"
+    dest: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}/tmux"
+    remote_src: true
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0555'
+  when: not (tmux_tools_marker.stat.exists | default(false))
+
+- name: Install the terminal descriptions for containers
+  ansible.builtin.copy:
+    src: "{{ tmux_unpacked }}/terminfo/"
+    dest: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}/terminfo/"
+    remote_src: true
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0444'
+    directory_mode: '0755'
+  when: not (tmux_tools_marker.stat.exists | default(false))
+
+# Folders unpacked from a tarball can carry any mode: make them readable by
+# whoever the container runs as (the folder is mounted read-only).
+- name: Make the unpacked folders readable
+  ansible.builtin.file:
+    path: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}/terminfo"
+    state: directory
+    recurse: true
+    mode: 'u=rwX,go=rX'
+  when: not (tmux_tools_marker.stat.exists | default(false))
+
+# Always rendered: a new remo version may carry a new configuration or helper
+# for the same tmux release; the content compare keeps a second run at ok.
+- name: Render remo's tmux configuration
+  ansible.builtin.template:
+    src: tmux.conf.j2
+    dest: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}/tmux.conf"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0444'
+
+- name: Render remo-term
+  ansible.builtin.template:
+    src: remo-term.sh.j2
+    dest: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}/remo-term"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0555'
+
+# Written last: its presence means the folder is complete.
+- name: Mark the container tools complete
+  ansible.builtin.copy:
+    dest: "{{ tmux_home }}/.local/share/remo/container-tools/{{ tmux_release }}/VERSION"
+    content: "{{ tmux_release }}\n"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0444'
+
+# Which release the host scripts use (remo-lib.sh remo_tools_release). Beside
+# the release folders, so it is inside the folder dev containers get mounted
+# read-only, and written last: scripts never see a release that is not complete.
+- name: Record the current release
+  ansible.builtin.copy:
+    dest: "{{ tmux_home }}/.local/share/remo/container-tools/CURRENT"
+    content: "{{ tmux_release }}\n"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0444'
+
+- name: Remove the scratch folder
+  ansible.builtin.file:
+    path: "{{ tmux_scratch.path }}"
+    state: absent
+  when: tmux_scratch.path is defined
+  changed_when: false

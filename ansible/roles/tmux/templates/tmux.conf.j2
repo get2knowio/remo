@@ -1,0 +1,100 @@
+{# remo's tmux configuration (spec 033, contracts/tmux-config.md). Used by every
+   remo tmux server, host or container, with `tmux -f`; never ~/.tmux.conf.
+   The whole file is literal tmux syntax: its "#{...}" formats must not be
+   read as Jinja. -#}
+{% raw -%}
+# remo tmux configuration. Requires tmux 3.4 or later.
+#
+# Exactly one key is reserved, Ctrl-] (FR-010); everything else reaches the
+# program. remo-term sets @remo_term_cmd (how to run remo-term for this
+# project) and @remo_shell (the login shell's name) on the server it starts.
+
+# ---- keys ----------------------------------------------------------------
+set -g prefix C-]
+set -g prefix2 None
+unbind -a -T prefix
+
+bind d detach-client
+bind c run-shell -b "#{@remo_term_cmd} new --select '#{session_name}'"
+bind n next-window
+bind p previous-window
+bind 1 select-window -t :=1
+bind 2 select-window -t :=2
+bind 3 select-window -t :=3
+bind 4 select-window -t :=4
+bind 5 select-window -t :=5
+bind 6 select-window -t :=6
+bind 7 select-window -t :=7
+bind 8 select-window -t :=8
+bind 9 select-window -t :=9
+# End this terminal everywhere: at once at a shell prompt, after a question
+# when a program is running in it (FR-050).
+bind x if -F "#{==:#{pane_current_command},#{@remo_shell}}" "kill-window" "confirm-before -p 'End terminal #I (#{pane_current_command}) everywhere? (y/n)' kill-window"
+bind , command-prompt -I "#{window_name}" -p "Terminal name:" "rename-window -- '%%%'"
+bind [ copy-mode
+bind ? display-message -d 0 "Ctrl-] then:  d detach   c new terminal   n/p next/previous   1-9 go to terminal   x end terminal   , name it   [ scroll back (q to leave)   Ctrl-] sends Ctrl-]"
+bind C-] send-prefix
+
+# Names are limited to [A-Za-z0-9._-] and 32 characters, whoever sets them.
+# (No -t: a hook's command acts on the renamed window, and tmux does not expand
+# a format in a -t target, so '#{hook_window}' there names no window.)
+set-hook -g after-rename-window "if -F '#{!=:#{window_name},#{=32:#{s/[^A-Za-z0-9._-]//:window_name}}}' \"rename-window -- '#{=32:#{s/[^A-Za-z0-9._-]//:window_name}}'\""
+
+# The terminal a viewer last showed is the one the next plain `remo shell -p`
+# shows (FR-070). Viewer sessions only: the base session's current window moves
+# by itself when a terminal ends, which is not a choice anyone made.
+set-hook -g session-window-changed "if -F '#{!=:#{session_name},remo}' \"set-option -gF @remo_last '#{window_index}'\""
+
+# Mouse: tmux's own pane bindings (select, scroll back, copy) plus a click on
+# the status row. The menus tmux binds to the right button and the status
+# scroll are removed: they offer commands outside the keys of FR-012.
+set -g mouse on
+unbind -n MouseDown3Pane
+unbind -n M-MouseDown3Pane
+unbind -n MouseDown3Status
+unbind -n M-MouseDown3Status
+unbind -n MouseDown3StatusLeft
+unbind -n M-MouseDown3StatusLeft
+unbind -n MouseDrag1Border
+unbind -n WheelUpStatus
+unbind -n WheelDownStatus
+bind -n MouseDown1Status if -F "#{==:#{mouse_status_range},detach}" "detach-client" "select-window -t ="
+
+# ---- terminal features ---------------------------------------------------
+set -g escape-time 10
+set -g default-terminal "tmux-256color"
+set -as terminal-features ",*:RGB:extkeys:focus:clipboard"
+set -g extended-keys on
+set -g focus-events on
+set -g set-clipboard on
+set -g allow-passthrough off
+set -g history-limit 50000
+
+# ---- terminals (windows) -------------------------------------------------
+set -g base-index 1
+set -g renumber-windows off
+setw -g window-size latest
+setw -g aggressive-resize off
+setw -g automatic-rename off
+setw -g remain-on-exit off
+set -g destroy-unattached off
+set -g exit-empty on
+set -g exit-unattached off
+set -g detach-on-destroy on
+
+# ---- the status row ------------------------------------------------------
+# One line, at the bottom, at every width (FR-013, FR-120, FR-121). Tabs only
+# with two or more terminals (FR-017); the detach hint always. As the row
+# narrows, in FR-121's order: the hint shortens to the key alone (below 60
+# columns with tabs, 44 without), then the tabs lose their names (below 44),
+# then tmux truncates the list.
+set -g status on
+set -g status-position bottom
+set -g status-interval 1
+set -g status-style "bg=default,fg=default"
+set -g status-left ""
+set -g status-right ""
+set -g window-status-separator ""
+setw -g pane-border-status off
+set -g status-format[0] "#[align=left list=on]#{?#{e|>:#{session_windows},1},#{W:#[range=window|#{window_index}] #{window_index}#{?#{&&:#{window_name},#{e|>=:#{client_width},44}}, #{window_name},} #[norange default],#[range=window|#{window_index} reverse] #{window_index}#{?#{&&:#{window_name},#{e|>=:#{client_width},44}}, #{window_name},} #[norange default]},}#[nolist align=right]#[range=user|detach]#{?#{e|>=:#{client_width},#{?#{e|>:#{session_windows},1},60,44}},detach: Ctrl-] d,C-] d}#[norange default] "
+{% endraw %}
