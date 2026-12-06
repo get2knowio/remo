@@ -242,9 +242,10 @@ jobs:
 
       # macOS ships bash 3.2 and BSD sed/date/df: the host scripts must run
       # with a Homebrew bash >= 4 on the BSD userland (spec 029). tmux and
-      # fzf are the real tools the scripts shell out to.
+      # fzf are the real tools the scripts shell out to; shellcheck lints the
+      # rendered remo-term (test_remo_term.py fails without it, never skips).
       - name: Install the host-script prerequisites
-        run: brew install bash tmux fzf
+        run: brew install bash tmux fzf shellcheck
 
       # Pinned: uv otherwise picks the runner's newest CPython (3.15), where
       # ansible-core 2.19 crashes on import (#271) and every playbook test fails.

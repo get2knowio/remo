@@ -61,9 +61,13 @@ class Term:
             'env > "$REMO_TEST_OUT/env.$REMO_TERMINAL"\npwd > "$REMO_TEST_OUT/pwd.$REMO_TERMINAL"\n',
             encoding="utf-8",
         )
-        login = root / "fakesh"
-        if not login.exists():
-            login.symlink_to(shutil.which("sh") or "/bin/sh")
+        # The login shell is the real binary, not a symlink to it: tmux reports a
+        # pane's program by the executable's own name on some platforms (macOS)
+        # and by the name it was started under on others (Linux), and only a
+        # path with no alias gives one answer on both. remo-term compares that
+        # name with $SHELL's basename (busy, Ctrl-] x), so the test must too.
+        login = Path(os.path.realpath(shutil.which("sh") or "/bin/sh"))
+        self.shell_name = login.name
         self.env = clean_env(
             {"HOME": str(home), "SHELL": str(login), "REMO_TEST_OUT": str(self.out), "ENV": "", "BASH_ENV": ""}
         )
@@ -106,11 +110,13 @@ class Term:
 
     def wait_shell(self, n: int) -> None:
         """Wait until terminal n's foreground program is the login shell."""
-        wait_for(
-            lambda: self.tmuxcmd("display-message", "-p", "-t", f"=remo:{n}", "#{pane_current_command}").strip()
-            == "fakesh",
-            what=f"terminal {n}'s shell",
-        )
+        seen: list[str] = []
+
+        def at_the_shell() -> bool:
+            seen.append(self.tmuxcmd("display-message", "-p", "-t", f"=remo:{n}", "#{pane_current_command}").strip())
+            return seen[-1] == self.shell_name
+
+        wait_for(at_the_shell, what=lambda: f"terminal {n}'s shell ({self.shell_name!r}; last saw {seen[-1:]!r})")
 
     def kill(self) -> None:
         for sock in self.sockdir.glob("*.sock"):
@@ -661,8 +667,8 @@ def test_ending_a_middle_terminal_keeps_the_others_numbers(term: Term) -> None:
 # ------------------------------------------------------ Ctrl-] x (US11)
 
 
-def _screen_text(viewer: PtyClient) -> str:
-    raw = bytes(viewer.output).decode(errors="replace")
+def _screen_text(viewer: PtyClient, since: int = 0) -> str:
+    raw = bytes(viewer.output[since:]).decode(errors="replace")
     return re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Za-z0-9]|\x1b[=>]", "", raw)
 
 
@@ -692,8 +698,15 @@ def test_ctrl_bracket_x_on_a_running_program_asks_naming_it_and_ends_only_on_y(t
         text = _screen_text(viewer)
         assert "sleep" in text and "End terminal 2" in text
         assert term.lines() == ["1", "2"]  # asked, not ended
+        # Judge only what the viewer is sent after the answer: a tmux that redraws
+        # the whole screen (3.8) leaves the prompt within any fixed tail of the
+        # output, though it is closed.
+        mark = len(viewer.output)
         viewer.send(b"n")
-        wait_for(lambda: "(y/n)" not in _screen_text(viewer)[-200:], what="the prompt to close")
+        wait_for(
+            lambda: "detach: Ctrl-] d" in _screen_text(viewer, since=mark), what="the status row, redrawn without the prompt"
+        )
+        assert "(y/n)" not in _screen_text(viewer, since=mark)
         assert term.lines() == ["1", "2"]
         viewer.send(b"\x1dx")
         wait_for(lambda: _screen_text(viewer).count("(y/n)") >= 2, what="the second confirmation")

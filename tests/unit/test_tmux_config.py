@@ -8,6 +8,7 @@ tmux fails the test (it never skips).
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,14 +26,6 @@ from tests.unit.tmux_harness import (
 )
 
 PREFIX_KEYS = {"d", "c", "n", "p", "1", "2", "3", "4", "5", "6", "7", "8", "9", "x", ",", "[", "?", "C-]"}
-ROOT_PANE_DEFAULTS = {
-    "MouseDown1Pane",
-    "MouseDown2Pane",
-    "MouseDrag1Pane",
-    "WheelUpPane",
-    "DoubleClick1Pane",
-    "TripleClick1Pane",
-}
 
 
 class Server:
@@ -92,15 +85,54 @@ def test_prefix_table_has_exactly_the_keys_of_fr012(server: Server) -> None:
     assert sorted(keys) == sorted(PREFIX_KEYS)
 
 
-def test_root_table_has_only_the_status_click_and_the_pane_mouse_defaults(server: Server) -> None:
+def _default_root_table(server: Server) -> list[str]:
+    """The root table of the very tmux under test, with no configuration at all."""
+    sock = server.root / "plain"
+    base = [server.tmux, "-S", str(sock), "-f", "/dev/null"]
+    try:
+        for args in (["new-session", "-d", "-x", "100", "-y", "20", "sleep 600"], ["list-keys", "-T", "root"]):
+            r = subprocess.run([*base, *args], capture_output=True, text=True, timeout=15, check=False)
+            assert r.returncode == 0, r.stderr
+        return r.stdout.splitlines()
+    finally:
+        subprocess.run([*base, "kill-server"], capture_output=True, check=False)
+
+
+def _by_key(lines: list[str]) -> dict[str, str]:
+    """key -> its command, whitespace-normalised (list-keys pads to the widest key)."""
+    return {_bound_keys(line)[0]: " ".join(line.split()) for line in lines}
+
+
+# What tmux itself binds to the mouse on a pane: select, middle-click paste,
+# drag to copy, wheel into copy mode, double and triple click. Written as a
+# shape, not a list of names, so a tmux that adds a pane default is not a
+# failure, and one that adds a non-pane default (a menu, a border, a range) is.
+PANE_MOUSE_DEFAULT = re.compile(r"(MouseDown[12]|MouseDrag1|DoubleClick1|TripleClick1|Wheel(Up|Down))Pane")
+
+
+def test_root_table_adds_only_the_status_click_and_keeps_the_panes_mouse_defaults(server: Server) -> None:
+    # Compared with the running tmux's own defaults, so it holds on every tmux
+    # >= 3.4 (3.4 to 3.8 differ by scrollbar, control-button and empty-area keys).
     server.start()
     listing = server.run("list-keys", "-T", "root")
-    keys = set(_bound_keys(listing))
-    assert "MouseDown1Status" in keys
-    assert keys <= ROOT_PANE_DEFAULTS | {"MouseDown1Status"}
+    ours = _by_key(listing.splitlines())
+    theirs = _by_key(_default_root_table(server))
+
+    assert "MouseDown1Status" in ours
+    # Nothing is added: remo's one binding replaces tmux's click on the status row.
+    assert set(ours) <= set(theirs)
+    assert ours["MouseDown1Status"] != theirs["MouseDown1Status"]
+    # What remains is tmux's own pane-mouse default, unchanged...
+    kept = {key: line for key, line in ours.items() if key != "MouseDown1Status"}
+    assert kept, "the pane mouse defaults are gone"
+    for key, line in kept.items():
+        assert PANE_MOUSE_DEFAULT.fullmatch(key), f"{key} is bound beyond the pane mouse defaults: {line}"
+        assert line == theirs[key], f"{key} differs from tmux's own default"
+    # ...and every pane default this tmux has is still there.
+    assert {key for key in theirs if PANE_MOUSE_DEFAULT.fullmatch(key)} == set(kept)
     # No menu on any button: they offer commands outside FR-012.
     assert "display-menu" not in listing
-    click = next(line for line in listing.splitlines() if "MouseDown1Status" in line)
+    click = ours["MouseDown1Status"]
     assert "detach-client" in click and "mouse_status_range" in click and "select-window" in click
 
 

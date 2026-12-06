@@ -953,10 +953,20 @@ jobs:
             echo 'placeholder' > ~/projects/smoke-proj/README"
 
           # --- Foreground --exec on a no-devcontainer project (Case 4) ---
-          OUT=$(uv run remo shell -p smoke-proj --exec 'echo hello-$REMO_PROJECT-$REMO_INSTANCE && pwd' 2>&1)
+          # The command runs in a new terminal of the project's tmux session
+          # and the CLI shows it (FR-072), so a terminal is needed: `script`
+          # gives remo one (with TERM set, as any real terminal has), and the
+          # checks read what the command wrote, over SSH, because the viewer's
+          # alternate screen makes captured output unreliable.
+          $SSH_CMD "rm -f ~/projects/smoke-proj/.ci-exec-out"
+          TERM=xterm-256color timeout 600 script -qec "stty cols 120 rows 40; uv run remo shell -p smoke-proj \
+            --exec 'echo hello-\$REMO_PROJECT-\$REMO_INSTANCE > .ci-exec-out && pwd >> .ci-exec-out'" \
+            /dev/null > /tmp/smoke-exec.log 2>&1 || {
+              echo "FAIL: foreground --exec exited non-zero"; tail -c 4000 /tmp/smoke-exec.log; exit 1; }
+          OUT=$($SSH_CMD "cat ~/projects/smoke-proj/.ci-exec-out" 2>&1 || true)
           echo "$OUT"
           echo "$OUT" | grep -q "hello-smoke-proj-" || {
-            echo "FAIL: --exec did not run / env vars missing"; exit 1; }
+            echo "FAIL: --exec did not run / env vars missing"; tail -c 4000 /tmp/smoke-exec.log; exit 1; }
           echo "$OUT" | grep -q "/projects/smoke-proj" || {
             echo "FAIL: --exec did not cd into project dir"; exit 1; }
           echo "remo shell -p --exec (foreground): PASS"
@@ -1021,7 +1031,7 @@ jobs:
 
           # --- 2. Foreground --exec through a terminal (remo-session-shell + remo-term) ---
           # `script` gives remo a real local terminal (the tmux viewer needs one).
-          timeout 600 script -qec "stty cols 120 rows 40; uv run remo shell -p dc-proj \
+          TERM=xterm-256color timeout 600 script -qec "stty cols 120 rows 40; uv run remo shell -p dc-proj \
             --exec 'grep -q bookworm /etc/os-release && touch .ci-session-in-container'" \
             /dev/null > /tmp/session-1.log 2>&1 || {
               echo "FAIL: foreground devcontainer --exec exited non-zero"; tail -c 4000 /tmp/session-1.log; diag; exit 1; }
@@ -1038,7 +1048,7 @@ jobs:
           # printf (fails with EPIPE then), not on sleep — and the whole
           # pipeline is under one timeout so nothing in it can hang the job.
           set +e
-          timeout 600 bash -c '
+          TERM=xterm-256color timeout 600 bash -c '
             ( while printf "\n" 2>/dev/null; do sleep 5; done ) | script -qec \
               "stty cols 120 rows 40; uv run remo shell -p dc-proj --exec \"exit 3\"; echo REMO_RC=\$?" \
               /dev/null' > /tmp/session-2.log 2>&1

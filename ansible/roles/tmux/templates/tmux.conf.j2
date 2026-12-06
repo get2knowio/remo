@@ -45,19 +45,38 @@ set-hook -g after-rename-window "if -F '#{!=:#{window_name},#{=32:#{s/[^A-Za-z0-
 # by itself when a terminal ends, which is not a choice anyone made.
 set-hook -g session-window-changed "if -F '#{!=:#{session_name},remo}' \"set-option -gF @remo_last '#{window_index}'\""
 
-# Mouse: tmux's own pane bindings (select, scroll back, copy) plus a click on
-# the status row. The menus tmux binds to the right button and the status
-# scroll are removed: they offer commands outside the keys of FR-012.
+# Mouse: tmux's own pane bindings (select, scroll back, copy, middle-click
+# paste) plus a click on the status row. Every other default root binding is
+# removed: the right-button menus, the border and scrollbar and control-button
+# ranges, the status scroll, and the Alt/Ctrl drags that move, split or swap
+# panes all offer commands outside the keys of FR-012. The list covers the
+# defaults of tmux 3.4 to 3.8; `-q` makes a key a given version does not have
+# a no-op, and tests/unit/test_tmux_config.py compares the root table with the
+# running tmux's own, so a default a newer tmux adds fails there, not silently.
 set -g mouse on
-unbind -n MouseDown3Pane
-unbind -n M-MouseDown3Pane
-unbind -n MouseDown3Status
-unbind -n M-MouseDown3Status
-unbind -n MouseDown3StatusLeft
-unbind -n M-MouseDown3StatusLeft
-unbind -n MouseDrag1Border
-unbind -n WheelUpStatus
-unbind -n WheelDownStatus
+unbind -q -n MouseDown3Pane
+unbind -q -n M-MouseDown3Pane
+unbind -q -n MouseDown3Status
+unbind -q -n M-MouseDown3Status
+unbind -q -n MouseDown3StatusLeft
+unbind -q -n M-MouseDown3StatusLeft
+unbind -q -n MouseDown3Empty
+unbind -q -n M-MouseDown3Empty
+unbind -q -n MouseDown1Border
+unbind -q -n MouseDrag1Border
+unbind -q -n M-MouseDrag1Border
+unbind -q -n M-MouseDrag1Pane
+unbind -q -n C-MouseDrag1Pane
+unbind -q -n C-MouseDrag1Empty
+unbind -q -n C-MouseDown1Status
+unbind -q -n MouseDown1ScrollbarUp
+unbind -q -n MouseDown1ScrollbarDown
+unbind -q -n MouseDrag1ScrollbarSlider
+unbind -q -n MouseDown1Control7
+unbind -q -n MouseDown1Control8
+unbind -q -n MouseDown1Control9
+unbind -q -n WheelUpStatus
+unbind -q -n WheelDownStatus
 bind -n MouseDown1Status if -F "#{==:#{mouse_status_range},detach}" "detach-client" "select-window -t ="
 
 # ---- terminal features ---------------------------------------------------
