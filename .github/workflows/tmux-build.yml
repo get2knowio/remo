@@ -1,0 +1,159 @@
+name: tmux build
+
+# Builds remo's own static tmux (spec 033, FR-060 to FR-064) and, on request,
+# publishes it as a GitHub release of this repository.
+#
+#   - pull_request (scripts/tmux/** or this file): build both architectures and
+#     keep the tarballs as a workflow artifact. Never publishes.
+#   - workflow_dispatch: the same build; with `publish` it creates release
+#     `tmux-<release>` from the default branch.
+#
+# The release is never GitHub's "latest" release (`--latest=false`) and never
+# a pre-release: install.sh and `remo self-update` read the latest release and
+# the `v*` / `rc-*` tags, and a tmux release must never be what they find.
+# Nothing here goes to PyPI (Constitution IX).
+
+on:
+  pull_request:
+    paths:
+      - "scripts/tmux/**"
+      - ".github/workflows/tmux-build.yml"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release name: tmux version, then -r<N> (for example 3.8-r1). The tag is tmux-<release>."
+        required: true
+        type: string
+      publish:
+        description: "Create the GitHub release tmux-<release> (default branch only). Off: build and keep the artifact."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      # A pull request has no input: it builds under a throwaway name.
+      RELEASE: ${{ inputs.release || '3.8-r0' }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # build.sh mounts the checkout into the build container.
+          persist-credentials: false
+
+      - name: Validate the release name
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$RELEASE" | grep -Eq '^[0-9]+\.[0-9]+[a-z]?-r[0-9]+$'; then
+            echo "::error::release '$RELEASE' must look like 3.8-r1"
+            exit 1
+          fi
+
+      - name: Build tmux
+        run: scripts/tmux/build.sh "$ARCH" "$RUNNER_TEMP/dist" "$RELEASE"
+
+      - name: Keep the tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tmux-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/tmux-*-linux-${{ matrix.arch }}.tar.gz
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    # Separate job so `contents: write` exists only where the release is made.
+    name: publish release
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write       # build-provenance attestation
+      attestations: write
+    env:
+      RELEASE: ${{ inputs.release }}
+      GH_TOKEN: ${{ github.token }}
+    # No checkout: this job runs nothing from the repository, and a checkout
+    # would leave the write token in .git/config.
+    steps:
+      - name: Validate the release name
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$RELEASE" | grep -Eq '^[0-9]+\.[0-9]+[a-z]?-r[0-9]+$'; then
+            echo "::error::release '$RELEASE' must look like 3.8-r1"
+            exit 1
+          fi
+
+      - name: Download both tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tmux-linux-*
+          merge-multiple: true
+          path: dist
+
+      - name: Write SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          for arch in x86_64 aarch64; do
+            test -f "tmux-${RELEASE}-linux-${arch}.tar.gz" || { echo "::error::missing the ${arch} tarball"; exit 1; }
+          done
+          test "$(find . -type f | wc -l)" -eq 2 || { echo "::error::unexpected files in dist/"; find . -type f; exit 1; }
+          sha256sum tmux-"${RELEASE}"-linux-x86_64.tar.gz tmux-"${RELEASE}"-linux-aarch64.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/tmux-${{ env.RELEASE }}-linux-x86_64.tar.gz
+            dist/tmux-${{ env.RELEASE }}-linux-aarch64.tar.gz
+
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          TAG="tmux-${RELEASE}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; pick the next -r<N>"
+            exit 1
+          fi
+          # An existing tag would be used as is, ignoring --target, so the
+          # release would not be the commit these tarballs were built from.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::tag $TAG already exists; pick the next -r<N>"
+            exit 1
+          fi
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "remo's static tmux, built from source by CI for remo's own use."
+            echo "It is not a remo release: remo's installer and \`remo self-update\` never select it."
+            echo
+            echo "Each tarball holds \`bin/tmux\`, \`terminfo/\` and \`licenses/\`. The SHA-256 of both"
+            echo "tarballs is in \`SHA256SUMS\`; remo checks them against digests committed in its"
+            echo "repository. Verify provenance with \`gh attestation verify <tarball> --repo ${GITHUB_REPOSITORY}\`."
+            echo
+            echo "Built from ${GITHUB_SHA} by ${RUN_URL}."
+          } > notes.md
+          gh release create "$TAG" \
+            "dist/tmux-${RELEASE}-linux-x86_64.tar.gz" \
+            "dist/tmux-${RELEASE}-linux-aarch64.tar.gz" \
+            dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "tmux ${RELEASE}" \
+            --notes-file notes.md \
+            --latest=false

@@ -237,6 +237,7 @@ ansible/                   # Ansible playbooks (invoked by Python via subprocess
 scripts/                   # Repo-root utility scripts (not part of the installed package)
 ├── export_openapi.py        # Exports frontend/src/api/generated/{openapi.json,terminal-frames.json} (feature 020)
 ├── release_manifest.py      # Release manifest `generate`/`verify` (stdlib): the wheel set + SHA-256 + URLs every GitHub release carries and install.sh reads (031)
+├── tmux/                    # remo's own static tmux (033): build.sh (musl, in a digest-pinned Alpine image) + sources.sha256 (source-tarball digests, checked before unpacking) + licenses/musl-COPYRIGHT (musl is linked statically); built by .github/workflows/tmux-build.yml, published as the non-latest release `tmux-<version>-r<N>`
 ├── check_plugin_wheels.sh   # Proves `remo.providers` discovery on BUILT wheels (fixture + hetzner + ec2 plugins; remo-cli alone has no boto3/hcloud; legacy aws entry migration; install size, #222/#258); CI + dev-build
 └── palette-check.sh         # Prints every ANSI colour x normal/bold/dim/bright in a live terminal — audits a theme's legibility where contrast maths can't
 

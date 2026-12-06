@@ -52,8 +52,9 @@ Zellij everywhere in remo**, including
   servers, AWS EC2 instances, hosts added over ssh, and the machine remo runs on.
 
 After the switch remo installs, configures, starts and checks no Zellij
-anywhere. How `remo local` obtains tmux is still open
-([OQ-3](#open-questions-for-the-owner)); that it uses tmux is not.
+anywhere. How `remo local` obtains tmux was decided on 2026-12-06
+([OQ-3](#open-questions-for-the-owner)): the person's own tmux on the host,
+remo's pinned Linux build in dev containers.
 
 ### Terms used in this spec
 
@@ -245,7 +246,7 @@ lists every Zellij reference and what this feature does with it.
   `--detach --exec` runs it in the background with no session at all.
 - **Tests and CI.** `tests/ansible/test_zellij_live_session_guard.py`,
   `tests/unit/test_zellij_socket_dir.py`, `test_session_dir_pin.py`, and
-  Zellij expectations in about twenty more test modules; the
+  Zellij expectations in about thirty more test modules (36 files in all; corrected 2026-12-06); the
   `host-scripts-macos` CI job installs Zellij with Homebrew; the provider
   smoke tests print `zellij --version` and drive `--exec` through Zellij.
 
@@ -262,7 +263,11 @@ lists every Zellij reference and what this feature does with it.
   configuration and never installs software on the local machine. This spec
   replaces the first statement (remo no longer uses Zellij), keeps the
   principle behind it (remo never edits the person's own multiplexer
-  configuration) and asks the owner about the second (OQ-3).
+  configuration) and **amends the second** (OQ-3, decided 2026-12-06): on a
+  local machine remo still installs no system software and detects the
+  host-side tmux, but it downloads its own pinned, digest-checked Linux tmux
+  for dev containers into `~/.local/share/remo/` (FR-065). Spec 029's FR-016
+  ("detect, never install") is amended to that extent; `docs/local.md` says so.
 - **Spec 030 (local host reached over ssh)** is unchanged in shape: a local host
   reached from another workstation behaves as a remote host.
 - **Pull request #303 (stop rule)** gains one condition (FR-040).
@@ -303,12 +308,136 @@ Settled by the owner (requirements, not questions):
   against a socket the container controls; everything is reachable only
   through ssh or the front door's owner-only socket.
 
+### Session 2026-12-06
+
+**Owner decisions at confirmation** (requirements, not questions):
+
+- **OQ-1 decided**: ship tmux alone now; the editor's terminal scrolls tmux's
+  own history; zmx is decided later; terminal operations stay behind
+  `remo-term` (FR-020).
+- **OQ-3 decided**: as recommended. `remo local` uses tmux with remo's own
+  configuration and socket; the host-side tmux there is the person's own,
+  detected, never installed; the tmux inside dev containers is remo's pinned,
+  digest-checked Linux build downloaded into `~/.local/share/remo/` (FR-065).
+  This amends spec 029's "remo never installs anything locally" and closes
+  issue #298.
+- **Planning before the real-host validation**: the owner asked for planning
+  to proceed now, with the real-host trial as the first build step, run by the
+  owner. Build Order step 1 therefore gates the **merge** of the first
+  feature pull request, not planning (amended in place below).
+- **Delivery in slices** (plan, research R1): slice 0 the tmux build
+  pipeline; slice 1 the switch on every host type (User Stories 1-5, 8-11);
+  slice 2 User Stories 6 and 7 (`--new`, `--terminal`, counts in the menu
+  and `remo projects list`). Until slice 2 the menu keeps its live mark, set
+  from the terminal count. Every requirement keeps its force; 6.0.0 is
+  released only after slice 2 has merged.
+
+**Reconciliation (pipeline Step 1.5)**: not needed. The spec was drafted on
+2026-12-05; no spec's `plan.md` landed after that date (the newest are 030
+and 031, 2026-11-27). The code at `dfc8b0b` (the default branch on
+2026-12-06) equals the code at `79e9f41` that the spec read; only `specs/032`
+and `specs/033` changed between them.
+
+**Corrections from the code sweep at `dfc8b0b`** (editorial; the requirements
+keep their force):
+
+- The corrupted-session retry exists only in `project-menu`, which also
+  deletes every exited Zellij session each time the menu is built;
+  `project-launch` has no retry.
+- `--exec` today runs its command only when the session is **created**; an
+  existing session is attached and the command never runs
+  (`project-launch.sh.j2` comment at the `--exec` attach). For a project
+  without a dev container `--exec` bypasses Zellij entirely. FR-072 is
+  therefore a behaviour change, not a carry-over.
+- The stop rule has one more condition than listed: the session lock must be
+  taken within 60 seconds ("could not check for other remo sessions"); the
+  state root can be overridden with `REMO_STATE_DIR`.
+- Four scripts pin `XDG_RUNTIME_DIR` (project-launch, project-menu, remo-host
+  per verb, devshell), guarded by the folder existing, not by Linux;
+  `devshell` also calls `remo_pin_session_dir`.
+- The `.bashrc` menu hook also requires `REMOTE_CONTAINERS` and `REMO_MENU`
+  unset; since spec 030 a bare `remo shell` to a host with `menu_command=1`
+  starts the menu as an explicit ssh command (`core/host_access.py`,
+  `SSH_MENU_COMMAND`), a second entry point that tests no Zellij variable.
+- `remo shell` reads only `~/.remo-version` and `host-info` before connecting
+  (`core/ssh.probe_host_tools`), never `capabilities`, and only **offers** an
+  upgrade; the one existing "host tools too old" refusal is in
+  `providers/projects.py`. FR-082 is amended accordingly (Q3 below).
+- Old CLIs **reject** an unknown `zellij_state` in `sessions lookup`
+  (`core/remo_host_client.py`, `MalformedResponseError`) and skip unknown
+  values in `sessions list`; `lookup` may also return `null`. FR-091's rule
+  (only `active` and `absent` are produced) is required, not optional.
+- The inventory misses: `docs/remo-web-speckit-input.md`, `docs/remo-web.html`,
+  `docs/examples/orbstack-cloud-init.yaml`; the summary lines of eleven
+  playbooks (incus, proxmox, ssh, hetzner and ec2 site/configure plays); a
+  comment in `roles/deacon/tasks/main.yml`; `providers/local.py`'s
+  `_PACKAGES` and `_tool_path_dirs`; the frontend's tests and generated
+  types; `tests/integration/` and `tests/perf/`. Tests mentioning Zellij are
+  36 files (32 Python modules beyond the two Zellij-only ones, plus a JSON
+  fixture), not "about twenty".
+- The devcontainer runtime is fixed when the scripts are rendered
+  (`devcontainer_cli_bin`), not chosen at run time; no `--mount` or
+  configuration fragment is passed today. deacon 0.5.0 has `--mount` and a
+  repeatable `--merge-config`; its mount parser accepts `readonly`. The
+  deacon fix for `exec` after configuration changes (deacon pull request
+  #802) is merged but not in a release after 0.5.0.
+- Besides Zellij, deacon's download has no digest check (issue #306) and the
+  reference `@devcontainers/cli` is installed unpinned from npm.
+- A `tmux-*` release in this repository could become GitHub's "latest"
+  release, which `install.sh` reads for stable installs
+  (`releases/latest/download/manifest.json`); Q5 below rules on it.
+
+**Clarification questions** (auto-accepted; the owner was not available):
+
+- Q: Where does remo keep its pinned tmux builds and the container tool
+  folder on a host? → A: In the remo user's home on every host type, never
+  in system folders: `~/.local/share/remo/tmux/<version>/` holds the build
+  for the host's architecture (`bin/tmux`, `terminfo/`, `licenses/`);
+  `~/.local/share/remo/container-tools/<version>/` holds what containers
+  need (`tmux`, `terminfo/`, `tmux.conf`, `remo-term`). The whole
+  `container-tools` folder is mounted read-only at `/opt/remo` in containers,
+  so a later version appears in an existing container without recreating
+  it (FR-031, FR-063).
+- Q: How does tmux reach a dev container that is already running without
+  remo's mount (FR-032)? → A: The host streams the version folder as a tar
+  archive into the runtime's `exec`, where the container's own `sh` and `tar`
+  unpack it into `/tmp/remo-tools/<version>/` with read-only modes. The host
+  only writes into the pipe and reads back only the exit status. If the image
+  has no `tar`, remo says the container needs recreating to get the mount and
+  asks first. The read-only mount is added whenever remo creates the
+  container (deacon `--mount …,readonly`; the reference tool's `--mount`),
+  subject to validation item 2. User Story 5, scenarios 1 and 4, apply to
+  the mount; a streamed copy is the container's own file, and nothing on the
+  host runs or reads it.
+- Q: How does `remo shell` tell a switched host from one whose switch is
+  pending, without a new ssh round trip (FR-082)? → A: The existing
+  pre-connect probe reads one more `host-info` key, `multiplexer=tmux` (or
+  `zellij` while the switch is pending; absent on older hosts means Zellij).
+  `remo-host capabilities` also advertises `"tmux": true` and the
+  `terminals.*` operations for other clients.
+- Q: Where is the per-user mouse setting kept (FR-123)? → A: A marker file
+  on the host, `~/.config/remo/tmux-mouse-off`; when it exists, the host
+  passes a fixed `--mouse off` argument to `remo-term`. No marker means mouse
+  on.
+- Q: How is remo's tmux build published without disturbing remo's own
+  releases (FR-060)? → A: By a separate `tmux-build.yml` workflow, as a
+  GitHub release tagged `tmux-<tmux version>-r<N>`, created with
+  `make_latest=false` and never marked as a pre-release, so `install.sh`
+  (which reads the latest release and filters `v*`/`rc-*` tags) and
+  `remo self-update` never see it. Pull requests build it without
+  publishing.
+
 ## Open Questions for the Owner
 
 The spec is written with each recommendation in place, so it reads as a whole;
 `/speckit-clarify` records the answers.
 
-- **OQ-1: Native scroll-back in the editor, later.** With tmux alone, the
+- **OQ-1 (decided 2026-12-06: ship tmux alone now; zmx decided later): Native
+  scroll-back in the editor, later.** The owner accepted the recommendation:
+  tmux alone ships now, and the editor's terminal scrolls tmux's own history.
+  zmx is decided later, after the editor has been used for a while; every
+  terminal operation stays behind `remo-term` (FR-020) so zmx can be added per
+  terminal without changing any surface. The original question follows. With tmux alone, the
   editor's terminal has no native scroll-back: the mouse wheel scrolls tmux's
   own history instead (**Tested**). zmx 1.0.2 (one small daemon per terminal)
   gave full native scroll-back in the editor, up to 10,000 lines (**Tested**),
@@ -324,8 +453,17 @@ The spec is written with each recommendation in place, so it reads as a whole;
   if a component remo already ships provides it at no extra cost (with Zellij
   that was its built-in web client; tmux has none). Spec 032 describes the
   terminal-only use of the editor.
-- **OQ-3: What `remo local` does.** Today it uses the person's own Zellij, on
-  purpose (spec 029). *Recommendation:* `remo local` uses tmux like every other
+- **OQ-3 (decided 2026-12-06: yes, as recommended): What `remo local` does.**
+  The owner accepted the recommendation below in full: `remo local` uses tmux
+  like every other host, with remo's own configuration file and a remo-only
+  socket; the host-side tmux on a local machine is the person's own, detected
+  and never installed; the tmux inside dev containers is remo's pinned,
+  digest-checked Linux build, downloaded into `~/.local/share/remo/`. This
+  **amends spec 029's "remo never installs anything locally"**: remo still
+  installs no system software and edits no file of the person's, but it now
+  downloads its own verified files into its own folder in the person's home
+  (FR-065). It also closes issue #298. The original question follows. Today it
+  uses the person's own Zellij, on purpose (spec 029). *Recommendation:* `remo local` uses tmux like every other
   host, with remo's own configuration file and a remo-only socket, so the
   person's own tmux server and `~/.tmux.conf` are never read or changed, and a
   local session looks and behaves exactly like a remote one (this also closes
@@ -539,7 +677,9 @@ processes; then run the hostile steps below from inside the container.
 1. **Given** a dev-container project's session is open, **When** the
    container's mounts are inspected, **Then** the only thing remo added is a
    read-only folder holding tmux, its terminal descriptions and remo's helper
-   (FR-031); no host multiplexer socket folder and no engine socket were added
+   (FR-031), or, for a container that was already running without it, the
+   same files unpacked by the container into its own `/tmp/remo-tools/`
+   (FR-032); no host multiplexer socket folder and no engine socket were added
    by remo.
 2. **Given** the same, **When** the host's processes are listed, **Then** no
    tmux client runs on the host for that project; the host runs only the
@@ -549,7 +689,8 @@ processes; then run the hostile steps below from inside the container.
    against remo's tmux, **Then** the command runs inside the container, never
    on the host.
 4. **Given** a process inside the container writes into the mounted folder,
-   **Then** the write fails.
+   **Then** the write fails. (A streamed copy under the container's `/tmp`
+   is the container's own file; the host never runs or reads it.)
 5. **Given** a process inside the container prints anything as the answer to
    remo's terminal queries (a count, a list), **Then** the host accepts only
    digits and names matching FR-033, and ignores the rest.
@@ -900,7 +1041,8 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   9). A click anywhere else on the row MUST do nothing.
 - **FR-123**: Clicks need tmux's mouse support on. remo MUST turn it on by
   default, and MUST offer a single setting, per remo user on a host, to turn it
-  off (the plan names it). With it off the hint is still shown and keys work
+  off: the marker file `~/.config/remo/tmux-mouse-off` (clarified
+  2026-12-06). With it off the hint is still shown and keys work
   as before; only clicking does nothing. What mouse support on means for the
   person, stated in the documentation:
   - tmux receives mouse events, so selecting text with the mouse for the
@@ -967,7 +1109,10 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   reference devcontainer tool with its mount option), or, for a container that
   is already running without it, by a method that does not recreate the
   container. The plan chooses, after validation item 2. remo MUST NOT recreate
-  a running container without the person's consent.
+  a running container without the person's consent. Chosen (clarified
+  2026-12-06, subject to validation item 2): the read-only mount whenever remo
+  creates the container, and otherwise a tar stream unpacked by the container
+  itself into `/tmp/remo-tools/<version>/`.
 - **FR-033**: The host MUST treat every answer from inside the container as
   untrusted: only exit statuses, and lines matching `^[0-9]+( [A-Za-z0-9._-]{0,32})?$`
   (a number and an optional name) from `list`, are read; anything else is
@@ -1043,9 +1188,11 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   installed with a message that remo no longer uses it and how to remove it.
   A second run MUST change nothing.
 - **FR-082**: `remo-host capabilities` MUST advertise the new terminal
-  operations, so the CLI can tell a switched host from one whose switch is
-  pending; `remo shell` on a pending host MUST connect as before and say why
-  the switch is pending.
+  operations, and the host's `host-info` record MUST carry
+  `multiplexer=tmux` once switched (`zellij`, or no key, while pending;
+  clarified 2026-12-06), so the CLI's existing pre-connect probe tells a
+  switched host from a pending one without another round trip; `remo shell`
+  on a pending host MUST connect as before and say why the switch is pending.
 - **FR-083**: The tool name `zellij` in `--only` and the `configure_zellij`
   switch MUST be replaced by `tmux` and `configure_tmux`; `--only zellij` MUST
   fail with a message naming `tmux`.
@@ -1056,7 +1203,10 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   tested), built static by remo's own CI from the tmux source release, whose
   SHA-256 is committed in remo, for Linux x86_64 and aarch64, and published as
   assets of a GitHub release of this repository (constitution principle IX),
-  with build-provenance attestations as remo's wheels have.
+  with build-provenance attestations as remo's wheels have. That release MUST
+  be tagged `tmux-<version>-r<N>`, created with `make_latest=false` and never
+  marked as a pre-release, so remo's installer and `remo self-update` never
+  select it (clarified 2026-12-06).
 - **FR-061**: The same build MUST be used on remote hosts (host side) and in
   every dev container on every host type. Each download MUST be checked
   against a SHA-256 committed in remo's repository (not one fetched beside the
@@ -1077,15 +1227,21 @@ in terminal 2; confirm; check that every surface drops terminal 2.
     3.4, **Inferred**) does not matter;
   - local hosts: the host-side tmux (used only for projects without a dev
     container) is the person's own, detected, never installed; `remo local
-    check` reports it; if it is older than 3.4, on Linux remo uses its own
-    pinned build instead when OQ-3 allows it, otherwise it refuses with the
-    install hint; on macOS it refuses with the install hint (Homebrew's tmux
-    is current, **Inferred**). Dev-container projects there use remo's build
-    regardless (OQ-3).
+    check` reports it; if it is missing or older than 3.4, `remo local
+    setup` refuses with the install hint, on Linux and macOS alike (OQ-3,
+    decided 2026-12-06; Homebrew's tmux is current, **Inferred**).
+    Dev-container projects there use remo's build regardless (FR-065).
 - **FR-063**: Each tmux version MUST be installed in its own folder, and remo
   MUST record, beside each running server's socket, which version started it,
   and attach with that version. An installed version MUST be removed only when
   no server of that version runs.
+- **FR-065** (OQ-3, decided 2026-12-06): On a local host, `remo local setup`
+  MUST download remo's pinned Linux tmux build for the container
+  architecture into `~/.local/share/remo/` (layout as clarified 2026-12-06),
+  checked against the committed SHA-256 exactly as FR-061, without root and
+  without touching any file outside remo's own folders. This amends spec
+  029's "remo never installs anything locally": no system software is
+  installed and no file of the person's is edited.
 - **FR-064**: The tmux build's licence notices (tmux, libevent, ncurses or
   whichever libraries are linked) MUST ship beside it.
 
@@ -1246,7 +1402,7 @@ component. Everything below is **future and untested**.
 | `core/ssh.py`, `cli/shell.py` | build the `project-launch` command | add `--new` and `--terminal` (FR-071) |
 | `cli/added.py`, `providers/added.py`, `cli/web.py` (help and messages) | mention Zellij | say tmux |
 | deprecated web console (`src/remo_cli/web/`, `frontend/`) | shows `zellij_state`; attaches through `remo-host sessions attach` | unchanged apart from breakage fixes: the field keeps its name (FR-091) and the attach path still works |
-| tests: `tests/ansible/test_zellij_live_session_guard.py`, `tests/unit/test_zellij_socket_dir.py`, `test_session_dir_pin.py`, and Zellij expectations in about twenty others | pin today's behaviour | the two Zellij-only modules are removed; the rest are rewritten for tmux; new tests for the keys, the tab hook, the stop rule's terminal condition, the digest check and the migration |
+| tests: `tests/ansible/test_zellij_live_session_guard.py`, `tests/unit/test_zellij_socket_dir.py`, `test_session_dir_pin.py`, and Zellij expectations in 32 other Python modules, a JSON fixture, `tests/integration/`, `tests/perf/` and the frontend tests (corrected 2026-12-06) | pin today's behaviour | the two Zellij-only modules are removed; the rest are rewritten for tmux; new tests for the keys, the tab hook, the stop rule's terminal condition, the digest check and the migration |
 | CI: `host-scripts-macos` (`brew install zellij`), `smoke-test.yml` (`zellij --version`, `--exec` through Zellij) | | `brew install tmux`; the smoke test checks tmux and runs `--exec` through a terminal |
 | docs: `README.md`, `docs/local.md`, `docs/{ec2,hetzner,incus,proxmox}.md`, `docs/ssm-connector.md`, `docs/provider-plugins.md`, `docs/web-session-interface.md`, `ansible/README.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `project-menu.sh` (the old top-level copy) | describe Zellij | rewritten (FR-110); `CHANGELOG.md`, `docs/feature-history.md` and earlier specs are history and stay as they are |
 
@@ -1320,7 +1476,10 @@ with the scratch projects, never a project in daily use.
    Linux remo host reached over a real ssh connection, with a scratch project
    that has a dev container, run by hand (no remo code changes) and record each
    result in `research.md`. Any failure goes back to the owner before planning
-   continues.
+   continues. *(Amended 2026-12-06 at the owner's direction: planning went
+   ahead first; this validation is now the owner-run first build step and
+   gates the merge of the first feature pull request. A failure goes back to
+   the owner before that merge.)*
    1. tmux 3.8 built static for x86_64 (not yet built) and aarch64; run in
       the dev container from a read-only mount; start the server through
       `deacon exec`; attach over real ssh.
@@ -1360,7 +1519,7 @@ with the scratch projects, never a project in daily use.
    rule.
 5. The CLI (`--new`, `--terminal`, counts, capabilities, resume).
 6. The migration (FR-080 to FR-083), then the removal of Zellij (FR-090).
-7. `remo local` (after OQ-3), documentation, CI and smoke tests.
+7. `remo local` (OQ-3 decided 2026-12-06), documentation, CI and smoke tests.
 
 This spec is complete and usable on its own over ssh. The browser editor (spec
 032) is built after it, and has its own validation on a real host once that
@@ -1401,4 +1560,4 @@ step starts; nothing in this spec waits for it.
 - Dev container images are Linux on x86_64 or aarch64, with `/bin/sh` and a
   writable `/tmp`.
 - People who used Zellij's own keys inside remo sessions on local hosts (issue
-  #298) accept remo's keys there after OQ-3.
+  #298) accept remo's keys there (OQ-3, decided 2026-12-06).
