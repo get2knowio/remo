@@ -3,9 +3,11 @@ SHA-256 (spec 033, FR-060/FR-061/FR-063/FR-065, hard invariant 14).
 
 The role runs for real through ``ansible-playbook`` against localhost with
 ``connection: local``, a temp HOME, a ``file://`` tarball fixture built here and
-``tmux_download_base`` pointed at it. Test digests are passed as extra vars:
-the defaults carry a placeholder until the owner supplies the real values
-(tasks.md T054), and a test pins that the role then refuses to run.
+``tmux_download_base`` pointed at it. Test digests are passed as extra vars,
+because the defaults pin the published release's real digests (tasks.md T054),
+which the fixture tarball does not match. A test pins that a pin which is not
+a digest makes the role refuse to run, and another that the shipped pins
+refuse a tarball that is not the published one.
 """
 
 from __future__ import annotations
@@ -196,11 +198,23 @@ def test_a_release_this_remo_does_not_list_is_refused(env: Env) -> None:
     assert "9.9-r1" in r.stdout
 
 
-def test_the_shipped_placeholder_makes_the_role_fail_before_any_download(env: Env) -> None:
-    # No test digests: the role's own defaults, which carry the placeholder.
-    r = env.run(digests=False)
+def test_a_pin_that_is_not_a_digest_makes_the_role_fail_before_any_download(env: Env) -> None:
+    # A release added without its digests (the state the defaults shipped in
+    # until tasks.md T054): the role refuses, it never skips verification.
+    unset = "TMUX-BUILD-DIGEST-NOT-SET-SEE-TASKS-T054"
+    r = env.run(extra={"tmux_sha256": {RELEASE: {"x86_64": unset, "aarch64": unset}}})
     assert r.returncode != 0
     assert "remo's tmux build digests are not set; see specs/033-tmux-terminals/tasks.md T054" in r.stdout
+    assert not env.host_dir.exists()
+    assert not env.tools_dir.exists()
+
+
+def test_the_shipped_pins_refuse_a_tarball_that_is_not_the_published_build(env: Env) -> None:
+    # No test digests: the role's own defaults, which pin the published
+    # release. The fixture tarball is a different file, so nothing installs.
+    r = env.run(digests=False)
+    assert r.returncode != 0
+    assert env.digest in r.stdout
     assert not env.host_dir.exists()
     assert not env.tools_dir.exists()
 

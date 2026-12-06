@@ -44,7 +44,7 @@ T055-T058 (owner trial) and the merge of #256.
 
 **Checkpoint**: slice 0 pull request ready (`build(tmux): static tmux build published as a non-latest GitHub release`).
 
-- [ ] T007 [OWNER] Merge the slice 0 pull request, then run quickstart.md B0: `gh workflow run tmux-build.yml --repo get2knowio/remo -f release=3.8-r1 -f publish=true`; check the release, `gh attestation verify`, and that `releases/latest` still points at the newest `v*` release; hand the two digests from `SHA256SUMS` to T054
+- [X] T007 [OWNER] Merge the slice 0 pull request, then run quickstart.md B0: `gh workflow run tmux-build.yml --repo get2knowio/remo -f release=3.8-r1 -f publish=true`; check the release, `gh attestation verify`, and that `releases/latest` still points at the newest `v*` release; hand the two digests from `SHA256SUMS` to T054
 
 ---
 
@@ -164,7 +164,7 @@ and switch task files twice against a temp HOME with a fake `zellij`.
 
 ## Phase 9: Owner-run validation and the digests (gates slice 1's merge)
 
-- [ ] T054 Replace the placeholder digests in ansible/roles/tmux/defaults/main.yml with the two values from the published `SHA256SUMS` (T007), and set `tmux_release`/`tmux_releases` to the published release; run tests/unit/test_tmux_pins.py and tests/ansible/test_tmux_role.py (this task needs only the two hex values from the owner; it does not download anything)
+- [X] T054 Replace the placeholder digests in ansible/roles/tmux/defaults/main.yml with the two values from the published `SHA256SUMS` (T007), and set `tmux_release`/`tmux_releases` to the published release; run tests/unit/test_tmux_pins.py and tests/ansible/test_tmux_role.py (this task needs only the two hex values from the owner; it does not download anything)
 - [ ] T055 [OWNER] quickstart.md B1 items 1-7 on one Linux host over real ssh (no remo code), including **Claude Code running in a terminal for an hour** (item 3); record results in a "Validation results" section of research.md; any failure goes back to the owner before slice 1 merges
 - [ ] T056 [OWNER] quickstart.md B2 on that host with the slice 1 branch (`uv tool install --force "git+https://github.com/get2knowio/remo@033-tmux-terminals"`, then `remo <type> upgrade <scratch-host>`): User Stories 1-5 and 9-11, SC-001, SC-002, SC-003, SC-005, SC-006, SC-007, SC-010
 - [ ] T057 [OWNER] quickstart.md B2 "Upgrade from Zellij": a host on remo 5.x with a live Zellij session in `term-scratch`; deferred run, pending notice from `remo shell`, `zellij kill-session term-scratch`, switched run, third run `changed=0`, first attach to the pre-switch container (stream path, no recreation) (US8, SC-009); SC-011 tampered digest

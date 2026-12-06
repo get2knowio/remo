@@ -11,18 +11,18 @@
 tmux_release: "3.8-r1"
 tmux_releases: ["3.8-r1"]
 
-# Placeholder for a digest the owner has not supplied yet (tasks.md T054: the
-# two values come from the published SHA256SUMS of the first
-# `tmux-build.yml` run with publish=true). It is deliberately not a valid
-# digest: the role refuses to run while any pin is not 64 lowercase hex
-# characters, and tests/unit/test_tmux_pins.py fails the same way. Never
-# replace verification with a skip.
+# Placeholder for a digest not supplied yet, for a release added before its
+# build is published. It is deliberately not a valid digest: the role refuses
+# to run while any pin is not 64 lowercase hex characters, and
+# tests/unit/test_tmux_pins.py fails the same way. Never replace verification
+# with a skip. The pins below are the published SHA256SUMS of release
+# tmux-3.8-r1 (tasks.md T007, T054).
 tmux_digest_placeholder: "TMUX-BUILD-DIGEST-NOT-SET-SEE-TASKS-T054"
 
 tmux_sha256:
   "3.8-r1":
-    x86_64: "TMUX-BUILD-DIGEST-NOT-SET-SEE-TASKS-T054"
-    aarch64: "TMUX-BUILD-DIGEST-NOT-SET-SEE-TASKS-T054"
+    x86_64: "2482d900cc8ce05b1fed05de3ad2c9d34b39a232c33867c1ba61f9217724d027"
+    aarch64: "d000625b516c0334817e151daa570e8c067eb928792848a439e07f550154af23"
 
 # Releases are downloaded from this repository's own GitHub releases; the
 # asset is <base>/tmux-<release>/tmux-<release>-linux-<arch>.tar.gz.
