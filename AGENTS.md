@@ -555,5 +555,5 @@ work; see `docs/web-session-interface.md`.
 <!-- SPECKIT START -->
 For additional context about technologies to be used, project structure,
 shell commands, and other important information, read the current plan
-at specs/031-install-path/plan.md
+at specs/033-tmux-terminals/plan.md
 <!-- SPECKIT END -->
