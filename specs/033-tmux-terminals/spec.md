@@ -860,6 +860,12 @@ run `htop`; type in each in turn; check `stty size` inside.
    with filler, never a garbled one.
 2. **Given** a viewer attaches without typing, **Then** the terminal's size does
    not change.
+   *(Amended 2026-12-06, slice 1 review, for the owner to confirm in #311:
+   with `window-size latest`, tmux 3.4 and 3.8 both give the window to a
+   viewer that attaches, even without typing: attaching counts as its latest
+   activity (**Tested** on private sockets with pseudo-terminals of fixed
+   size). Scenario 1 holds once anyone types. This scenario stands as written
+   only if the owner wants a different size rule.)*
 
 ---
 

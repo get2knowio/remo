@@ -87,8 +87,8 @@ SSH_TRANSPORT_EXIT_CODE = 255
 
 DEFAULT_TIMEOUT = 10.0
 
-#: `projects delete` is the one synchronous mutating verb (kills the zellij
-#: session, `docker rm -f`, `rm -rf` the tree), so it gets a longer budget
+#: `projects delete` is the one synchronous mutating verb (ends its terminals,
+#: `docker rm -f`, `rm -rf` the tree), so it gets a longer budget
 #: than :data:`DEFAULT_TIMEOUT`. Clone/rebuild detach host-side and return a
 #: job ref immediately, so the 10s default holds for them.
 PROJECT_DELETE_TIMEOUT = 30.0
@@ -220,6 +220,10 @@ class ProjectEntry:
     has_devcontainer: bool
     zellij_state: ZellijState
     devcontainer_running: DevcontainerRunning
+    # How many terminals the project's session holds (spec 033, additive): a
+    # number, or None when the host could not count within its 2 s cap or is an
+    # older host that does not report it.
+    terminals: int | None = None
     # Read-only git status (protocol >= 1, additive keys). Older hosts omit
     # them; defaults mean "not tracked / clean", so the entry still parses.
     git_tracked: bool = False
@@ -565,6 +569,13 @@ def get_capabilities(
         raise MalformedResponseError(f"capabilities response invalid: {e}") from e
 
 
+def _coerce_terminals(value: object) -> int | None:
+    """A terminal count from the host: a non-negative int, else None (unknown)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
 def _coerce_count(value: object) -> int:
     """Coerce a git ahead/behind count to a non-negative int, defaulting to 0.
 
@@ -624,6 +635,7 @@ def list_sessions(
                     has_devcontainer=bool(raw.get("has_devcontainer", False)),
                     zellij_state=ZellijState(raw["zellij_state"]),
                     devcontainer_running=DevcontainerRunning(raw["devcontainer_running"]),
+                    terminals=_coerce_terminals(raw.get("terminals")),
                     git_tracked=bool(raw.get("git_tracked", False)),
                     git_dirty=bool(raw.get("git_dirty", False)),
                     git_ahead=_coerce_count(raw.get("git_ahead")),

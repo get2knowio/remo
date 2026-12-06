@@ -1,0 +1,80 @@
+---
+# What the switch to tmux cleans up after itself (spec 033, contracts/migration.md).
+# Included by tasks/main.yml (remote hosts) and ansible/local_setup.yml, after the
+# host scripts and host-info were rendered, and only on the run that switches:
+# when the probe (tasks/multiplexer_switch_probe.yml) found live Zellij sessions
+# of projects it deferred, and once host-info says tmux a second run skips it.
+#
+# remo's own former Zellij files go only when their content is exactly what an
+# earlier remo wrote (files/zellij-legacy.sha256): an edited file is the
+# person's and stays, with a note. The Zellij binary is never removed.
+#
+# Principle V: every registered value is read with | default().
+
+- name: Read the digests of remo's former Zellij files
+  ansible.builtin.set_fact:
+    remo_zellij_legacy_digests: >-
+      {{ lookup('ansible.builtin.file', 'zellij-legacy.sha256').splitlines()
+         | reject('match', '^\s*(#|$)') | map('regex_replace', '\s.*$', '') | list }}
+
+- name: Look at remo's former Zellij files
+  ansible.builtin.stat:
+    path: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.config/zellij/{{ item }}"
+    checksum_algorithm: sha256
+  loop: ['config.kdl', 'layouts/minimal.kdl']
+  register: remo_zellij_files
+
+- name: Remove the former Zellij files remo wrote
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    state: absent
+  loop: "{{ remo_zellij_files.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item | default('') }}"
+  when:
+    - item.stat.exists | default(false)
+    - (item.stat.checksum | default('')) in remo_zellij_legacy_digests
+
+- name: NOTE a Zellij file you edited is kept, not removed
+  ansible.builtin.debug:
+    msg: "{{ item.stat.path }} differs from what remo wrote, so it was left alone."
+  loop: "{{ remo_zellij_files.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item | default('') }}"
+  when:
+    - item.stat.exists | default(false)
+    - (item.stat.checksum | default('')) not in remo_zellij_legacy_digests
+
+# The macOS session directory remo once pinned: removed only when empty.
+- name: Look at the session folder remo once pinned on macOS
+  ansible.builtin.find:
+    paths: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.local/state/remo/zellij"
+    file_type: any
+    hidden: true
+  register: remo_zellij_state_dir
+  failed_when: false
+
+- name: Remove the pinned session folder when it holds nothing
+  ansible.builtin.file:
+    path: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.local/state/remo/zellij"
+    state: absent
+  when:
+    - remo_zellij_state_dir.matched is defined
+    - remo_zellij_state_dir.matched | default(1) == 0
+
+- name: Find the Zellij binary
+  ansible.builtin.shell: |
+    PATH="$PATH:/usr/local/bin:/usr/bin:/opt/homebrew/bin"
+    command -v zellij || true
+  args:
+    executable: /bin/bash
+  register: remo_zellij_binary
+  changed_when: false
+  failed_when: false
+
+- name: NOTE remo no longer uses Zellij; its binary is unused and left in place
+  ansible.builtin.debug:
+    msg: >-
+      remo no longer uses Zellij; the binary at {{ remo_zellij_binary.stdout | default('') | trim }} is unused
+      (remove it with: {{ 'apt remove zellij' if (remo_zellij_binary.stdout | default('') | trim).startswith('/usr/bin') else 'rm ' ~ (remo_zellij_binary.stdout | default('') | trim) }}).
+  when: (remo_zellij_binary.stdout | default('') | trim | length) > 0

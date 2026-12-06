@@ -47,7 +47,7 @@ remo incus list
 remo incus upgrade dev1 --host myserver --host-user paul
 
 # Refresh only specific tools
-remo incus upgrade dev1 --only zellij --only fzf
+remo incus upgrade dev1 --only tmux --only fzf
 
 # Skip specific tools during a tools refresh
 remo incus upgrade dev1 --skip docker --skip nodejs
@@ -99,7 +99,15 @@ writes.
 | `--host-user <user>` | SSH user on the **Incus host**, for host-side `incus` commands — not the container login (always `remo`) |
 | `-v` | Verbose output |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `zellij`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+
+
+> **Terminals and tmux (6.0.0).** remo's sessions are tmux's now, on every host
+> type: `--only tmux` / `--skip tmux` select it (`--only zellij` is refused with a
+> message naming `tmux`). If a host has live Zellij sessions of its projects, the
+> switch is deferred until they end ([upgrading to 6](upgrading-to-6.md)). A
+> project's dev container whose image has no init process leaves zombie processes
+> behind long-running terminals; set `"init": true` in its `devcontainer.json`.
 
 ### Resize Options
 

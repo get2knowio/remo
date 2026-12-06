@@ -12,7 +12,7 @@
 #   configure_devcontainers: Enable/disable devcontainers (default: true)
 #   configure_github_cli: Enable/disable github_cli (default: true)
 #   configure_fzf: Enable/disable fzf (default: true)
-#   configure_zellij: Enable/disable zellij (default: true)
+#   configure_tmux: Enable/disable remo's tmux and terminal tools (default: true)
 
 - name: Configure Hetzner Cloud Server
   hosts: all
@@ -76,13 +76,13 @@
           - fzf (fuzzy finder for TUI menu)
           - @devcontainers/cli
           - GitHub CLI (gh)
-          - Zellij terminal multiplexer
+          - tmux terminals (remo's own static build, several per project)
 
           Login Experience:
           - Project menu auto-starts on SSH login
           - Select projects with arrow keys
           - Devcontainer projects auto-start their container
-          - Non-devcontainer projects use zellij sessions
+          - Projects without a devcontainer get tmux sessions on the host
 
           Connect with:
             ssh remo@{{ ansible_host }}

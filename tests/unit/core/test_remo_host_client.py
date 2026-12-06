@@ -1450,3 +1450,28 @@ class TestLookupTab:
         with pytest.raises(ValueError):
             lookup_tab(SSH_PREFIX, "../../etc/passwd")
         mock_run.assert_not_called()
+
+
+class TestTerminalsField:
+    """Spec 033: `terminals` is additive; an older host omits it."""
+
+    @staticmethod
+    def _entries(mocker, projects):
+        from remo_cli.core import remo_host_client as c
+
+        mocker.patch.object(c, "run_remo_host_json", return_value={"projects": projects})
+        return c.list_sessions(["ssh", "h"])
+
+    def test_absent_null_and_numbers(self, mocker):
+        base = {"has_devcontainer": True, "zellij_state": "active", "devcontainer_running": "running"}
+        entries = self._entries(
+            mocker,
+            [
+                {"name": "old", **base},
+                {"name": "unknown", **base, "terminals": None},
+                {"name": "three", **base, "terminals": 3},
+                {"name": "bad", **base, "terminals": -1},
+                {"name": "flag", **base, "terminals": True},
+            ],
+        )
+        assert [e.terminals for e in entries] == [None, None, 3, None, None]

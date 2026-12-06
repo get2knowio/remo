@@ -875,3 +875,35 @@ class TestTabRecordedOnlyOnAttempt:
         assert result.output.count("Could not remember this tab") == 1
         run.assert_called_once()
         assert run.call_args.kwargs["env"]["REMO_TAB_KEY"] == key
+
+
+class TestPendingSwitchNotice:
+    """Spec 033 FR-082: a configured host still on Zellij says so once."""
+
+    @staticmethod
+    def _run(runner, mocker, version, multiplexer, error=None):
+        from remo_cli.models.host_info import HostInfo
+
+        mocker.patch("remo_cli.core.version.get_current_version", return_value="6.0.0")
+        mocker.patch(
+            "remo_cli.core.ssh.probe_host_tools",
+            return_value=_probe(version, error, HostInfo(multiplexer=multiplexer)),
+        )
+        mocker.patch("remo_cli.core.output.confirm", return_value=False)
+        return runner.invoke(shell, [])
+
+    @pytest.mark.usefixtures("_patch_shell_deps")
+    def test_zellij_host_with_marker_gets_one_line(self, runner, mocker):
+        result = self._run(runner, mocker, "6.0.0", "zellij")
+        assert result.exit_code == 0
+        assert result.output.count("still uses Zellij") == 1
+        assert "remo fixture upgrade webserver" in result.output
+
+    @pytest.mark.usefixtures("_patch_shell_deps")
+    def test_tmux_host_is_silent(self, runner, mocker):
+        assert "Zellij" not in self._run(runner, mocker, "6.0.0", "tmux").output
+
+    @pytest.mark.usefixtures("_patch_shell_deps")
+    def test_host_without_marker_or_unreachable_is_silent(self, runner, mocker):
+        assert "Zellij" not in self._run(runner, mocker, None, "zellij").output
+        assert "Zellij" not in self._run(runner, mocker, None, "zellij", error="ssh failed").output

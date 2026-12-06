@@ -1,0 +1,654 @@
+{# remo-term (spec 033, contracts/remo-term.md): plain POSIX sh, no Jinja below.
+   The whole body is literal: "${#var}" would start a Jinja comment. -#}
+{% raw -%}
+#!/bin/sh
+# remo-term: the one interface to a project's terminals (spec 033, FR-020).
+#
+#   remo-term [--project NAME] [--dir DIR] [--tmux PATH] [--mouse on|off]
+#             [--socket-dir DIR] VERB [ARGS]
+#
+# Runs where the tmux server runs: inside the dev container (the host runs
+# `<runtime> exec ... sh <tools>/remo-term VERB ...` with fixed arguments) or
+# on the host for a project without a dev container. Verbs: list, count, idle,
+# new, attach, end, name, busy, view; internal: shell, run.
+#
+# Exit statuses: 0 ok, 1 negative answer (idle, busy), 2 usage, 3 tmux missing
+# or older than 3.4, 4 no such terminal, 5 terminal cap (32) reached, 6 socket
+# folder unsafe, 7 tmux failed unexpectedly.
+#
+# Every tmux call is `tmux -S <remo socket> -f <remo tmux.conf>`: never the
+# default socket and never ~/.tmux.conf (FR-024). Nothing this script prints
+# is ever run by the caller (FR-033). Runs under dash, busybox ash and bash.
+set -u
+
+CAP=32
+MAX_INDEX=99
+SOCK_PATH_LIMIT=100
+
+die() {
+    status=$1
+    shift
+    printf 'remo-term: %s\n' "$*" >&2
+    exit "$status"
+}
+
+usage() {
+    die 2 "usage: remo-term [--project NAME] [--dir DIR] [--tmux PATH] [--mouse on|off] [--socket-dir DIR] VERB [ARGS]"
+}
+
+# Single-quote a value for a shell command line that tmux will run.
+q() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+case $0 in
+    /*) SELF=$0 ;;
+    *) SELF=$PWD/$0 ;;
+esac
+TOOLS=${SELF%/*}
+
+PROJECT=${REMO_PROJECT:-}
+DIR=
+TMUX_ARG=
+MOUSE=on
+SOCKDIR_ARG=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --project) [ "$#" -ge 2 ] || usage; PROJECT=$2; shift 2 ;;
+        --dir) [ "$#" -ge 2 ] || usage; DIR=$2; shift 2 ;;
+        --tmux) [ "$#" -ge 2 ] || usage; TMUX_ARG=$2; shift 2 ;;
+        --mouse) [ "$#" -ge 2 ] || usage; MOUSE=$2; shift 2 ;;
+        --socket-dir) [ "$#" -ge 2 ] || usage; SOCKDIR_ARG=$2; shift 2 ;;
+        --) shift; break ;;
+        -*) usage ;;
+        *) break ;;
+    esac
+done
+[ "$#" -ge 1 ] || usage
+VERB=$1
+shift
+
+# Any name remo's project index accepts (validate_project_name in remo-lib.sh:
+# not empty, no control character, no "/", no leading "."): names with spaces
+# are legal projects. The name is only ever an argument or single-quoted (q);
+# the session key keeps the safe characters only.
+case $PROJECT in
+    '' | .* | */*) die 2 "--project must be a project name (not empty, no '/', no leading '.')" ;;
+esac
+[ "${#PROJECT}" -le 255 ] || die 2 "--project is longer than 255 characters"
+NL='
+'
+case $PROJECT in *"$NL"*) die 2 "--project must not contain control characters" ;; esac
+if printf '%s' "$PROJECT" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    die 2 "--project must not contain control characters"
+fi
+case $MOUSE in on | off) ;; *) die 2 "--mouse must be on or off" ;; esac
+[ -n "$DIR" ] || DIR=$PWD
+case $DIR in /*) ;; *) die 2 "--dir must be an absolute path" ;; esac
+
+UID_NOW=$(id -u)
+CONF=$TOOLS/tmux.conf
+
+sha8() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | cut -c1-8
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 | cut -c1-8
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 | sed 's/^.*= *//' | cut -c1-8
+    else
+        # No SHA-256 tool in the image: a deterministic stand-in of the same
+        # length. Only the key's uniqueness matters, not its strength.
+        cksum | { read -r sum _; printf '%08x\n' "$sum"; }
+    fi
+}
+
+# Session.key: the project name (55 characters at most), a dash, 8 hex
+# characters of the SHA-256 of the project's absolute folder.
+NAME_PART=$(printf '%s' "$PROJECT" | tr -cd 'A-Za-z0-9._-' | cut -c1-55)
+KEY=$NAME_PART-$(printf '%s' "$DIR" | sha8)
+
+FALLBACK_DIR=/tmp/remo-tmux-$UID_NOW
+# REMO_TERM_SOCKET_DIR moves the default folder (tests, unusual layouts); the
+# folder is checked the same way wherever it is (private, ours, not a link).
+SOCKDIR=${SOCKDIR_ARG:-${REMO_TERM_SOCKET_DIR:-$FALLBACK_DIR}}
+if [ "$(( ${#SOCKDIR} + ${#KEY} + 6 ))" -gt "$SOCK_PATH_LIMIT" ]; then
+    # Sockets have a short path limit (FR-025): use a short folder of our own.
+    printf 'remo-term: socket path too long; using %s\n' "$FALLBACK_DIR" >&2
+    SOCKDIR=$FALLBACK_DIR
+fi
+SOCK=$SOCKDIR/$KEY.sock
+RECORD=$SOCKDIR/$KEY.tmux
+
+# The folder must be ours alone (mode 0700, our own, not a link): a socket in
+# a folder others can write could be replaced (FR-025).
+safe_sockdir() {
+    if [ -L "$SOCKDIR" ]; then
+        return 1
+    fi
+    [ -d "$SOCKDIR" ] || return 1
+    # shellcheck disable=SC2012  # one ls call: the mode (portable) and the numeric owner
+    listing=$(ls -ldn "$SOCKDIR") || return 1
+    perms=$(printf '%s\n' "$listing" | cut -c1-10)
+    owner=$(printf '%s\n' "$listing" | awk '{ print $3 }')
+    [ "$perms" = "drwx------" ] && [ "$owner" = "$UID_NOW" ]
+}
+
+prep_sockdir() {
+    if [ ! -e "$SOCKDIR" ] && [ ! -L "$SOCKDIR" ]; then
+        (umask 077 && mkdir -p "$SOCKDIR") 2>/dev/null
+    fi
+    safe_sockdir || die 6 "socket folder $SOCKDIR is not private (it must be a real folder owned by you with mode 0700)"
+}
+
+tmux_ok() {
+    # $1 = tmux binary; 0 when it is tmux 3.4 or later
+    [ -x "$1" ] || return 1
+    ver=$("$1" -V 2>/dev/null | sed -n 's/^tmux [^0-9]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+    [ -n "$ver" ] || return 1
+    major=${ver% *}
+    minor=${ver#* }
+    [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 4 ]; }
+}
+
+# Which tmux serves this session: the one that started a live server (its
+# record, FR-063), else the one named by --tmux, else the one beside us.
+choose_tmux() {
+    TMUX_BIN=
+    if [ -S "$SOCK" ] && [ -f "$RECORD" ]; then
+        rec=$(sed -n '1p' "$RECORD")
+        case $rec in /*) [ -x "$rec" ] && TMUX_BIN=$rec ;; esac
+    fi
+    [ -n "$TMUX_BIN" ] || TMUX_BIN=${TMUX_ARG:-$TOOLS/tmux}
+    tmux_ok "$TMUX_BIN" || die 3 "tmux 3.4 or later is required (looked at $TMUX_BIN)"
+    [ -f "$CONF" ] || die 3 "remo's tmux configuration is missing ($CONF)"
+}
+
+T() {
+    "$TMUX_BIN" -S "$SOCK" -f "$CONF" "$@"
+}
+
+# tmux expands a start directory (-c) as a format, so a folder named with
+# "#(...)" would run a command: double every "#" so tmux reads the path as is.
+START_DIR=$(printf '%s\n' "$DIR" | sed 's/#/##/g')
+
+# A server must be running for the read verbs to have anything to say.
+have_socket() {
+    [ -S "$SOCK" ]
+}
+
+# A folder that exists must be private, whatever the verb (FR-025).
+check_sockdir() {
+    if [ -e "$SOCKDIR" ] || [ -L "$SOCKDIR" ]; then
+        safe_sockdir || die 6 "socket folder $SOCKDIR is not private (it must be a real folder owned by you with mode 0700)"
+    fi
+}
+
+server_up() {
+    T has-session -t =remo 2>/dev/null
+}
+
+terminals() {
+    # numbers, ascending
+    T list-windows -t =remo -F '#{window_index}' 2>/dev/null | sort -n
+}
+
+term_exists() {
+    case $1 in '' | *[!0-9]*) return 1 ;; esac
+    terminals | grep -qx "$1"
+}
+
+login_shell() {
+    sh_path=${SHELL:-}
+    if [ -z "$sh_path" ] || [ ! -x "$sh_path" ]; then
+        sh_path=
+        if command -v getent >/dev/null 2>&1; then
+            sh_path=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)
+        fi
+    fi
+    if [ -z "$sh_path" ] || [ ! -x "$sh_path" ]; then
+        sh_path=/bin/sh
+    fi
+    printf '%s\n' "$sh_path"
+}
+
+instance() {
+    printf '%s\n' "${REMO_INSTANCE:-$(hostname 2>/dev/null || echo unknown)}"
+}
+
+rand8() {
+    if r=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') && [ "${#r}" -eq 8 ]; then
+        printf '%s\n' "$r"
+    else
+        printf '%08x\n' "$(( ($$ * 2654435761 + $(date +%s)) % 4294967295 ))"
+    fi
+}
+
+# Terminal numbers: the lowest free one in 1..99, at most 32 at a time.
+lowest_free() {
+    have=$(terminals)
+    n=1
+    while [ "$n" -le "$MAX_INDEX" ]; do
+        printf '%s\n' "$have" | grep -qx "$n" || { printf '%s\n' "$n"; return 0; }
+        n=$((n + 1))
+    done
+    return 1
+}
+
+terminal_count() {
+    terminals | grep -c '^[0-9]' || true
+}
+
+filter_name() {
+    printf '%s' "$1" | tr -cd 'A-Za-z0-9._-' | cut -c1-32
+}
+
+program_for_shell() {
+    printf 'exec sh %s --project %s --dir %s --tmux %s --socket-dir %s shell' \
+        "$(q "$SELF")" "$(q "$PROJECT")" "$(q "$DIR")" "$(q "$TMUX_BIN")" "$(q "$SOCKDIR")"
+}
+
+program_for_run() {
+    # $1 = command line to run
+    printf 'exec sh %s --project %s --dir %s --tmux %s --socket-dir %s run -- %s' \
+        "$(q "$SELF")" "$(q "$PROJECT")" "$(q "$DIR")" "$(q "$TMUX_BIN")" "$(q "$SOCKDIR")" "$(q "$1")"
+}
+
+# The helper a tmux key binding (Ctrl-] c) runs to reach this script again.
+self_command() {
+    printf 'sh %s --project %s --dir %s --tmux %s --socket-dir %s' \
+        "$(q "$SELF")" "$(q "$PROJECT")" "$(q "$DIR")" "$(q "$TMUX_BIN")" "$(q "$SOCKDIR")"
+}
+
+start_server() {
+    # $1 = number of the first terminal, $2 = its program, $3 = extra env (optional)
+    prep_sockdir
+    rec_tmp=$RECORD.$$
+    (umask 077 && printf '%s\n' "$TMUX_BIN" >"$rec_tmp") && mv -f "$rec_tmp" "$RECORD"
+    TERMINFO_DIRS=$TOOLS/terminfo${TERMINFO_DIRS:+:$TERMINFO_DIRS} \
+        T new-session -d -s remo -x 200 -y 50 -n '' -c "$START_DIR" \
+        -e "REMO_PROJECT=$PROJECT" -e "REMO_INSTANCE=$(instance)" -e "REMO_TERMINAL=$1" \
+        ${3:+-e "$3"} ${4:+-e "$4"} "$2" || return 1
+    shell_name=$(login_shell)
+    shell_name=${shell_name##*/}
+    # The record names a live server: it goes when the base session ends with
+    # its last terminal. A record that outlives its server means the server
+    # died (its container stopped, the host restarted): view says so.
+    T set-option -g @remo_term_cmd "$(self_command)" \; \
+        set-option -g @remo_shell "$shell_name" \; \
+        set-option -g @remo_last "$1" \; \
+        set-hook -g session-closed "if -F '#{==:#{hook_session_name},remo}' \"run-shell 'rm -f $(q "$RECORD")'\"" 2>/dev/null
+    return 0
+}
+
+# Create a terminal; print its number. $1 = program, $2/$3 = extra env.
+create_terminal() {
+    tries=0
+    while [ "$tries" -lt 5 ]; do
+        tries=$((tries + 1))
+        if server_up; then
+            [ "$(terminal_count)" -lt "$CAP" ] || return 5
+            n=$(lowest_free) || return 5
+            if T new-window -d -t "=remo:$n" -n '' -c "$START_DIR" \
+                -e "REMO_PROJECT=$PROJECT" -e "REMO_INSTANCE=$(instance)" -e "REMO_TERMINAL=$n" \
+                ${2:+-e "$2"} ${3:+-e "$3"} "$1" 2>/dev/null; then
+                printf '%s\n' "$n"
+                return 0
+            fi
+        else
+            n=1
+            if start_server "$n" "$1" "${2:-}" "${3:-}" 2>/dev/null; then
+                printf '%s\n' "$n"
+                return 0
+            fi
+        fi
+    done
+    return 7
+}
+
+# A viewer: a session grouped with the base one, so it chooses its own shown
+# terminal, and that disappears when its client detaches (R6, FR-019).
+attach_viewer() {
+    # $1 = terminal number to show, $2 = viewer name, $3 = "bare" to hide the
+    # status row, $4 = id of a window whose end ends this viewer (view --exec)
+    v=$2
+    show=$1
+    bare=$3
+    endwin=${4:-}
+    # One tmux command line, so the session is made, marked to go away with
+    # its client, and shown the right terminal before anything can reap it
+    # (a detached session marked destroy-unattached is reaped at once).
+    set -- new-session -t =remo -s "$v" ';' set-option destroy-unattached on ';' \
+        set-option mouse "$MOUSE"
+    if [ "$bare" = bare ]; then
+        set -- "$@" ';' set-option status off
+    fi
+    if [ -n "$endwin" ]; then
+        # The hook runs inside the server after the window is gone, so the
+        # viewer leaves with its command's terminal without racing it. It
+        # turns destroy-unattached off before it detaches the client from
+        # outside: on tmux 3.4 and 3.5a, a grouped session destroyed by that
+        # option when its client is detached from outside just after a window
+        # of the group was KILLED (Ctrl-] x, remo-term end) crashes the whole
+        # server, every terminal with it (about one run in three, reproduced on
+        # private sockets; not on 3.8). The kill-session below removes it.
+        set -- "$@" ';' set-hook window-unlinked \
+            "if -F '#{==:#{hook_window},$endwin}' 'set-option -t $v destroy-unattached off ; detach-client -s $v'"
+    fi
+    # Last: a terminal that has already ended must not stop the rest.
+    set -- "$@" ';' select-window -t "$v:$show"
+    T "$@"
+    st=$?
+    if [ "$st" -ne 0 ] && ! T has-session -t "=$v" 2>/dev/null; then
+        # The viewer's session is destroyed with its client (destroy-unattached),
+        # which makes tmux's own status 1: that is a normal detach.
+        st=0
+    fi
+    T kill-session -t "=$v" 2>/dev/null || true
+    return "$st"
+}
+
+shown_terminal() {
+    last=$(T show-options -gv @remo_last 2>/dev/null)
+    if term_exists "$last"; then
+        printf '%s\n' "$last"
+    else
+        terminals | head -n 1
+    fi
+}
+
+lookup_terminal() {
+    # $1 = a number or a name; print the number
+    if term_exists "$1"; then
+        printf '%s\n' "$1"
+        return 0
+    fi
+    T list-windows -t =remo -F '#{window_index} #{window_name}' 2>/dev/null |
+        while read -r num wname; do
+            if [ -n "$wname" ] && [ "$wname" = "$1" ]; then
+                printf '%s\n' "$num"
+                break
+            fi
+        done | head -n 1 | grep . 
+}
+
+cmd_list() {
+    have_socket || return 0
+    choose_tmux
+    T list-windows -t =remo -F '#{window_index} #{window_name}' 2>/dev/null | sort -n |
+        while read -r num wname; do
+            wname=$(filter_name "${wname:-}")
+            if [ -n "$wname" ]; then
+                printf '%s %s\n' "$num" "$wname"
+            else
+                printf '%s\n' "$num"
+            fi
+        done
+    return 0
+}
+
+cmd_count() {
+    if ! have_socket; then
+        echo 0
+        return 0
+    fi
+    choose_tmux
+    terminal_count
+}
+
+cmd_idle() {
+    have_socket || return 0
+    choose_tmux
+    # Every window of every session: a terminal is a terminal whichever session
+    # still holds it. Only a server that is certainly gone (nothing listening on
+    # the socket, or the socket removed) is "no terminal"; any other error (a
+    # refused connection, a version mismatch) means "keep running" (FR-040).
+    if out=$(T list-windows -a -F '#{window_index}' 2>&1); then
+        [ -z "$out" ] && return 0
+        return 1
+    fi
+    case $out in
+        *"no server running on "* | *"error connecting to "*"(No such file or directory)"*) return 0 ;;
+    esac
+    return 7
+}
+
+cmd_new() {
+    select_session=
+    prog=
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --select)
+                [ "$#" -ge 2 ] || usage
+                select_session=$2
+                shift 2
+                ;;
+            --) shift; prog=$*; break ;;
+            *) usage ;;
+        esac
+    done
+    case $select_session in
+        '' | remo) ;;
+        v-????????) printf '%s' "$select_session" | grep -Eq '^v-[0-9a-f]{8}$' || usage ;;
+        *) usage ;;
+    esac
+    choose_tmux
+    prep_sockdir
+    if [ -n "$prog" ]; then
+        program=$(program_for_run "$prog")
+    else
+        program=$(program_for_shell)
+    fi
+    n=$(create_terminal "$program") || {
+        st=$?
+        if [ "$st" -eq 5 ]; then
+            if [ -n "$select_session" ]; then
+                T display-message -t "$select_session" "remo: terminal limit ($CAP) reached" 2>/dev/null
+                return 0
+            fi
+            die 5 "terminal limit ($CAP) reached"
+        fi
+        die 7 "could not create a terminal"
+    }
+    if [ -n "$select_session" ]; then
+        T select-window -t "$select_session:$n" 2>/dev/null || true
+    else
+        printf '%s\n' "$n"
+    fi
+    return 0
+}
+
+cmd_attach() {
+    [ "$#" -ge 1 ] || usage
+    num=$1
+    shift
+    bare=
+    for a in "$@"; do
+        if [ "$a" = --bare ]; then
+            bare=bare
+        else
+            usage
+        fi
+    done
+    have_socket || die 4 "no terminal $num"
+    choose_tmux
+    term_exists "$num" || die 4 "no terminal $num"
+    attach_viewer "$num" "v-$(rand8)" "$bare"
+}
+
+cmd_end() {
+    [ "$#" -eq 1 ] || usage
+    have_socket || die 4 "no terminal $1"
+    choose_tmux
+    term_exists "$1" || die 4 "no terminal $1"
+    T kill-window -t "=remo:$1" 2>/dev/null || die 4 "no terminal $1"
+}
+
+cmd_name() {
+    [ "$#" -ge 1 ] || usage
+    num=$1
+    shift
+    have_socket || die 4 "no terminal $num"
+    choose_tmux
+    term_exists "$num" || die 4 "no terminal $num"
+    new_name=$(filter_name "${*:-}")
+    T rename-window -t "=remo:$num" -- "$new_name" || die 4 "no terminal $num"
+}
+
+cmd_busy() {
+    [ "$#" -eq 1 ] || usage
+    have_socket || die 4 "no terminal $1"
+    choose_tmux
+    term_exists "$1" || die 4 "no terminal $1"
+    fg=$(T display-message -p -t "=remo:$1" '#{pane_current_command}' 2>/dev/null)
+    mine=$(T show-options -gv @remo_shell 2>/dev/null)
+    if [ -z "$mine" ]; then
+        mine=$(login_shell)
+        mine=${mine##*/}
+    fi
+    [ "$fg" = "$mine" ] && return 1
+    return 0
+}
+
+cmd_view() {
+    mode=default
+    arg=
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --new) mode=new; shift ;;
+            --terminal) [ "$#" -ge 2 ] || usage; mode=terminal; arg=$2; shift 2 ;;
+            --exec) [ "$#" -ge 2 ] || usage; mode="exec"; arg=$2; shift 2 ;;
+            *) usage ;;
+        esac
+    done
+    choose_tmux
+    prep_sockdir
+    if [ -f "$RECORD" ] && ! server_up; then
+        printf "remo-term: this project's terminals ended with their tmux server; starting a new terminal 1\n" >&2
+        rm -f "$RECORD" "$SOCK"
+    fi
+    viewer=v-$(rand8)
+    status_file=
+    case $mode in
+        default)
+            if server_up && [ "$(terminal_count)" -ge 1 ]; then
+                target=$(shown_terminal)
+            else
+                target=$(create_terminal "$(program_for_shell)") || die 7 "could not create a terminal"
+            fi
+            ;;
+        new)
+            target=$(create_terminal "$(program_for_shell)") || {
+                [ $? -eq 5 ] && die 5 "terminal limit ($CAP) reached"
+                die 7 "could not create a terminal"
+            }
+            ;;
+        terminal)
+            server_up || { printf 'remo-term: no terminal %s\n' "$arg" >&2; exit 4; }
+            target=$(lookup_terminal "$arg") || {
+                printf 'remo-term: no terminal %s; existing terminals:\n' "$arg" >&2
+                cmd_list >&2
+                exit 4
+            }
+            ;;
+        exec)
+            prep_sockdir
+            status_file=$SOCKDIR/$KEY.status.$(rand8)
+            target=$(create_terminal "$(program_for_run "$arg")" "REMO_TERM_STATUS=$status_file" "REMO_TERM_VIEWER=$viewer") || {
+                [ $? -eq 5 ] && die 5 "terminal limit ($CAP) reached"
+                die 7 "could not create a terminal"
+            }
+            ;;
+    esac
+    endwin=
+    if [ "$mode" = exec ]; then
+        endwin=$(T display-message -p -t "=remo:$target" '#{window_id}' 2>/dev/null)
+        printf '%s' "$endwin" | grep -Eq '^@[0-9]+$' || endwin=
+    fi
+    attach_viewer "$target" "$viewer" "" "$endwin"
+    st=$?
+    if [ -n "$status_file" ]; then
+        if [ -f "$status_file" ]; then
+            code=$(sed -n '1p' "$status_file")
+            rm -f "$status_file"
+            case $code in '' | *[!0-9]*) ;; *) exit "$code" ;; esac
+        fi
+    fi
+    return "$st"
+}
+
+# Internal: the program of a terminal.
+cmd_shell() {
+    unset TMUX TMUX_PANE
+    REMO_PROJECT=$PROJECT
+    REMO_INSTANCE=$(instance)
+    export REMO_PROJECT REMO_INSTANCE
+    [ -z "${REMO_TERMINAL:-}" ] || export REMO_TERMINAL
+    cd "$DIR" 2>/dev/null || cd "${HOME:-/}" || true
+    exec "$(login_shell)" -l
+}
+
+# Internal: run a command line in a terminal (view --exec, new -- CMD).
+cmd_run() {
+    [ "${1:-}" = -- ] && shift
+    [ "$#" -ge 1 ] || usage
+    line=$1
+    viewer=${REMO_TERM_VIEWER:-}
+    if printf '%s' "$viewer" | grep -Eq '^v-[0-9a-f]{8}$'; then
+        # view --exec: show the person the command: start it once its viewer
+        # has attached (or after 30 s, if that never happens).
+        choose_tmux
+        tries=0
+        while [ "$tries" -lt 300 ]; do
+            if T list-clients -F '#{client_session}' 2>/dev/null | grep -qx "$viewer"; then
+                break
+            fi
+            tries=$((tries + 1))
+            sleep 0.1
+        done
+    fi
+    unset TMUX TMUX_PANE
+    REMO_PROJECT=$PROJECT
+    REMO_INSTANCE=$(instance)
+    export REMO_PROJECT REMO_INSTANCE
+    [ -z "${REMO_TERMINAL:-}" ] || export REMO_TERMINAL
+    cd "$DIR" 2>/dev/null || cd "${HOME:-/}" || true
+    if [ -z "${REMO_TERM_STATUS:-}" ]; then
+        # Nobody waits for a status: become the command, so the terminal's
+        # foreground program has its own name (FR-050 names it when ending).
+        case $line in
+            *[\;\&\|\<\>\(\)\$\`\"\'\\\*\?\[\]#~=!\{\}]*)
+                exec sh -c "$line"
+                ;;
+            *)
+                # A plain command and arguments: run it directly.
+                # shellcheck disable=SC2086  # word splitting is the point
+                exec $line
+                ;;
+        esac
+    fi
+    sh -c "$line"
+    code=$?
+    printf '%s\n' "$code" >"$REMO_TERM_STATUS" 2>/dev/null || true
+    exit "$code"
+}
+
+case $VERB in
+    list | count | idle | new | attach | end | name | busy | view) check_sockdir ;;
+esac
+
+case $VERB in
+    list) cmd_list ;;
+    count) cmd_count ;;
+    idle) cmd_idle ;;
+    new) cmd_new "$@" ;;
+    attach) cmd_attach "$@" ;;
+    end) cmd_end "$@" ;;
+    name) cmd_name "$@" ;;
+    busy) cmd_busy "$@" ;;
+    view) cmd_view "$@" ;;
+    shell) cmd_shell ;;
+    run) cmd_run "$@" ;;
+    *) usage ;;
+esac
+{% endraw %}

@@ -1,0 +1,24 @@
+# SHA-256 of every distinct render of remo's former Zellij configuration files
+# (spec 033, contracts/migration.md). The switch removes ~/.config/zellij/config.kdl
+# and ~/.config/zellij/layouts/minimal.kdl ONLY when their content hashes to a line
+# below: a file the person edited is kept (with a note), never deleted.
+#
+# Method: for each template ansible/roles/zellij/templates/config.kdl.j2 and
+# layouts/minimal.kdl.j2 (neither used a Jinja variable, so the render is the file),
+# `git log --follow` lists its revisions; `git show <rev>:<path>` is hashed with
+# sha256sum, once with the file's final newline (ansible's template keeps it) and
+# once without. Format: <sha256>  <file> (<git revision>, <variant>)
+2ca75e8a834a496139a441a77d2a32cb3141d86e6606b73672a69ad7219d59a2  config.kdl (77864cf0, with trailing newline)
+f7e5c7ed3f2feb4b9ac2fb173c9718d177acf3e9b19957951ae31aa123af5d90  config.kdl (77864cf0, without trailing newline)
+d110da3b58a0c09773db11e235f538de4a8d7ed5d8bd9eb4767a8b0791c10625  config.kdl (8b39fd4a, with trailing newline)
+efe4a4c8c4b91fe5e0af296affca5240d1ff84deb79059587eb536f4d25b3da8  config.kdl (8b39fd4a, without trailing newline)
+39a72719cbd98aee2c35462ea98d793a7f8d36607b1cc4217c666ce8037c54bb  config.kdl (3e6859ed, with trailing newline)
+033fe7da1afcf20953fd3828c1baa66d343952af80ea35f31d02a5699c30074e  config.kdl (3e6859ed, without trailing newline)
+0ab175ff7a3c7e269353d95ade7bbcca1dd76f461dce1df2d32dffa7aba99815  config.kdl (fe01c2da, with trailing newline)
+14a4704fdedda5117bdbe63a648cff792a06e056c655aad62c69c2ce357385bc  config.kdl (fe01c2da, without trailing newline)
+5d4f5c5a5bd2aad06f08605cfb893ab3d86c1ccbd819232435b1164b126a10c5  config.kdl (08cbcc35, with trailing newline)
+265eacfa91ca4dc939f85be1800cb9dd12d7371d6f5e6a6ed4695f89c6643694  config.kdl (08cbcc35, without trailing newline)
+2590aa986e5fe84ae868bcc2871f5f19e4f30305980bfac65043f94f73520c06  config.kdl (84289947, with trailing newline)
+bde94a224dbe797b49aa888d2d96e01c1351fca37c27154fdf86bad7fa985ff0  config.kdl (84289947, without trailing newline)
+bde9eceb9d81444c13612d998ad135bdbf873922fc34b5de5457dc19b6975fa2  layouts/minimal.kdl (8b39fd4a, with trailing newline)
+09012f5327e5c68c85ffc97db56fe42d1622414a26d81d425b84c35cb3b76a28  layouts/minimal.kdl (8b39fd4a, without trailing newline)

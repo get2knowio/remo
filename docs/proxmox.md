@@ -51,7 +51,7 @@ remo proxmox list
 remo proxmox upgrade dev1
 
 # Refresh only specific tools
-remo proxmox upgrade dev1 --only zellij --only fzf
+remo proxmox upgrade dev1 --only tmux --only fzf
 
 # Skip specific tools during the upgrade
 remo proxmox upgrade dev1 --skip docker --skip nodejs
@@ -115,7 +115,15 @@ remo proxmox info --name dev1
 | `--host-user <user>` | SSH user on the **Proxmox node**, for host-side `pct` commands — not the container login (always `remo`). Defaults to the value recorded at create/sync time; if none was recorded, your `ssh_config` decides. |
 | `--devcontainer-runtime <name>` | `auto`, `deacon`, or `devcontainer`. Re-provisions the launcher scripts to use the chosen runtime and records the choice on the host. |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `zellij`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+
+
+> **Terminals and tmux (6.0.0).** remo's sessions are tmux's now, on every host
+> type: `--only tmux` / `--skip tmux` select it (`--only zellij` is refused with a
+> message naming `tmux`). If a host has live Zellij sessions of its projects, the
+> switch is deferred until they end ([upgrading to 6](upgrading-to-6.md)). A
+> project's dev container whose image has no init process leaves zombie processes
+> behind long-running terminals; set `"init": true` in its `devcontainer.json`.
 
 `remo proxmox upgrade` only refreshes dev tools inside the container — it makes
 zero provider-side (hypervisor) writes.
@@ -193,7 +201,7 @@ VMID is a hard error — unlike `create`'s best-effort marker application.
 | **LAN IP via DHCP** | Reachable from any LAN device including the Proxmox host |
 | **Unprivileged + Nesting** | Default security posture; Docker-in-Docker works out of the box |
 | **Auto-start on boot** | `--onboot 1` — survives node reboots |
-| **Same dev tools as Incus/Hetzner** | Docker, Node.js, fzf, github_cli, devcontainers, zellij, user_setup |
+| **Same dev tools as Incus/Hetzner** | Docker, Node.js, fzf, github_cli, devcontainers, tmux, user_setup |
 
 ## Devcontainer runtime (deacon by default)
 

@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.unit.tmux_harness import tmux_release_fixture
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ANSIBLE_DIR = REPO_ROOT / "ansible"
 PLAYBOOK = ANSIBLE_DIR / "local_setup.yml"
@@ -64,9 +66,14 @@ def test_play_has_no_rc_file_tasks() -> None:
         assert needle not in code
 
 
-def _run(home: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+def _run(home: Path, *extra: str, path: str | None = None) -> subprocess.CompletedProcess[str]:
+    # remo's tmux comes from a local file:// release built here and checked against
+    # its real digest: the play runs offline with verification on (spec 033).
+    fixture_root = home.parent.parent / f"dl-{home.parent.name}"
+    fixture_root.mkdir(exist_ok=True)
+    tmux_args = tmux_release_fixture(fixture_root)
     env = {
-        "PATH": os.environ["PATH"],
+        "PATH": path or os.environ["PATH"],
         "HOME": str(home),
         "ANSIBLE_NOCOLOR": "1",
         "ANSIBLE_FORCE_COLOR": "0",
@@ -84,6 +91,7 @@ def _run(home: Path, *extra: str) -> subprocess.CompletedProcess[str]:
             "remo_bash_path=/usr/bin/env-bash-for-test",
             "-e",
             "remo_version=9.9.9",
+            *tmux_args,
             *extra,
         ],
         cwd=ANSIBLE_DIR,
@@ -135,11 +143,23 @@ def test_local_setup_installs_then_second_run_changes_nothing(tmp_path: Path) ->
     assert stat.S_IMODE(state.stat().st_mode) == 0o700
     assert (state / "tabs").is_dir()
     assert (state / "local.env").read_text() == (
-        "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\n"
+        "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\nREMO_TMUX=\n"
     )
     assert (home / ".remo-version").read_text() == "9.9.9"
+    # remo's tools for dev containers (spec 033): downloaded, digest-checked,
+    # and nothing else written outside the folders a local setup owns.
+    tools = home / ".local" / "share" / "remo" / "container-tools"
+    assert (tools / "CURRENT").read_text() == "3.8-r1\n"
+    for name in ("tmux", "tmux.conf", "remo-term", "VERSION"):
+        assert (tools / "3.8-r1" / name).exists(), name
+    assert not (home / ".local" / "share" / "remo" / "tmux").exists()  # no host build on a local machine
+    allowed = (".local/share/remo", ".local/state/remo", ".local/bin", ".remo-version")
+    for p in home.rglob("*"):
+        rel = p.relative_to(home).as_posix()
+        if p.is_file() and not rel.startswith(".ansible") and rel not in RC_FILES:
+            assert rel.startswith(allowed), rel
     assert (state / "host-info").read_text() == (
-        "host_kind=local\nmenu_command=1\ninstalled_by=9.9.9\n"
+        "host_kind=local\nmenu_command=1\ninstalled_by=9.9.9\nmultiplexer=tmux\n"
     )
     assert stat.S_IMODE((state / "host-info").stat().st_mode) == 0o644
 
@@ -184,7 +204,7 @@ def test_projects_dir_is_persisted_verbatim_and_idempotent(tmp_path: Path) -> No
     assert first.returncode == 0, first.stdout + first.stderr
     env = home / ".local" / "state" / "remo" / "local.env"
     assert env.read_text() == (
-        f"REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR={folder}\nREMO_PATH=\n"
+        f"REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR={folder}\nREMO_PATH=\nREMO_TMUX=\n"
     )
     assert f'PROJECTS_DIR="{folder}"' in (home / ".local" / "bin" / "remo-host").read_text()
 
@@ -194,7 +214,7 @@ def test_projects_dir_is_persisted_verbatim_and_idempotent(tmp_path: Path) -> No
 
     cleared = _run(home, "-e", json.dumps({"remo_local_projects_dir": ""}))
     assert cleared.returncode == 0, cleared.stdout + cleared.stderr
-    assert env.read_text() == "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\n"
+    assert env.read_text() == "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\nREMO_TMUX=\n"
 
 
 def _render_host_info(**variables: object) -> str:
@@ -208,10 +228,10 @@ def _render_host_info(**variables: object) -> str:
 
 def test_host_info_template_remote_and_local() -> None:
     assert _render_host_info(remo_version="1.2.3") == (
-        "host_kind=remote\nmenu_command=1\ninstalled_by=1.2.3\n"
+        "host_kind=remote\nmenu_command=1\ninstalled_by=1.2.3\nmultiplexer=tmux\n"
     )
     assert _render_host_info(remo_local_install=True) == (
-        "host_kind=local\nmenu_command=1\ninstalled_by=\n"
+        "host_kind=local\nmenu_command=1\ninstalled_by=\nmultiplexer=tmux\n"
     )
     assert _render_host_info(remo_local_install=False).startswith("host_kind=remote\n")
 

@@ -455,16 +455,18 @@ def test_rebuild_resolves_an_index_project(host: Host, tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 # Captured from the unmodified (pre-029) remo-host.sh.j2 against the same
-# fixture: PROJECTS_DIR set, no index file, a fake docker that lists nothing.
+# fixture: PROJECTS_DIR set, no index file, a fake docker that lists nothing;
+# since spec 033 each entry also carries the additive "terminals" count (0 on a
+# host without remo's tmux tools, and for a container that is not running).
 _BASELINE = (
     '{"protocol_version":1,"projects_root":"@PD@","projects":['
-    '{"name":"alpha","has_devcontainer":false,"zellij_state":"absent","devcontainer_running":"unknown",'
+    '{"name":"alpha","has_devcontainer":false,"zellij_state":"absent","terminals":0,"devcontainer_running":"unknown",'
     '"git_tracked":false,"git_dirty":false,"git_ahead":0,"git_behind":0},'
-    '{"name":"beta","has_devcontainer":true,"zellij_state":"absent","devcontainer_running":"stopped",'
+    '{"name":"beta","has_devcontainer":true,"zellij_state":"absent","terminals":0,"devcontainer_running":"stopped",'
     '"git_tracked":false,"git_dirty":false,"git_ahead":0,"git_behind":0},'
-    '{"name":"delta","has_devcontainer":true,"zellij_state":"absent","devcontainer_running":"stopped",'
+    '{"name":"delta","has_devcontainer":true,"zellij_state":"absent","terminals":0,"devcontainer_running":"stopped",'
     '"git_tracked":false,"git_dirty":false,"git_ahead":0,"git_behind":0},'
-    '{"name":"gamma","has_devcontainer":false,"zellij_state":"absent","devcontainer_running":"unknown",'
+    '{"name":"gamma","has_devcontainer":false,"zellij_state":"absent","terminals":0,"devcontainer_running":"unknown",'
     '"git_tracked":true,"git_dirty":true,"git_ahead":0,"git_behind":0}]}\n'
 )
 
@@ -504,7 +506,7 @@ def test_lib_is_sourceable_without_side_effects(host: Host) -> None:
 
 def _menu(host: Host, selections: list[tuple[str, str]], stdin: str = "") -> subprocess.CompletedProcess[str]:
     """Run the rendered project-menu with an fzf shim that answers *selections*
-    (key, row) in order, then exits 1 (Esc). zellij is a logging shim."""
+    (key, row) in order, then exits 1 (Esc). remo-session-shell is a logging shim."""
     pd = str(host.projects_dir) if host.projects_dir is not None else ""
     menu = host.bin / "project-menu"
     menu.write_text(_render("project-menu.sh.j2", dev_workspace_dir=pd, remo_version=""))
@@ -520,7 +522,9 @@ def _menu(host: Host, selections: list[tuple[str, str]], stdin: str = "") -> sub
         f'cat >/dev/null\nn=$(cat "{counter}")\necho $((n + 1)) >"{counter}"\n'
         f'[ -f "{answers}/$n" ] || exit 1\nprintf "%s" "$(cat "{answers}/$n")"',
     )
-    host._shim("zellij", f'echo "zellij $*" >>"{host.root}/zellij.log"; exit 0')
+    shell = host.bin / "remo-session-shell"
+    shell.write_text(f'#!/bin/sh\necho "remo-session-shell $*" >>"{host.root}/zellij.log"\nexit 0\n')
+    shell.chmod(0o755)
     host._shim("sleep", "exit 0")
     assert BASH is not None
     return subprocess.run(
@@ -549,4 +553,4 @@ def test_menu_launches_a_project_whose_name_contains_shadowed(host: Host) -> Non
     result = _menu(host, [("", "shadowed-realm")])
     assert "hidden by an index entry" not in result.stdout
     log = (host.root / "zellij.log").read_text()
-    assert "attach --create shadowed-realm" in log
+    assert "remo-session-shell --project shadowed-realm" in log

@@ -73,10 +73,36 @@ def test_main_yml_includes_host_scripts_and_no_longer_renders_them() -> None:
     """The remote role reaches the scripts only through the shared task file."""
     data = yaml.safe_load(MAIN_YML.read_text())
     includes = [t for t in data if "ansible.builtin.include_tasks" in t]
-    assert [t["ansible.builtin.include_tasks"] for t in includes] == ["host_scripts.yml"]
+    # Spec 033 adds the Zellij switch probe before the scripts and its clean-up
+    # after them; the scripts themselves still come only from the shared file.
+    assert [t["ansible.builtin.include_tasks"] for t in includes] == [
+        "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/multiplexer_switch_probe.yml",
+        "host_scripts.yml",
+        "switch_from_zellij.yml",
+    ]
     assert not [
         t for t in data if str(t.get("name", "")).startswith("Install remo-host script")
     ]
+
+
+def test_switch_probe_and_tmux_role_run_before_anything_that_reads_the_deferral() -> None:
+    """A deferred host keeps its .bashrc (spec 033, FR-080): the probe that sets
+    remo_switch_deferred must run before the first task that reads it (an unset
+    fact reads as "not deferred"), and the tmux role (whose digest check can fail
+    the play) before the first .bashrc guard of the new session model."""
+    data = yaml.safe_load(MAIN_YML.read_text())
+    probe = next(
+        i
+        for i, t in enumerate(data)
+        if "multiplexer_switch_probe.yml" in str(t.get("ansible.builtin.include_tasks", ""))
+    )
+    tmux_role = next(
+        i for i, t in enumerate(data) if (t.get("ansible.builtin.include_role") or {}).get("name") == "tmux"
+    )
+    readers = [i for i, t in enumerate(data) if "remo_switch_deferred" in str(t.get("when", ""))]
+    assert readers, "no task reads remo_switch_deferred"
+    assert probe < min(readers)
+    assert tmux_role < min(readers)
 
 
 def test_every_host_script_task_omits_owner_for_a_local_install() -> None:

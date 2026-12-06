@@ -47,8 +47,9 @@ def _full(toolbox: Path, *, docker_ok: bool = True) -> None:
     _shim(toolbox, "bash", 'echo "5 5.2.37"')
     # `bash -c '<printf ...>'` — answer the probe the way real bash would.
     (toolbox / "bash").write_text('#!/bin/sh\nprintf "5 5.2.37"\n')
-    for tool in ("git", "zellij", "fzf", "deacon", "gh"):
+    for tool in ("git", "fzf", "deacon", "gh"):
         _shim(toolbox, tool, "exit 0")
+    _shim(toolbox, "tmux", 'echo "tmux 3.8"')
     _shim(toolbox, "docker", "exit 0" if docker_ok else "exit 1")
 
 
@@ -69,7 +70,7 @@ class TestCheckPrerequisites:
         "tool,hint",
         [
             ("git", "brew install git"),
-            ("zellij", "brew install zellij"),
+            ("tmux", "brew install tmux"),
             ("fzf", "brew install fzf"),
         ],
     )
@@ -77,9 +78,38 @@ class TestCheckPrerequisites:
         _full(toolbox)
         (toolbox / tool).unlink()
         results = _by_name(local.check_prerequisites())
-        assert results[tool].status == "missing" and results[tool].required
-        assert results[tool].install_hint == hint
-        assert [r.name for r in local.missing_required(list(results.values()))] == [tool]
+        name = "tmux >= 3.4" if tool == "tmux" else tool
+        assert results[name].status == "missing" and results[name].required
+        assert results[name].install_hint == hint
+        assert [r.name for r in local.missing_required(list(results.values()))] == [name]
+
+    @pytest.mark.parametrize(
+        ("version_line", "status"),
+        [
+            ("tmux 3.8", "present"),
+            ("tmux 3.4", "present"),
+            ("tmux next-3.5", "present"),
+            ("tmux 4.0", "present"),
+            ("tmux 3.3a", "missing"),
+            ("tmux 2.9", "missing"),
+            ("not a version", "missing"),
+        ],
+    )
+    def test_tmux_must_be_3_4_or_later(self, toolbox, version_line, status):
+        _full(toolbox)
+        _shim(toolbox, "tmux", f'echo "{version_line}"')
+        r = _by_name(local.check_prerequisites())["tmux >= 3.4"]
+        assert r.status == status and r.required
+        if status == "missing":
+            assert r.install_hint == "brew install tmux"
+            assert ("3.4 or later" in r.detail) or ("did not report" in r.detail)
+        assert (local.detect_tmux() is not None) is (status == "present")
+
+    def test_zellij_is_no_longer_required_or_even_looked_for(self, toolbox):
+        _full(toolbox)
+        names = [r.name for r in local.check_prerequisites()]
+        assert not any("zellij" in n for n in names)
+        assert "tmux >= 3.4" in names
 
     def test_bash_3_2_only_is_missing(self, toolbox):
         _full(toolbox)
@@ -139,20 +169,20 @@ class TestCheckPrerequisites:
         monkeypatch.setattr(local, "OS_RELEASE_PATH", release)
         assert _by_name(local.check_prerequisites())["git"].install_hint == expected
 
-    def test_zellij_has_no_apt_package_so_it_points_at_the_docs(self, toolbox, monkeypatch, tmp_path):
+    def test_tmux_hint_on_debian_names_the_package(self, toolbox, monkeypatch, tmp_path):
         _full(toolbox)
-        (toolbox / "zellij").unlink()
+        (toolbox / "tmux").unlink()
         release = tmp_path / "os-release"
         release.write_text("ID=debian\n")
         monkeypatch.setattr(local.platform, "system", lambda: "Linux")
         monkeypatch.setattr(local, "OS_RELEASE_PATH", release)
-        assert _by_name(local.check_prerequisites())["zellij"].install_hint == local.ZELLIJ_URL
+        assert _by_name(local.check_prerequisites())["tmux >= 3.4"].install_hint == "sudo apt install tmux"
 
     def test_table_renders_every_row(self, toolbox):
         _full(toolbox, docker_ok=False)
-        (toolbox / "zellij").unlink()
+        (toolbox / "tmux").unlink()
         table = local.render_prerequisites(local.check_prerequisites())
-        assert "TOOL" in table and "brew install zellij" in table
+        assert "TOOL" in table and "brew install tmux" in table
         assert "not running" in table and "gh (optional)" in table
 
 
@@ -172,6 +202,7 @@ def ready(mocker, home):
     mocker.patch.object(local, "check_prerequisites", return_value=ok)
     mocker.patch.object(local, "find_bash", return_value=("/b/bash", "5.2"))
     mocker.patch.object(local, "detect_devcontainer_runtime", return_value=("deacon", "/b/deacon"))
+    mocker.patch.object(local, "detect_tmux", return_value=("/b/tmux", "3.8"))
     return mocker.patch.object(local, "run_playbook", return_value=0)
 
 
@@ -194,6 +225,7 @@ class TestSetup:
         assert extra["ansible_python_interpreter"] == os.sys.executable
         assert extra["remo_bash_path"] == "/b/bash"
         assert extra["devcontainer_runtime"] == "deacon"
+        assert extra["remo_local_tmux"] == "/b/tmux"  # recorded as REMO_TMUX by the play
 
     def test_a_projects_dir_with_spaces_reaches_the_play_whole(self, ready, tmp_path):
         # key=value extra vars split at the first space; the JSON form does not.
@@ -259,14 +291,30 @@ class TestSetup:
             local.setup()
 
     def test_missing_required_tool_fails_before_the_playbook(self, mocker, home, capsys):
-        missing = [local.Prerequisite("zellij", True, "missing", "not found", "brew install zellij")]
+        missing = [local.Prerequisite("tmux >= 3.4", True, "missing", "not found", "brew install tmux")]
         mocker.patch.object(local, "check_prerequisites", return_value=missing)
         play = mocker.patch.object(local, "run_playbook")
-        with pytest.raises(PreconditionError, match="zellij"):
+        with pytest.raises(PreconditionError, match="tmux"):
             local.setup()
         play.assert_not_called()
         assert local.get_local_host() is None
-        assert "brew install zellij" in capsys.readouterr().out
+        assert "brew install tmux" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("system", ["Darwin", "Linux"])
+    @pytest.mark.parametrize("shim", [None, "tmux 3.3a"])
+    def test_setup_refuses_when_tmux_is_missing_or_too_old(self, toolbox, home, monkeypatch, mocker, system, shim):
+        """On macOS and Linux alike (spec 033, FR-062): setup stops before any play."""
+        _full(toolbox)
+        monkeypatch.setattr(local.platform, "system", lambda: system)
+        if shim is None:
+            (toolbox / "tmux").unlink()
+        else:
+            _shim(toolbox, "tmux", f'echo "{shim}"')
+        play = mocker.patch.object(local, "run_playbook")
+        with pytest.raises(PreconditionError, match=r"tmux >= 3\.4"):
+            local.setup()
+        play.assert_not_called()
+        assert local.get_local_host() is None
 
     def test_warnings_for_engine_and_optional_tools(self, ready, mocker, capsys):
         mocker.patch.object(
@@ -520,7 +568,7 @@ def test_setup_preserves_a_hand_edited_second_local_entry(ready, tmp_config_dir)
 class TestToolPath:
     def test_dirs_of_detected_tools_deduplicated_in_order(self, ready, monkeypatch):
         found = {
-            "zellij": "/opt/homebrew/bin/zellij",
+            "tmux": "/opt/homebrew/bin/tmux",
             "fzf": "/opt/homebrew/bin/fzf",
             "git": "/usr/bin/git",
             "docker": "/Applications/Docker/bin/docker",
@@ -540,82 +588,43 @@ class TestToolPath:
         assert _play_vars(ready.call_args.args[1])["remo_local_path"] == "/b"
 
 
-class TestOldSessionNote:
-    def _setup(self, ready, monkeypatch, system, result=None, exc=None):
-        monkeypatch.setattr(local.platform, "system", lambda: system)
-        seen = {}
+class TestSwitchNote:
+    """After setup, one line says whether the machine runs tmux or still waits
+    for live Zellij sessions to end (spec 033, FR-080); replaces the note about
+    sessions started outside a pinned directory."""
 
-        def fake_run(argv, **kw):
-            seen["argv"], seen["env"], seen["timeout"] = argv, kw.get("env"), kw.get("timeout")
-            if exc:
-                raise exc
-            return result
+    def _host_info(self, home, text):
+        info = home / ".local" / "state" / "remo" / "host-info"
+        info.parent.mkdir(parents=True, exist_ok=True)
+        info.write_text(text)
 
-        monkeypatch.setattr(local.subprocess, "run", fake_run)
-        return seen
-
-    def _res(self, rc=0, out=""):
-        import subprocess
-
-        return subprocess.CompletedProcess([], rc, out, "")
-
-    def test_sessions_found_prints_the_note_without_the_pinned_dir(self, ready, monkeypatch, capsys):
-        monkeypatch.setenv("ZELLIJ_SOCKET_DIR", "/pinned")
-        seen = self._setup(ready, monkeypatch, "Darwin", self._res(out="a\nb\n"))
+    def test_switched_with_a_zellij_binary_says_it_is_left_alone(self, ready, home, monkeypatch, capsys):
+        self._host_info(home, "host_kind=local\nmenu_command=1\ninstalled_by=1\nmultiplexer=tmux\n")
+        monkeypatch.setattr(local.shutil, "which", lambda t, *a, **k: "/bin/zellij" if t == "zellij" else None)
         local.setup()
         out = capsys.readouterr().out
-        assert "2 sessions started before this upgrade are still running outside" in out
-        assert "zellij attach NAME" in out
-        assert seen["argv"] == ["zellij", "list-sessions", "--no-formatting"]
-        assert "ZELLIJ_SOCKET_DIR" not in seen["env"] and seen["timeout"] == 5
+        assert "remo no longer uses Zellij here" in out and "untouched" in out
 
-    def test_singular(self, ready, monkeypatch, capsys):
-        self._setup(ready, monkeypatch, "Darwin", self._res(out="only\n"))
+    def test_switched_without_zellij_is_silent(self, ready, home, monkeypatch, capsys):
+        self._host_info(home, "multiplexer=tmux\n")
+        monkeypatch.setattr(local.shutil, "which", lambda *a, **k: None)
         local.setup()
-        assert "1 session started before this upgrade is still running" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "Zellij" not in out and "pending" not in out
 
-    def test_exited_sessions_are_not_counted(self, ready, monkeypatch, capsys):
-        out = (
-            "live [Created 1h ago]\n"
-            "gone [Created 2d ago] (EXITED - attach to resurrect)\n"
-        )
-        self._setup(ready, monkeypatch, "Darwin", self._res(out=out))
+    @pytest.mark.parametrize("text", [None, "host_kind=local\nmenu_command=1\n", "multiplexer=zellij\n"])
+    def test_a_deferred_switch_is_said_to_be_pending(self, ready, home, capsys, text):
+        if text is not None:
+            self._host_info(home, text)
         local.setup()
-        assert "1 session started before this upgrade is still running" in capsys.readouterr().out
+        out = capsys.readouterr().out + capsys.readouterr().err
+        assert "switch to tmux is pending" in out and "zellij kill-session NAME" in out
 
-    def test_only_exited_sessions_is_silent(self, ready, monkeypatch, capsys):
-        out = "gone [Created 2d ago] (EXITED - attach to resurrect)\n"
-        self._setup(ready, monkeypatch, "Darwin", self._res(out=out))
+    def test_the_old_pinned_directory_note_is_gone(self, ready, home, monkeypatch, capsys):
+        monkeypatch.setattr(local.platform, "system", lambda: "Darwin")
         local.setup()
         assert "started before this upgrade" not in capsys.readouterr().out
-
-    def test_none_is_silent(self, ready, monkeypatch, capsys):
-        self._setup(ready, monkeypatch, "Darwin", self._res(out="\n"))
-        local.setup()
-        assert "started before this upgrade" not in capsys.readouterr().out
-
-    @pytest.mark.parametrize("exc", [FileNotFoundError("zellij"), OSError("x")])
-    def test_error_is_silent(self, ready, monkeypatch, capsys, exc):
-        self._setup(ready, monkeypatch, "Darwin", exc=exc)
-        local.setup()
-        assert "started before this upgrade" not in capsys.readouterr().out
-
-    def test_timeout_is_silent(self, ready, monkeypatch, capsys):
-        import subprocess
-
-        self._setup(ready, monkeypatch, "Darwin", exc=subprocess.TimeoutExpired("zellij", 5))
-        local.setup()
-        assert "started before this upgrade" not in capsys.readouterr().out
-
-    def test_nonzero_is_silent(self, ready, monkeypatch, capsys):
-        self._setup(ready, monkeypatch, "Darwin", self._res(rc=1, out="a\n"))
-        local.setup()
-        assert "started before this upgrade" not in capsys.readouterr().out
-
-    def test_non_darwin_never_runs_zellij(self, ready, monkeypatch):
-        seen = self._setup(ready, monkeypatch, "Linux", self._res(out="a\n"))
-        local.setup()
-        assert "argv" not in seen
+        assert not hasattr(local, "_note_sessions_outside_session_dir")
 
 
 def test_a_changed_host_info_makes_setup_report_a_change(ready, home):

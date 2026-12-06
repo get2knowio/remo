@@ -25,6 +25,7 @@ class RemoteCapability:
     projects_root: str
     operations: list[str] = field(default_factory=list)
     zellij: bool = False
+    tmux: bool = False
     docker: bool = False
     host_kind: str | None = None
 
@@ -63,6 +64,7 @@ class RemoteCapability:
             projects_root=str(data.get("projects_root", "")),
             operations=list(data.get("operations", []) or []),
             zellij=bool(data.get("zellij", False)),
+            tmux=bool(data.get("tmux", False)),
             docker=bool(data.get("docker", False)),
             host_kind=host_kind,
         )

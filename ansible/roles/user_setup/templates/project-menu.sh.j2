@@ -1,5 +1,5 @@
 #!{{ remo_bash_path | default('/bin/bash') }}
-# project-menu - TUI menu for selecting/managing project zellij sessions
+# project-menu - TUI menu for selecting/managing project sessions (tmux terminals)
 # Managed by Ansible - do not edit manually
 
 set -e
@@ -13,22 +13,7 @@ REMO_LIB_PATH="$(dirname "${BASH_SOURCE[0]}")/remo-lib.sh"
 # shellcheck source=/dev/null
 . "$REMO_LIB_PATH"
 
-# Pin zellij's session namespace. zellij keeps session sockets in
-# $XDG_RUNTIME_DIR/zellij, falling back to /tmp/zellij-$UID when that variable
-# is unset — and ssh sets it only for a LOGIN SESSION (`ssh host`, a shell
-# channel), not for `ssh host <command>`, which is what `remo shell -p`, the web
-# console and the SSM connector all use. Without this the two contexts see
-# different sessions on the same host: `remo shell` reattached while
-# `remo shell -p NAME` created a duplicate in /tmp, and `remo-host sessions
-# list` reported no active sessions to the console.
-#
-# Guarded on the directory existing, so a host without systemd-logind keeps
-# today's /tmp fallback instead of pointing somewhere nothing will create.
-if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
-    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-fi
-# One session directory on macOS and the tool PATH recorded at setup (spec 030).
-remo_pin_session_dir || exit 1
+# The tool PATH recorded at setup (spec 030).
 remo_load_local_path
 # A bare `remo shell` now starts this menu as the SSH command (spec 030), so the
 # .bashrc TERM fallback that ran just before the old login hook never runs. Apply
@@ -43,26 +28,6 @@ REMO_VERSION="{{ remo_version }}"
 {% else %}
 REMO_VERSION=""
 {% endif %}
-
-# Get list of active zellij sessions (excludes EXITED sessions)
-get_active_sessions() {
-    if command -v zellij &> /dev/null; then
-        # Strip ANSI color codes, exclude EXITED sessions, and get session names
-        zellij list-sessions 2>/dev/null | remo_strip_ansi | grep -v 'EXITED' | awk '{print $1}' || true
-    fi
-}
-
-# Clean up exited zellij sessions
-cleanup_exited_sessions() {
-    if command -v zellij &> /dev/null; then
-        # Get list of exited sessions and delete them
-        local exited_sessions
-        exited_sessions=$(zellij list-sessions 2>/dev/null | remo_strip_ansi | grep 'EXITED' | awk '{print $1}' || true)
-        for session in $exited_sessions; do
-            [ -n "$session" ] && zellij delete-session "$session" &>/dev/null || true
-        done
-    fi
-}
 
 # Load the project list (explicit index records + PROJECTS_DIR subdirectories)
 # into parallel arrays. A malformed index is reported on stderr and leaves the
@@ -130,14 +95,7 @@ get_git_status_indicators() {
 
 # Build menu options
 build_menu_options() {
-    local active_sessions
     local options=()
-
-    # Clean up any exited sessions first
-    cleanup_exited_sessions
-
-    # Get active sessions as array
-    mapfile -t active_sessions < <(get_active_sessions)
 
     # Get all projects (index records and PROJECTS_DIR subdirectories)
     load_projects
@@ -155,11 +113,36 @@ build_menu_options() {
         wait "$pid" 2>/dev/null || true
     done
 
-    # Create associative array for quick lookup of active sessions
+    # Which projects have terminals (FR-075: the live mark). Counted in
+    # parallel, 2 s each at most; a container that is not running is not
+    # started to find out, and an unknown count shows no mark.
     declare -A active_map
-    for session in "${active_sessions[@]}"; do
-        [ -n "$session" ] && active_map["$session"]=1
+    local counts_dir cpids=() n
+    counts_dir="$(mktemp -d)"
+    for i in "${!PROJ_NAMES[@]}"; do
+        if [ "${PROJ_STATUS[$i]}" = "ok" ]; then
+            ( remo_project_terminals "${PROJ_NAMES[$i]}" "${PROJ_PATHS[$i]}" "{{ devcontainer_cli_bin }}" >"$counts_dir/$i" 2>/dev/null ) &
+            cpids+=($!)
+        fi
     done
+    for pid in "${cpids[@]}"; do
+        wait "$pid" 2>/dev/null || true
+    done
+    for i in "${!PROJ_NAMES[@]}"; do
+        n="$(cat "$counts_dir/$i" 2>/dev/null || true)"
+        if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ]; then
+            active_map["${PROJ_NAMES[$i]}"]=1
+        elif [ "$n" = "0" ] && { [ -d "${PROJ_PATHS[$i]}/.devcontainer" ] || [ -f "${PROJ_PATHS[$i]}/.devcontainer.json" ]; }; then
+            # FR-043: no terminal is left in a container remo started and no
+            # viewer is around to run the stop rule - the menu runs it now.
+            remo_sess_init "${PROJ_PATHS[$i]}"
+            if [ -s "$REMO_SESS_DIR/owner" ] \
+                && [ -n "$(docker ps -q --filter "label=devcontainer.local_folder=${PROJ_PATHS[$i]}" 2>/dev/null)" ]; then
+                remo_stop_rule_check "${PROJ_PATHS[$i]}" "{{ devcontainer_cli_bin }}" "${PROJ_NAMES[$i]}" || true
+            fi
+        fi
+    done
+    rm -rf "$counts_dir"
 
     # Blank separator (rendered as non-selectable header line by fzf --header-lines)
     options+=("")
@@ -210,7 +193,7 @@ build_menu_options() {
     options+=("[Clone new repo]")
     options+=("[Exit to shell]")
     options+=("")
-    options+=("$(printf '\033[36mLegend:  \033[33m●\033[36m changes  \033[36m⇡\033[36m push  \033[35m⇣\033[36m pull  \033[32m⚡\033[36m active\033[0m')")
+    options+=("$(printf '\033[36mLegend:  \033[33m●\033[36m changes  \033[36m⇡\033[36m push  \033[35m⇣\033[36m pull  \033[32m⚡\033[36m terminals open\033[0m')")
 
     printf '%s\n' "${options[@]}"
 }
@@ -390,11 +373,13 @@ handle_delete() {
         fi
     fi
 
-    # Check for active zellij session
-    local has_session=false
-    if zellij list-sessions 2>/dev/null | remo_strip_ansi | grep -v 'EXITED' | grep -q "^${project_name}\b"; then
+    # Check for open terminals (a plain project's are ended with it; a
+    # devcontainer project's end with its container)
+    local has_session=false terminals
+    terminals="$(remo_project_terminals "$project_name" "$project_dir" "{{ devcontainer_cli_bin }}")"
+    if [[ "$terminals" =~ ^[0-9]+$ ]] && [ "$terminals" -ge 1 ]; then
         has_session=true
-        warnings+=("$(printf '\033[32m  ⚡ Active zellij session (will be killed)\033[0m')")
+        warnings+=("$(printf '\033[32m  ⚡ Open terminals (they will be ended)\033[0m')")
     fi
 
     # Check for running devcontainer
@@ -434,11 +419,10 @@ handle_delete() {
         docker rm -f "$container_id" &>/dev/null || true
     fi
 
-    # Kill zellij session if active
-    if [ "$has_session" = true ]; then
-        echo "  Killing zellij session..."
-        zellij kill-session "$project_name" &>/dev/null || true
-        zellij delete-session "$project_name" &>/dev/null || true
+    # End the terminals of a project without a devcontainer (FR-092)
+    if [ "$has_session" = true ] && [ ! -d "$project_dir/.devcontainer" ] && [ ! -f "$project_dir/.devcontainer.json" ]; then
+        echo "  Ending terminals..."
+        remo_end_host_terminals "$project_name" "$project_dir"
     fi
 
     # Remove project directory
@@ -450,7 +434,7 @@ handle_delete() {
     sleep 1
 }
 
-# Launch or attach to a zellij session for a project
+# Launch or attach to a project's terminals
 launch_session() {
     local project_name="$1"
     local project_dir
@@ -469,16 +453,14 @@ launch_session() {
         return 1
     fi
 
-    echo "Launching $project_name..."
-
-    # Clean up any exited session with this name before attaching
-    if zellij list-sessions 2>/dev/null | remo_strip_ansi | grep -q "^$project_name.*EXITED"; then
-        zellij delete-session "$project_name" 2>/dev/null || true
+    # Never attach a project from inside one of its own terminals (FR-007).
+    if [ -n "${REMO_TERMINAL:-}" ] && [ "${REMO_PROJECT:-}" = "$project_name" ]; then
+        echo "You are already in a terminal of $project_name (terminal $REMO_TERMINAL)."
+        sleep 2
+        return 1
     fi
 
-    # Always use zellij for every project
-    # The session starts in the project directory
-    # If it has a devcontainer, the shell inside will handle starting it
+    echo "Launching $project_name..."
     cd "$project_dir"
 
     # Remember which project this terminal tab attached, so `remo resume` can
@@ -487,24 +469,13 @@ launch_session() {
         "$HOME/.local/bin/remo-host" sessions record --key "$REMO_TAB_KEY" --project "$project_name" >/dev/null 2>&1 || true
     fi
 
-    # Try to attach, and if it fails due to corrupted session layout, clean up and retry
-    # remo-session-shell is the session's shell: it starts the devcontainer for
-    # a devcontainer project and otherwise hands over to the login shell. Zellij
-    # applies --default-shell/--default-cwd when it CREATES the session.
-    local session_opts=(options --default-shell "$HOME/.local/bin/remo-session-shell" --default-cwd "$project_dir")
-    if ! zellij attach --create "$project_name" "${session_opts[@]}" 2>&1; then
-        echo "Session may be corrupted, cleaning up and retrying..."
-        # Kill any orphaned zellij processes for this session
-        zellij kill-session "$project_name" 2>/dev/null || true
-        zellij delete-session "$project_name" 2>/dev/null || true
-        # Remove corrupted session cache files
-        rm -rf "$HOME/.cache/zellij"/*/session_info/"$project_name" 2>/dev/null || true
-        # Retry creating a fresh session
-        zellij attach --create "$project_name" "${session_opts[@]}"
-    fi
+    # remo-session-shell attaches to the project's terminals (inside its
+    # devcontainer when it has one). Detaching returns here (FR-075); a failure
+    # of the attach does not end the menu.
+    "$HOME/.local/bin/remo-session-shell" --project "$project_name" || true
 
-    # Reset terminal state after zellij detach — zellij can leave the tty in
-    # raw mode and bracketed paste enabled, breaking arrow keys and paste
+    # Reset terminal state after the viewer ends - a detached tmux client can
+    # leave the tty in raw mode and bracketed paste enabled
     stty sane 2>/dev/null
     printf '\e[?2004l'
 }
@@ -587,7 +558,7 @@ main() {
                 ;;
         esac
 
-        # After detaching from zellij, loop back to show menu again
+        # After detaching, loop back to show menu again
     done
 }
 

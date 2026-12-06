@@ -17,22 +17,7 @@ REMO_LIB_PATH="$(dirname "${BASH_SOURCE[0]}")/remo-lib.sh"
 # shellcheck source=/dev/null
 . "$REMO_LIB_PATH"
 
-# Pin zellij's session namespace. zellij keeps session sockets in
-# $XDG_RUNTIME_DIR/zellij, falling back to /tmp/zellij-$UID when that variable
-# is unset — and ssh sets it only for a LOGIN SESSION (`ssh host`, a shell
-# channel), not for `ssh host <command>`, which is what `remo shell -p`, the web
-# console and the SSM connector all use. Without this the two contexts see
-# different sessions on the same host: `remo shell` reattached while
-# `remo shell -p NAME` created a duplicate in /tmp, and `remo-host sessions
-# list` reported no active sessions to the console.
-#
-# Guarded on the directory existing, so a host without systemd-logind keeps
-# today's /tmp fallback instead of pointing somewhere nothing will create.
-if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
-    export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-fi
-# One session directory on macOS and the tool PATH recorded at setup (spec 030).
-remo_pin_session_dir || exit 1
+# The tool PATH recorded at setup (spec 030).
 remo_load_local_path
 
 show_usage() {
@@ -108,11 +93,6 @@ if [ ! -d ".devcontainer" ] && [ ! -f ".devcontainer.json" ]; then
     echo "Starting devcontainer anyway (will use default configuration)..."
 fi
 
-# If inside zellij, rename the current tab to the project name
-if [ -n "$ZELLIJ" ]; then
-    zellij action rename-tab "$REPO_NAME"
-fi
-
 # Start the devcontainer if not already running
 echo "Starting devcontainer for $REPO_NAME..."
 {{ devcontainer_cli_bin }} up --workspace-folder "$WORKSPACE_DIR" {{ devcontainer_up_extra_args }}
@@ -138,7 +118,3 @@ while true; do
     break
 done
 
-# When we exit the devcontainer, rename tab back to "host"
-if [ -n "$ZELLIJ" ]; then
-    zellij action rename-tab "host"
-fi

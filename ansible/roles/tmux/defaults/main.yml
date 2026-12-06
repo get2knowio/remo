@@ -1,0 +1,33 @@
+---
+# remo's own tmux (spec 033). The binary is built by remo's CI
+# (.github/workflows/tmux-build.yml, scripts/tmux/build.sh) and published as the
+# non-latest GitHub release `tmux-<release>`. Every download is checked against
+# the SHA-256 below BEFORE it is unpacked (FR-061); a release without both
+# digests fails the play, naming what is missing.
+
+# The release the host and the dev containers use, and every release this
+# version of remo knows how to install (older ones stay pinned so a running
+# server's folder is never needed again once no `*.tmux` record names it).
+tmux_release: "3.8-r1"
+tmux_releases: ["3.8-r1"]
+
+# Placeholder for a digest the owner has not supplied yet (tasks.md T054: the
+# two values come from the published SHA256SUMS of the first
+# `tmux-build.yml` run with publish=true). It is deliberately not a valid
+# digest: the role refuses to run while any pin is not 64 lowercase hex
+# characters, and tests/unit/test_tmux_pins.py fails the same way. Never
+# replace verification with a skip.
+tmux_digest_placeholder: "TMUX-BUILD-DIGEST-NOT-SET-SEE-TASKS-T054"
+
+tmux_sha256:
+  "3.8-r1":
+    x86_64: "TMUX-BUILD-DIGEST-NOT-SET-SEE-TASKS-T054"
+    aarch64: "TMUX-BUILD-DIGEST-NOT-SET-SEE-TASKS-T054"
+
+# Releases are downloaded from this repository's own GitHub releases; the
+# asset is <base>/tmux-<release>/tmux-<release>-linux-<arch>.tar.gz.
+tmux_download_base: "https://github.com/get2knowio/remo/releases/download"
+
+# The account's home. Remote hosts: /home/<remo_user>; the local machine sets
+# remo_scripts_home (ansible/local_setup.yml).
+tmux_home: "{{ remo_scripts_home | default('/home/' ~ (remo_user | default('remo'))) }}"

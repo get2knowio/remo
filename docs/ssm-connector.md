@@ -5,7 +5,7 @@ Manager (SSM), with **no inbound ports** on the target and no VPN. A
 **connector** is a Linux machine remo already manages, enrolled as an SSM
 **hybrid-activated managed node** in your own AWS account. Starting an SSM
 session against it with Remo's session document (`remo-attach`) lands the
-caller in the same Zellij/devcontainer project session that `remo shell -p
+caller in the same tmux/devcontainer project session that `remo shell -p
 <project>` reaches, on any host/project pair the connector was explicitly
 told to expose.
 

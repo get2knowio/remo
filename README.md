@@ -213,7 +213,7 @@ remo hetzner create             # Provision a VM (or: remo ec2 create / remo inc
 remo shell                      # Connect to your environment
 ```
 
-You land in an interactive project menu. Pick a project, and you're in a persistent Zellij session with your DevContainer already running. Disconnect anytime — your session survives.
+You land in an interactive project menu. Pick a project, and you're in a persistent tmux session with your DevContainer already running. Disconnect anytime — your terminals keep running.
 
 ```
   Remote Coding Server
@@ -257,19 +257,58 @@ sessions with zero inbound ports and no VPN. See
 
 ## The Dev Workflow
 
-### Persistent Sessions
+### Persistent Sessions and Several Terminals
 
-[Zellij](https://zellij.dev/) keeps your terminal sessions alive across SSH disconnects:
+Every project has one session, kept by [tmux](https://github.com/tmux/tmux)
+(remo ships its own pinned, digest-checked build; yours is never touched). A
+session holds up to 32 **terminals** that keep running when you detach, close the
+browser tab, or lose the connection. For a project with a DevContainer, the
+terminals run **inside the container** (nothing is added to your image or project
+files); a project without one runs them on the host.
 
-- **Detach**: `Ctrl+d` returns to the project menu
+One status row at the bottom always shows how to leave: `detach: Ctrl-] d`. With
+two or more terminals it also shows them as tabs (number, and name when you gave
+one). **`Ctrl ]` is the only key remo reserves**; everything else, including
+`Ctrl d`, `Ctrl b`, `Ctrl a`, `Ctrl z`, `Alt` combinations and function keys,
+reaches your program.
+
+| Keys (after `Ctrl ]`) | Does |
+| --- | --- |
+| `d` | Detach (terminals keep running); back to the project menu |
+| `c` | New terminal (the lowest free number) |
+| `n` / `p` | Next / previous terminal |
+| `1`-`9` | Go to that terminal |
+| `x` | End this terminal everywhere (asks first when a program is running in it, naming it) |
+| `,` | Name this terminal |
+| `[` | Scroll back (tmux's copy mode; `q` or `Esc` leaves) |
+| `?` | Show these keys |
+| `Ctrl ]` | Send a real `Ctrl ]` to the program |
+
+**Mouse.** Clicking `detach: Ctrl-] d` detaches, and clicking a tab shows that
+terminal. This needs tmux's mouse support, which is on by default; the price is
+that dragging selects text in tmux rather than in your terminal, so use your
+terminal's selection modifier (usually `Shift`, `Option` on macOS) to select
+natively. To turn the mouse off for a remo user on a host, create the marker
+`~/.config/remo/tmux-mouse-off` there; the hint is still shown and the keys work
+as before, only clicking does nothing.
+
+**Two screens.** Each viewer picks its own shown terminal, and a terminal takes
+the size of the viewer that attached or was typed in last, so a phone and a
+laptop can share one (the other viewer shows a cropped picture with filler).
+
+- **Detach**: `Ctrl ]` then `d` returns to the project menu
 - **Reconnect**: SSH back in, select the same project to resume exactly where you left off
+
+> **6.0.0 changes the keys.** Detach is `Ctrl ]` then `d` (it used to be
+> `Ctrl d`), and `Ctrl d` now reaches your program, so pressing it at a prompt
+> ends that terminal. See [Upgrading to 6.0.0](docs/upgrading-to-6.md).
 
 ### Project Menu
 
 The `fzf`-powered menu shows your projects from `~/projects`:
 
 - **Arrow keys** or **1-9**: Select a project
-- **Enter**: Launch/attach to the project's Zellij session
+- **Enter**: Launch/attach to the project's tmux session (the ⚡ mark means it has terminals)
 - **c**: Clone a new repository
 - **x**: Exit to shell
 
@@ -326,9 +365,15 @@ devcontainer **only if all of these hold**:
 3. Nothing else has a session in it: no `exec` session is open in the container
    (an editor, `deacon exec`, a Claude Code session), and neither keep-running
    marker exists (below). If remo cannot tell, it leaves the container running.
+4. **No terminal exists in it.** Detaching leaves terminals running, so a container
+   with any terminal is never stopped; only when the last terminal has ended does
+   the rule stop it (checked when a remo viewer ends, and by the next `remo`
+   action on the project: the menu or `remo-host sessions list`; nothing runs on a
+   timer). If remo cannot ask the container within 10 seconds, it leaves it running.
+   A pending rebuild never ends terminals: it is reported and waits until you end them.
 
 Otherwise the container stays up and the exit says why. Closing a pane,
-`zellij kill-session`, a dropped connection and a host shutdown never stop the
+detaching, a dropped connection and a host shutdown never stop the
 container, so a container remo started can outlive its sessions; the next remo
 session that finishes as the last one stops it.
 
@@ -358,7 +403,7 @@ cleaned up by the next session.
 
 ### Resume After a Dropped Connection
 
-When an SSH connection drops (laptop lid, flaky Wi-Fi), the project's Zellij session keeps
+When an SSH connection drops (laptop lid, flaky Wi-Fi), the project's terminals keep
 running on the host. `remo resume` puts the tab back:
 
 ```bash
@@ -436,7 +481,7 @@ Every remo environment includes:
 | **Dev Containers CLI** | `devcontainer up`, `devcontainer exec`, etc. |
 | **Node.js 24 LTS** | From NodeSource repository |
 | **GitHub CLI** | `gh` for GitHub workflow integration |
-| **Zellij** | Terminal multiplexer for persistent sessions |
+| **tmux** | remo's own pinned static build: persistent sessions with several terminals |
 | **fzf** | Fuzzy finder powering the project menu (server-side) |
 
 ---
@@ -532,7 +577,7 @@ remo remove mybox                   # deregister when you're done
 ### Install the dev tools: `remo configure`
 
 `add` only *registers* a host — it installs nothing. Until you configure it, an
-added host has no `remo-host`, no zellij and no project launcher, so `remo web`
+added host has no `remo-host`, no tmux tools and no project launcher, so `remo web`
 lists it with an **"update req."** badge and no sessions you can open.
 
 ```bash
@@ -540,7 +585,7 @@ remo configure NAME [--only TOOL] [--skip TOOL] [--yes] [-v]
 ```
 
 This runs the same Ansible play the providers use, so the host ends up with
-Docker, Node.js, zellij, fzf, the GitHub CLI, the devcontainers CLI and
+Docker, Node.js, tmux, fzf, the GitHub CLI, the devcontainers CLI and
 `remo-host`. It is idempotent — re-run it any time to refresh the tools, which
 is also how you update a host after upgrading `remo` itself.
 
@@ -571,12 +616,12 @@ offers to run it for you when the host is behind, exactly as it does for
 provider hosts. A host you added but never configured is left alone: no marker,
 no prompt, straight into a login shell.
 
-A zellij upgrade is **deferred while sessions are live**. zellij keeps sessions
-per version, so replacing the binary under a running session would leave it
-alive but invisible — the next attach would start a fresh session instead. When
-the installed zellij has live sessions, configure/upgrade keeps it, prints a
-`WARNING zellij upgrade … DEFERRED` line naming them, and carries on with
-everything else; close those sessions and re-run with `--only zellij` to finish.
+The switch from Zellij to tmux is **deferred while Zellij sessions of the host's
+projects are live**. Replacing the scripts under a running Zellij session would
+hide it, so when one exists configure/upgrade leaves the host's scripts,
+`host-info`, `.bashrc` and Zellij untouched, prints a `WARNING switch to tmux
+DEFERRED … zellij kill-session NAME` line naming them, and carries on with
+everything else; end those sessions and re-run the same command to finish.
 
 #### Example: an OrbStack VM
 
@@ -823,7 +868,7 @@ Don't have the `remo` CLI or an SSH setup on the device in front of you? `remo w
 home-lab Docker service that discovers every project across all of your registered instances
 (Proxmox, AWS, Hetzner, Incus) and streams a real interactive terminal to any browser — no local
 CLI, no SSH keys on the client. It connects to your instances server-to-instance over SSH, the same
-way the CLI does, and attaches to the exact same persistent Zellij/devcontainer session `remo shell`
+way the CLI does, and attaches to the exact same persistent tmux/devcontainer session `remo shell`
 would.
 
 > ⚠️ **Security boundary:** `remo web` is a **single-trusted-user MVP with no login**. Anyone who can
