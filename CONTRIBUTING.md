@@ -228,6 +228,52 @@ We use [Semantic Versioning](https://semver.org/):
 | `teardown.yml` | Manual | Teardown Hetzner server |
 | `release-please.yml` | Push to main | Maintain the stable release PR (version bump + CHANGELOG); tag on merge |
 | `release.yml` | Tag push (`v*`) | Build once; GitHub release (wheels + `manifest.json`, attested); image to GHCR. Never uploads to PyPI |
+| `tmux-build.yml` | Pull request (`scripts/tmux/**`), manual | Build remo's static tmux; manual `publish` creates the non-latest release `tmux-<release>` (see [remo's tmux build](#remos-tmux-build)) |
+
+## remo's tmux build
+
+remo ships its own static tmux (spec 033), built from source by CI and
+published as a GitHub release of this repository. Nothing about it goes to
+PyPI, and it is not a remo release.
+
+- **Build**: `scripts/tmux/build.sh <x86_64|aarch64> <out-dir> <release>` compiles tmux, libevent and
+  ncurses statically against musl inside an Alpine image pinned by digest,
+  from source tarballs whose SHA-256 are committed in
+  `scripts/tmux/sources.sha256`. It checks them before unpacking and refuses
+  to run while any value is a `REPLACE` marker. The tarball
+  `tmux-<release>-linux-<arch>.tar.gz` holds `bin/tmux`, `terminfo/` and
+  `licenses/`. A pull request that touches `scripts/tmux/**` or the workflow
+  builds both architectures and keeps them as a workflow artifact; it never
+  publishes.
+- **Publish** (a maintainer, from the default branch; `<release>` is the tmux
+  version and a rebuild counter, for example `3.8-r1`):
+
+  ```bash
+  gh workflow run tmux-build.yml --repo get2knowio/remo -f release=3.8-r1 -f publish=true
+  ```
+
+  This creates the release with the tag `tmux-3.8-r1`, both tarballs and
+  `SHA256SUMS`, and attests both tarballs (`gh attestation verify <tarball>
+  --repo get2knowio/remo`). Never reuse a release name: bump `-r<N>`.
+- **Never "latest"**: the release is created with `make_latest=false`
+  (`gh release create --latest=false`) and is not a pre-release.
+  `install.sh` reads `releases/latest` and `remo self-update` the `v*` and
+  `rc-*` tags, so a `tmux-*` release that became "latest" would break
+  installs. After publishing, check that
+  `curl -fsSL https://github.com/get2knowio/remo/releases/latest -o /dev/null -w '%{url_effective}\n'`
+  still ends in `/tag/v<remo version>`.
+- **Digests reach remo by hand**: copy the two SHA-256 values from the
+  published `SHA256SUMS` into `ansible/roles/tmux/defaults/main.yml`
+  (`tmux_sha256`, one entry per release and architecture; the role arrives
+  with the switch to tmux). A release with no digest for both architectures
+  fails the play and `tests/unit/test_tmux_pins.py`, and remo never installs
+  a build it has no committed digest for.
+- **Bumping a source**: change its file name, URL and version in `build.sh`
+  and its digest in `sources.sha256` together (take the digest from a
+  verified download, never from beside it), then publish a new `-r<N>`.
+  Moving the Alpine image (its digest in `build.sh`) can move musl, which is
+  linked into the binary: the build then fails until `MUSL_VERSION` and
+  `scripts/tmux/licenses/musl-COPYRIGHT` match the image's musl.
 
 ## Updating the Installer
 

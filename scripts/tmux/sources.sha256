@@ -1,0 +1,25 @@
+# SHA-256 of the three source tarballs remo's tmux build compiles
+# (spec 033, FR-060/FR-061; contract contracts/tmux-release.md).
+# `sha256sum -c` format. scripts/tmux/build.sh downloads each tarball and
+# checks it against this file before it unpacks anything; a mismatch, or a
+# missing line, stops the build.
+#
+# How each value was obtained:
+# tmux 3.8        https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz
+#   The SHA-256 GitHub records for the release asset
+#   (`gh release view 3.8 --repo tmux/tmux --json assets`), matching a download.
+# libevent 2.1.13 https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz
+#   The same, for release-2.1.13-stable of libevent/libevent.
+# ncurses 6.5     https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz
+#   Not on GitHub. `sha256sum` of a download whose detached signature
+#   (ncurses-6.5.tar.gz.sig, same folder) verifies against the ncurses
+#   maintainer's key, and which equals the copy on the maintainer's own site.
+#
+# To bump a source: change its version constant (and URL, if the layout
+# changed) in build.sh and its line here in the same change. Take the new
+# digest from the upstream record described above, or from a download whose
+# signature you verified; never from a checksum file served beside it. Then
+# publish a new -r<N>.
+e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e  tmux-3.8.tar.gz
+f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c  libevent-2.1.13-stable.tar.gz
+136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6  ncurses-6.5.tar.gz
