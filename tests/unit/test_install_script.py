@@ -516,6 +516,15 @@ class TestStableRouting:
         )
         assert _local(sandbox.installs()[0][3]) == "remo_cli-9.9.9-py3-none-any.whl"
 
+    def test_default_refuses_a_prerelease_manifest(self, sandbox, fake_path) -> None:
+        fx.publish_latest(sandbox.root, "rc-9.9.9rc1")
+        result = sandbox.run(path=fake_path(uv=True))
+        assert result.returncode == 1
+        assert "A stable release was requested but rc-9.9.9rc1 is not one." in result.stderr
+        assert sandbox.urls() == [LATEST_URL]
+        assert sandbox.installs() == []
+        assert not sandbox.record.exists()
+
     def test_explicit_version_reads_its_tag(self, sandbox, fake_path) -> None:
         r = sandbox.run("--version", "9.9.9", "--with", "ec2", path=fake_path(uv=True))
         assert r.returncode == 0, r.stderr
@@ -1099,7 +1108,7 @@ LATEST_URL = "https://github.com/get2knowio/remo/releases/latest/download/manife
 API_URL = "https://api.github.com/repos/get2knowio/remo/releases?per_page=20"
 
 
-class TestReleaseStillBeingPublished:
+class TestMissingReleaseManifest:
     @staticmethod
     def _publishing(sandbox: Sandbox, **kw) -> None:
         """v9.9.10 is out but asset-less, so `latest/download` serves nothing."""
@@ -1124,7 +1133,7 @@ class TestReleaseStillBeingPublished:
             "https://github.com/get2knowio/remo/releases/download/v9.9.9/manifest.json",
         ]
         assert _local(sandbox.installs()[0][3]) == "remo_cli-9.9.9-py3-none-any.whl"
-        assert "v9.9.10 is the newest release but is still being published" in r.stderr
+        assert "v9.9.10 is the newest release, but it has no manifest.json" in r.stderr
         assert "Installing v9.9.9 instead" in r.stderr
         assert sandbox.record_json()["channel"] == "stable"
 
@@ -1138,8 +1147,8 @@ class TestReleaseStillBeingPublished:
         self._publishing(sandbox)
         r = sandbox.run(path=fake_path(uv=True), dry=True)
         assert r.returncode == 0, r.stderr
-        assert "still being published" in r.stderr
-        assert "still being published" not in r.stdout
+        assert "has no manifest.json" in r.stderr
+        assert "has no manifest.json" not in r.stdout
         assert "releases/download/v9.9.9/remo_cli-9.9.9-py3-none-any.whl" in r.stdout
 
     def test_drafts_and_prereleases_are_never_the_fallback(self, sandbox, fake_path) -> None:
@@ -1151,7 +1160,7 @@ class TestReleaseStillBeingPublished:
         r = sandbox.run(path=fake_path(uv=True))
         assert r.returncode == 0, r.stderr
         assert _local(sandbox.installs()[0][3]) == "remo_cli-9.9.9-py3-none-any.whl"
-        assert "still being published" not in r.stderr, "a draft is not a newer release"
+        assert "has no manifest.json" not in r.stderr, "a draft is not a newer release"
 
     def test_latest_404_with_the_newest_release_already_complete_needs_no_note(
         self, sandbox, fake_path
@@ -1161,7 +1170,7 @@ class TestReleaseStillBeingPublished:
         fx.write_api_releases(sandbox.root, ["rc-9.9.9rc1", "v9.9.9"])
         r = sandbox.run(path=fake_path(uv=True))
         assert r.returncode == 0, r.stderr
-        assert "still being published" not in r.stderr
+        assert "has no manifest.json" not in r.stderr
         assert _local(sandbox.installs()[0][3]) == "remo_cli-9.9.9-py3-none-any.whl"
 
     def test_a_working_latest_needs_no_api_call(self, sandbox, fake_path) -> None:
@@ -1169,18 +1178,48 @@ class TestReleaseStillBeingPublished:
         assert r.returncode == 0, r.stderr
         assert not _uses_host(sandbox.urls(), "api.github.com")
 
-    def test_no_stable_release_with_a_manifest_fails_clearly(self, sandbox, fake_path) -> None:
+    def test_legacy_stable_releases_without_assets_fail_clearly(
+        self, sandbox, fake_path, tmp_path
+    ) -> None:
         shutil.rmtree(sandbox.root / "latest")
-        fx.write_api_releases(
-            sandbox.root, ["v9.9.10", "rc-9.9.9rc1", "v9.9.9"],
-            without_manifest=("v9.9.10", "v9.9.9"),
+        fx.write_api_releases(sandbox.root, ["rc-9.9.9rc1", "v4.4.2", "v4.4.1"])
+        listing_path = sandbox.root / "api" / "releases.json"
+        listing = json.loads(listing_path.read_text(encoding="utf-8"))
+        listing.insert(0, {
+            "tag_name": "tmux-3.8-r1",
+            "draft": False,
+            "prerelease": False,
+            "assets": [{"name": "SHA256SUMS"}],
+        })
+        for release in listing:
+            if release["tag_name"].startswith("v"):
+                release["assets"] = []
+        listing_path.write_text(json.dumps(listing), encoding="utf-8")
+        pipx_listing = tmp_path / "pipx-list"
+        pipx_listing.write_text("remo-cli 4.4.2\n", encoding="utf-8")
+        r = sandbox.run(
+            path=fake_path(uv=True, pipx=True), env_extra={"SHIM_PIPX_LIST": str(pipx_listing)}
         )
-        r = sandbox.run(path=fake_path(uv=True))
         assert r.returncode == 1
         assert LATEST_URL in r.stderr
-        assert "No recent stable release carries a manifest.json yet" in r.stderr
-        assert "v9.9.10 is still being published" in r.stderr
-        assert sandbox.installs() == [] and not sandbox.record.exists()
+        assert "No recent stable release carries a manifest.json" in r.stderr
+        assert "latest: v4.4.2" in r.stderr
+        assert "may predate the manifest-based installer" in r.stderr
+        assert "still being published" not in r.stderr
+        assert sandbox.urls() == [LATEST_URL, API_URL]
+        assert sandbox.calls("uv") == sandbox.calls("pipx") == []
+        assert not sandbox.record.exists()
+
+    def test_missing_stable_manifest_stops_before_bootstrapping_uv(self, sandbox, fake_path) -> None:
+        shutil.rmtree(sandbox.root / "latest")
+        fx.write_api_releases(
+            sandbox.root, ["rc-9.9.9rc1", "v4.4.2"], without_manifest=("v4.4.2",)
+        )
+        result = sandbox.run(path=fake_path())
+        assert result.returncode == 1
+        assert "No recent stable release carries a manifest.json" in result.stderr
+        assert sandbox.urls() == [LATEST_URL, API_URL]
+        assert not sandbox.record.exists()
 
     def test_no_stable_release_at_all_fails_clearly(self, sandbox, fake_path) -> None:
         shutil.rmtree(sandbox.root / "latest")
@@ -1216,7 +1255,7 @@ class TestReleaseStillBeingPublished:
         assert not _uses_host(sandbox.urls(), "api.github.com")
         assert sandbox.installs() == []
 
-    def test_bare_prerelease_skips_one_still_being_published(self, sandbox, fake_path) -> None:
+    def test_bare_prerelease_skips_one_without_a_manifest(self, sandbox, fake_path) -> None:
         fx.write_api_releases(
             sandbox.root, ["rc-9.9.10rc1", "v9.9.9", "rc-9.9.9rc1"],
             without_manifest=("rc-9.9.10rc1",),
@@ -1225,7 +1264,7 @@ class TestReleaseStillBeingPublished:
         assert r.returncode == 0, r.stderr
         assert f"{RC_URL}/manifest.json" in sandbox.urls()
         assert _local(sandbox.installs()[0][3]) == WHL_CLI_RC
-        assert "rc-9.9.10rc1 is the newest release but is still being published" in r.stderr
+        assert "rc-9.9.10rc1 is the newest release, but it has no manifest.json" in r.stderr
         assert sandbox.record_json()["channel"] == "prerelease"
 
     def test_bare_prerelease_with_no_manifest_anywhere_fails_clearly(
@@ -1236,8 +1275,8 @@ class TestReleaseStillBeingPublished:
         )
         r = sandbox.run("--prerelease", path=fake_path(uv=True))
         assert r.returncode == 1
-        assert "No recent pre-release carries a manifest.json yet" in r.stderr
-        assert "rc-9.9.10rc1 is still being published" in r.stderr
+        assert "No recent pre-release carries a manifest.json" in r.stderr
+        assert "latest: rc-9.9.10rc1" in r.stderr
         assert "v9.9.9" not in r.stderr, "never offers stable for a pre-release request"
         assert sandbox.installs() == []
 

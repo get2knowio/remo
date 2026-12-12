@@ -364,10 +364,17 @@ class TestGithubLookup:
         ("channel", "tag", "what"),
         [("stable", "v5.0.2", "stable release"), ("prerelease", "rc-5.1.0rc1", "pre-release")],
     )
-    def test_no_release_with_a_manifest_names_the_pending_one(self, mocker, channel, tag, what):
+    def test_no_release_with_a_manifest_names_the_newest_one(self, mocker, channel, tag, what):
         _resp(mocker, [_rel(tag, manifest=False)])
-        with pytest.raises(ReleaseLookupError, match=f"no {what}.*manifest.*{tag}"):
+        with pytest.raises(ReleaseLookupError, match=f"no recent {what}.*manifest.*{tag}"):
             get_latest_github_release("o/r", channel)
+
+    def test_legacy_stable_release_without_assets_does_not_imply_pending_upload(self, mocker):
+        stable = _rel("v4.4.2")
+        stable["assets"] = []
+        _resp(mocker, [_rel("tmux-3.8-r1"), _rel("rc-5.0.0rc3"), stable])
+        with pytest.raises(ReleaseLookupError, match=r"no recent stable release.*latest: v4\.4\.2"):
+            get_latest_github_release("o/r", "stable")
 
     def test_assets_of_an_unexpected_shape_count_as_no_manifest(self, mocker):
         _resp(mocker, [{"tag_name": "v5.0.2", "prerelease": False, "assets": "x"}])
