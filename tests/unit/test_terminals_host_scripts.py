@@ -25,7 +25,7 @@ from tests.unit.test_ansible_templates import (  # noqa: F401  (fixture)
     _write_shim,
     rendered_script,
 )
-from tests.unit.test_session_shell import render
+from tests.unit.test_session_shell import approve_reference, render
 
 RELEASE = "3.8-r1"
 
@@ -172,6 +172,7 @@ def test_a_host_without_remo_tools_has_no_terminals(rendered_script: Path, tmp_p
 
 
 def _container_shims(tmp_path: Path, *, running: bool, count: str = "0\n", idle_rc: int = 0) -> tuple[Path, Path]:
+    approve_reference(tmp_path / "home", tmp_path / "projects" / "beta")
     shims = tmp_path / "shims"
     log = tmp_path / "calls.log"
     _write_shim(
@@ -346,9 +347,17 @@ def test_host_term_names_the_remo_socket_folder_tmux_and_tools(tmp_path: Path) -
 
 def test_container_term_script_is_fixed_and_carries_only_the_release(tmp_path: Path) -> None:
     install_fake_term(tmp_path / "home")
-    r = _lib(tmp_path, 'remo_container_term_argv devcontainer /w demo count; printf "%s\\n" "${REMO_CT_ARGV[@]}"')
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    approve_reference(tmp_path / "home", workspace)
+    r = _lib(
+        tmp_path,
+        'remo_container_term_argv devcontainer "$WORKSPACE" demo count && printf "%s\\n" "${REMO_CT_ARGV[@]}"',
+        {"WORKSPACE": str(workspace)},
+    )
+    assert r.returncode == 0, r.stderr
     argv = r.stdout.splitlines()
-    assert argv[:4] == ["devcontainer", "exec", "--workspace-folder", "/w"]
+    assert argv[:4] == ["devcontainer", "exec", "--workspace-folder", str(workspace)]
     assert "REMO_PROJECT=demo" in argv
     script = next(a for a in argv if a.startswith("r="))
     assert script.startswith(f"r={RELEASE}; for d in /opt/remo/$r /tmp/remo-tools/$r;")
@@ -360,11 +369,14 @@ def test_container_term_never_interpolates_the_project_name_into_the_script(tmp_
     """Project names may hold spaces, quotes and `$` (the index allows them): the
     name travels as an `env` assignment, one argument, never as script text."""
     install_fake_term(tmp_path / "home")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    approve_reference(tmp_path / "home", workspace)
     hostile = "a b'; touch PWNED; $(id) \"x"
     r = _lib(
         tmp_path,
-        'remo_container_term_argv devcontainer /w "$HOSTILE" count; printf "%s\\0" "${REMO_CT_ARGV[@]}"',
-        {"HOSTILE": hostile},
+        'remo_container_term_argv devcontainer "$WORKSPACE" "$HOSTILE" count && printf "%s\\0" "${REMO_CT_ARGV[@]}"',
+        {"HOSTILE": hostile, "WORKSPACE": str(workspace)},
     )
     assert r.returncode == 0, r.stderr
     argv = r.stdout.split("\0")[:-1]
