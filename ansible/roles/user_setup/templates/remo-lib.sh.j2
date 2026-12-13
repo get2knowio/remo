@@ -398,27 +398,38 @@ remo_detach() {
 
 # Run a command with a time limit: `timeout`, `gtimeout` (Homebrew coreutils),
 # else a watchdog that kills it, so a hung `git fetch` never blocks a menu.
-remo_timeout() {
-    local secs="$1"
+remo_timeout() (
+    local secs="$1" signal=TERM opts=()
     shift
+    # Read-only count probes have a hard deadline, even for clients that
+    # catch TERM and wait for the engine to finish. Keep normal shutdown
+    # semantics for other callers such as git fetch.
+    if [[ "${1:-}" == --hard ]]; then
+        shift
+        signal=KILL
+        opts=(-s KILL)
+    fi
     if command -v timeout >/dev/null 2>&1; then
-        timeout "$secs" "$@"
+        timeout "${opts[@]}" "$secs" "$@"
         return $?
     fi
     if command -v gtimeout >/dev/null 2>&1; then
-        gtimeout "$secs" "$@"
+        gtimeout "${opts[@]}" "$secs" "$@"
         return $?
     fi
+    # Give the command its own process group. Killing only the wrapper can
+    # leave a child holding the capture pipe open (e.g. a hung Docker query).
+    set -m
     "$@" &
     local pid=$! rc watchdog
-    ( sleep "$secs"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    ( sleep "$secs"; kill -s "$signal" -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
     watchdog=$!
     wait "$pid" 2>/dev/null
     rc=$?
-    kill "$watchdog" 2>/dev/null
+    kill -TERM -- "-$watchdog" 2>/dev/null
     wait "$watchdog" 2>/dev/null
     return "$rc"
-}
+)
 
 # ---------------------------------------------------------------------------
 # remo's tmux (spec 033)
@@ -464,22 +475,26 @@ remo_host_tmux() {
 }
 
 # The host-side folder for remo's tmux sockets (FR-025): ~/.local/state/remo/tmux,
-# created 0700; refused when it is not ours alone, since a socket there is shell
-# access. (remo-term itself moves to a short /tmp folder when a socket path
-# would be too long, and says so.)
+# refused when it is not ours alone, since a socket there is shell access.
+# Read-only lookups do not create a missing directory. remo-term uses a short
+# /tmp folder when a socket path would be too long.
 remo_tmux_socket_dir() {
     local base="${REMO_STATE_DIR:-$HOME/.local/state/remo}" dir owner mode
     dir="$base/tmux"
-    if [[ ! -d "$dir" ]]; then
+    if [[ -L "$dir" ]]; then
+        echo "remo: refusing to use the socket folder $dir: it is a link (sockets there are shell access). Fix: rm '$dir'" >&2
+        return 1
+    fi
+    if [[ ! -e "$dir" ]]; then
+        if [[ "${1:-}" = --read-only ]]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
         mkdir -p -m 0700 "$base" 2>/dev/null
         mkdir -m 0700 "$dir" 2>/dev/null || [[ -d "$dir" ]] || {
             echo "remo: cannot create the socket folder $dir" >&2
             return 1
         }
-    fi
-    if [[ -L "$dir" ]]; then
-        echo "remo: refusing to use the socket folder $dir: it is a link (sockets there are shell access). Fix: rm '$dir'" >&2
-        return 1
     fi
     owner="$(stat -c %u "$dir" 2>/dev/null || stat -f %u "$dir" 2>/dev/null)"
     mode="$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)"
@@ -513,6 +528,11 @@ remo_host_term() {
 
 # The argv of that call, in REMO_HT_ARGV, for callers that wrap it in a timeout.
 remo_host_term_argv() {
+    local socket_opts=()
+    if [[ "$1" = --read-only ]]; then
+        socket_opts+=("$1")
+        shift
+    fi
     local project="$1" dir="$2" tools tmux sockdir
     shift 2
     tools="$(remo_tools_dir)" || {
@@ -523,7 +543,7 @@ remo_host_term_argv() {
         echo "remo: tmux 3.4 or later is not available on this host. Run: remo configure (or install tmux 3.4+ on this machine)" >&2
         return 3
     }
-    sockdir="$(remo_tmux_socket_dir)" || return 6
+    sockdir="$(remo_tmux_socket_dir "${socket_opts[@]}")" || return 6
     REMO_HT_ARGV=(sh "$tools/remo-term" --project "$project" --dir "$dir" --tmux "$tmux" --socket-dir "$sockdir" "$@")
 }
 
@@ -591,42 +611,99 @@ remo_container_tools_stream() {
     return "$rc"
 }
 
-# How many terminals a project has: a number, or "null" when that could not be
-# told within 2 seconds (FR-073). A project whose container is not running has 0
-# and nothing is started to find out. Only lines this function validates
-# itself are read from the container (FR-033).
-#   remo_project_terminals PROJECT DIR RUNTIME_CLI
-remo_project_terminals() {
-    local project="$1" dir="$2" cli="$3" running out
-    # A host without remo's tmux tools has no terminals: nothing could have
-    # started one (a half-upgraded host never gets here: its scripts are old).
-    if ! remo_tools_release >/dev/null 2>&1; then
-        echo 0
-        return 0
-    fi
+# Bound the whole reply before loading it into Bash. A valid one is at most
+# "running\n999\n". Replace NUL (which Bash discards) with an invalid byte,
+# and preserve extra blank lines through command substitution with a sentinel.
+_remo_count_query() (
+    set -o pipefail
+    local rc=0
+    remo_timeout 2 --hard "$@" 2>/dev/null | head -c 16 | LC_ALL=C tr '\000' '?' || rc=$?
+    printf '.'
+    return "$rc"
+)
+
+# Print the terminal count and container state for a project. The container
+# lookup and runtime exec share the same 2 s deadline (FR-073). No container
+# is started, and only validated numbers are accepted from it (FR-033).
+remo_project_terminal_info() {
+    local project="$1" dir="$2" cli="$3" out count=null state=unknown
+    local query=(false)
     if [[ -d "$dir/.devcontainer" || -f "$dir/.devcontainer.json" ]]; then
-        running="$(docker ps -q --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)" || { echo null; return 0; }
-        if [[ -z "$running" ]]; then
-            echo 0
-            return 0
+        if ! remo_tools_release >/dev/null 2>&1; then
+            query=(printf '0\n')
+        elif remo_container_term_argv "$cli" "$dir" "$project" count 2>/dev/null; then
+            query=("${REMO_CT_ARGV[@]}")
         fi
-        remo_container_term_argv "$cli" "$dir" "$project" count 2>/dev/null || { echo null; return 0; }
-        out="$(remo_timeout 2 "${REMO_CT_ARGV[@]}" 2>/dev/null)" || { echo null; return 0; }
+        local rc=0
+        out="$(_remo_count_query bash -c '
+            dir=$1; shift
+            running=$(docker ps -q --filter "label=devcontainer.local_folder=$dir") || exit 1
+            if [[ -z "$running" ]]; then
+                printf "stopped\n0\n"
+            else
+                printf "running\n"
+                exec "$@"
+            fi
+        ' remo-terminal-count "$dir" "${query[@]}" 2>/dev/null)" || rc=$?
+        case "${out%%$'\n'*}" in
+            running|stopped) state="${out%%$'\n'*}" ;;
+        esac
+        if [[ "$rc" -eq 0 ]]; then
+            count="${out#*$'\n'}"
+        elif ! remo_tools_release >/dev/null 2>&1; then
+            # No tools have been installed, so nothing could have started.
+            count=0
+        fi
     else
-        if ! remo_host_tmux >/dev/null 2>&1; then
-            echo 0
-            return 0
+        if ! remo_tools_release >/dev/null 2>&1 || ! remo_host_tmux >/dev/null 2>&1; then
+            count=0
+        elif remo_host_term_argv --read-only "$project" "$dir" count 2>/dev/null \
+            && out="$(_remo_count_query "${REMO_HT_ARGV[@]}" 2>/dev/null)"; then
+            count="$out"
         fi
-        remo_host_term_argv "$project" "$dir" count 2>/dev/null || { echo null; return 0; }
-        out="$(remo_timeout 2 "${REMO_HT_ARGV[@]}" 2>/dev/null)" || { echo null; return 0; }
     fi
-    out="$(printf '%s\n' "$out" | head -n 1)"
-    if [[ "$out" =~ ^[0-9]{1,3}$ ]]; then
-        echo "$((10#$out))"
+    count="${count%.}"
+    count="${count%$'\n'}"
+    if [[ "$count" =~ ^[0-9]{1,3}$ ]]; then
+        printf '%s\t%s\n' "$((10#$count))" "$state"
     else
-        echo null
+        printf 'null\t%s\n' "$state"
     fi
 }
+
+remo_project_terminals() {
+    local info
+    info="$(remo_project_terminal_info "$@")"
+    printf '%s\n' "${info%%$'\t'*}"
+}
+
+# Run counts in parallel and print their results in the order of the project
+# index rows. Every row gets a result, including missing/shadowed folders.
+remo_project_terminal_infos() (
+    local cli="$1" projects="$2" results pid i=0
+    local name dir _source status pids=()
+    [[ -n "$projects" ]] || return 0
+    results="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "$results"' EXIT
+    while IFS=$'\t' read -r name dir _source status; do
+        if [[ "$status" = ok ]]; then
+            remo_project_terminal_info "$name" "$dir" "$cli" >"$results/$i" &
+            pids+=("$!")
+        fi
+        i=$((i + 1))
+    done <<<"$projects"
+    for pid in "${pids[@]}"; do
+        wait "$pid" || true
+    done
+    local row
+    for ((row = 0; row < i; row++)); do
+        if [[ -s "$results/$row" ]]; then
+            cat "$results/$row"
+        else
+            printf 'null\tunknown\n'
+        fi
+    done
+)
 
 # End every terminal of a host-side (plain) project's session: the numbers come
 # from `list`, validated to digits, one `end` each. Best effort. A dev-container

@@ -3,7 +3,7 @@
 # Managed by Ansible - do not edit manually
 #
 # Usage:
-#   project-launch --project NAME [--detach] [--exec SHELL_COMMAND]
+#   project-launch --project NAME [--new | --terminal N_OR_NAME | [--detach] --exec SHELL_COMMAND]
 #
 # SHELL_COMMAND is a single string run via `bash -lc`, so variable
 # expansion, pipes, `&&`, etc. all work as written.
@@ -45,6 +45,7 @@ remo_load_local_path
 PROJECT=""
 DETACH=false
 EXEC_CMD=""
+SELECTION=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -60,6 +61,20 @@ while [[ $# -gt 0 ]]; do
             EXEC_CMD="$2"
             shift 2
             ;;
+        --new|--terminal)
+            if [ "${SELECTION[0]:-}" ]; then
+                echo "project-launch: use one terminal selection option" >&2
+                exit 2
+            fi
+            if [[ "$1" == --terminal ]]; then
+                [[ -n "${2:-}" ]] || { echo "project-launch: --terminal requires a number or name" >&2; exit 2; }
+                SELECTION=(--terminal "$2")
+                shift 2
+            else
+                SELECTION=(--new)
+                shift
+            fi
+            ;;
         -h|--help)
             sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
@@ -73,6 +88,10 @@ done
 
 if [[ -z "$PROJECT" ]]; then
     echo "project-launch: --project NAME is required" >&2
+    exit 2
+fi
+if [[ -n "${SELECTION[0]:-}" ]] && { $DETACH || [[ -n "$EXEC_CMD" ]]; }; then
+    echo "project-launch: terminal selection cannot be used with --exec or --detach" >&2
     exit 2
 fi
 
@@ -169,11 +188,21 @@ cd "$PROJECT_DIR"
 # the tab back (spec 028). REMO_TAB_KEY only arrives from a `remo` CLI tab —
 # the web console and SSM connector never set it — and a failed record must
 # never keep the user out of their session.
-if [ -n "${REMO_TAB_KEY:-}" ]; then
-    "$HOME/.local/bin/remo-host" sessions record --key "$REMO_TAB_KEY" --project "$PROJECT" >/dev/null 2>&1 || true
+record_tab() {
+    if [ -n "${REMO_TAB_KEY:-}" ]; then
+        "$HOME/.local/bin/remo-host" sessions record --key "$REMO_TAB_KEY" --project "$PROJECT" >/dev/null 2>&1 || true
+    fi
+}
+
+if [[ "${SELECTION[0]:-}" = --terminal ]]; then
+    # A failed selection leaves the existing resume record untouched.
+    "$HOME/.local/bin/remo-session-shell" --project "$PROJECT" "${SELECTION[@]}"
+    record_tab
+    exit 0
 fi
+record_tab
 
 if [[ -n "$EXEC_CMD" ]]; then
     exec "$HOME/.local/bin/remo-session-shell" --project "$PROJECT" --exec "$EXEC_CMD"
 fi
-exec "$HOME/.local/bin/remo-session-shell" --project "$PROJECT"
+exec "$HOME/.local/bin/remo-session-shell" --project "$PROJECT" "${SELECTION[@]}"

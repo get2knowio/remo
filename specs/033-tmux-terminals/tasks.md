@@ -194,19 +194,19 @@ and switch task files twice against a temp HOME with a fake `zellij`.
 
 ---
 
-## Phase 11 (slice 2, follow-up, NOT in this run): User Story 6 — terminals from the command line (P2)
+## Phase 11 (slice 2): User Story 6 — terminals from the command line (P2)
 
-- [ ] T072 [US6] Tests first in tests/unit/cli/test_shell.py: `--new` and `--terminal N|NAME` require `-p`, are refused with `--exec`/`--detach` (FR-071), are refused before connecting on a pending or older host with the upgrade command (US6.6, `PreconditionError`)
-- [ ] T073 [US6] src/remo_cli/cli/shell.py options and src/remo_cli/core/ssh.py `build_project_launch_remote_cmd(project, detach, exec_cmd, new=False, terminal=None)` (quoted `--new`/`--terminal`); every existing argv byte-identical (tests/unit/core/test_host_access_ssh_baseline.py)
-- [ ] T074 [US6] project-launch.sh.j2 and remo-session-shell.sh.j2 pass `--new`/`--terminal` to `remo-term view`; unknown terminal → message with the list (validated lines only) and exit without changes (US6.3); template tests
-- [ ] T075 [US6] README.md and docs: the two flags
+- [X] T072 [US6] Tests first in tests/unit/cli/test_shell.py: `--new` and `--terminal N|NAME` require `-p`, are refused with `--exec`/`--detach` (FR-071), are refused before connecting on a pending or older host with the upgrade command (US6.6, `PreconditionError`)
+- [X] T073 [US6] src/remo_cli/cli/shell.py options and src/remo_cli/core/ssh.py `build_project_launch_remote_cmd(project, detach, exec_cmd, new=False, terminal=None)` (quoted `--new`/`--terminal`); every existing argv byte-identical (tests/unit/core/test_host_access_ssh_baseline.py)
+- [X] T074 [US6] project-launch.sh.j2 and remo-session-shell.sh.j2 pass `--new`/`--terminal` to `remo-term view`; unknown terminal → message with the list (validated lines only) and exit without changes (US6.3); template tests
+- [X] T075 [US6] README.md and docs: the two flags
 
-## Phase 12 (slice 2, follow-up, NOT in this run): User Story 7 — see which projects have terminals (P2)
+## Phase 12 (slice 2): User Story 7 — see which projects have terminals (P2)
 
-- [ ] T076 [US7] project-menu.sh.j2: show the count (or `?`) in place of ⚡ and in the legend; delete/rebuild confirmations name the count (FR-092); template tests
-- [ ] T077 [US7] src/remo_cli/providers/projects.py and src/remo_cli/cli/projects.py: `TERMINALS` column from `ProjectEntry.terminals` (`?` for `null`); tests in tests/unit/cli/test_projects_cmd.py
-- [ ] T078 [US7] SC-008 measurement: counts for ten running containers run in parallel within the 2 s cap; test with a slow stub
-- [ ] T079 [OWNER] [US7] Real-host check of US7 and SC-008
+- [ ] T076 [US7] project-menu.sh.j2: show the count (or `?`) in place of ⚡ and in the legend; delete/rebuild confirmations name the count (FR-092); template tests. Menu counts and the host delete confirmation are covered by tests. The rebuild confirmation remains open under [#314](https://github.com/get2knowio/remo/issues/314); see [research R1](research.md#r1-delivery-in-three-pull-requests-slices).
+- [X] T077 [US7] src/remo_cli/providers/projects.py and src/remo_cli/cli/projects.py: `TERMINALS` column from the host's `terminals` field (`?` for `null`); tests in tests/unit/cli/test_projects_cmd.py
+- [X] T078 [US7] SC-008 measurement: counts for ten running containers run in parallel within the 2 s cap; test with a slow stub
+- [ ] T079 [OWNER] [US6] [US7] Real-host checks of terminal selection, US7 and SC-008 (quickstart B3)
 
 ---
 

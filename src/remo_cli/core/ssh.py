@@ -538,6 +538,9 @@ def build_project_launch_remote_cmd(
     project: str,
     detach: bool,
     exec_cmd: str | None,
+    *,
+    new: bool = False,
+    terminal: str | None = None,
 ) -> str:
     """Build the remote command string passed to ``ssh`` for project-launch.
 
@@ -570,6 +573,10 @@ def build_project_launch_remote_cmd(
     if exec_cmd:
         parts.append("--exec")
         parts.append(shlex.quote(exec_cmd))
+    if new:
+        parts.append("--new")
+    if terminal is not None:
+        parts.extend(("--terminal", shlex.quote(terminal)))
     return " ".join(parts)
 
 
@@ -583,6 +590,9 @@ def shell_connect(
     tab_key: str | None = None,
     on_connect: Callable[[], None] | None = None,
     menu_command: bool = False,
+    *,
+    new: bool = False,
+    terminal: str | None = None,
 ) -> int | None:
     """Open an SSH session to *host* with optional port tunnels.
 
@@ -703,7 +713,9 @@ def shell_connect(
         # build_project_launch_remote_cmd() runs validate_project_name()
         # (T059) before shlex.quote(), so a malicious/malformed name is
         # rejected here with a clear SystemExit rather than reaching ssh.
-        remote_cmd = build_project_launch_remote_cmd(project, detach, exec_cmd)
+        remote_cmd = build_project_launch_remote_cmd(
+            project, detach, exec_cmd, new=new, terminal=terminal
+        )
     explicit_menu = (
         remote_cmd is None and access.remote and menu_command and not use_project_launch
     )

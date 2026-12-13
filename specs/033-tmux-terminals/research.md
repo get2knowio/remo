@@ -44,6 +44,12 @@ confirms or overturns the decisions marked *gated*.
 - **Release**: 6.0.0 is released only after slices 1 and 2 have merged
   (release-please accumulates them in one release pull request). Slice 1
   must not merge before #256.
+- **Slice 2 confirmation coverage**: The terminal menu shows the count and
+  its existing delete confirmation names the count. FR-092 also names
+  rebuild. There is no interactive rebuild command in the host menu, and
+  the protocol's JSON mutation verbs do not prompt. The rebuild confirmation
+  lives in the frozen web console and count coverage there remains open
+  under [#314](https://github.com/get2knowio/remo/issues/314).
 
 ## R2. tmux build pipeline (slice 0)
 
@@ -212,6 +218,12 @@ confirms or overturns the decisions marked *gated*.
   `remo resume` needs no change (FR-074 is met by the `active` mapping).
 - **Web console**: frozen; it keeps reading `zellij_state`. Its generated
   types are untouched (no FastAPI model changes), so no regeneration.
+- **Slice 2 capability**: `terminal_selection=1` distinguishes the new
+  `project-launch` from slice 1 on the existing pre-connect lookup. A host
+  that lacks it cannot receive either flag. An explicit terminal lookup
+  uses the existing runtime's `exec` directly, without starting or rebuilding
+  a container. The usual stop rule runs when a successful view ends. A miss
+  leaves the container and tab records untouched.
 
 ## R10. `--exec` through a terminal (FR-072)
 

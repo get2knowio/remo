@@ -59,8 +59,8 @@ remo local list
 remo local remove web                  # forget it; the folder is untouched
 ```
 
-`remo local list` shows each project's source (`added` for an explicit
-checkout, `folder` for one found under `--projects-dir`) and status. A folder
+`remo local list` shows each project's open terminal count, source (`added`
+for an explicit checkout, `folder` for one found under `--projects-dir`) and status. A folder
 that has been moved or deleted is shown as `missing` with the fix
 (`remo local add <new-path> --name <name>`); it is never removed
 automatically. A name already in use, a path already added under another name,
@@ -71,6 +71,8 @@ or a missing directory is refused with a message saying how to fix it.
 ```bash
 remo shell                              # project menu (pick `local` if you have several hosts)
 remo shell local -p api                 # straight into api's tmux session / devcontainer
+remo shell local -p api --new            # open another terminal in that project
+remo shell local -p api --terminal 2     # attach to the existing terminal by number or name
 remo shell local -p api --exec 'git status'   # run a command in its devcontainer; its exit status is yours
 remo shell local -p api --detach --exec 'make long-job'
 remo resume                             # put this terminal tab back where it was
@@ -172,6 +174,7 @@ names the wrong folder when the two homes differ (`/Users/you` vs `/home/you`).
 `HOST` is resolved like `remo shell HOST` (the `local` host included), so you can
 add a checkout on the machine you are reaching without logging in. A host whose
 tools predate this says so and names the command to update it.
+`remo projects list` shows `0` for stopped containers and `?` when a count is unavailable.
 
 ## How it differs from a remote host
 

@@ -30,6 +30,11 @@ container is not running, `terminals` is `0` and nothing is started. After
 counting, the stop rule check (`remo_stop_rule_check`) runs for projects with
 `terminals == 0`, an `owner` record and a running container (FR-043).
 
+## `remo-host projects list --json`
+
+Slice 2 adds the same `terminals` field to the project index response. Missing
+and shadowed rows carry `null`. Listing the index does not run the stop rule.
+
 ## `remo-host sessions lookup`
 
 Shape unchanged; `zellij_state` follows the same mapping (`null` when no
@@ -53,10 +58,13 @@ names the open terminal count in slice 2 (FR-092).
     menu_command=1
     installed_by=...
     multiplexer=tmux
+    terminal_selection=1
 
 Written only when the host is switched. A host whose switch is deferred keeps
 its previous file (no `multiplexer` key), which `models/host_info.py` reads
 as `zellij`.
+`terminal_selection=1` first appears in slice 2. A slice 1 host also reports
+`multiplexer=tmux` but does not accept the selection flags.
 
 ## CLI reading (`core/ssh.probe_host_tools`)
 
@@ -64,4 +72,7 @@ No new round trip. When the local remo is ≥ 6.0.0 and the host reports no
 `multiplexer=tmux`, `remo shell` prints one line, "This host still uses
 Zellij: its switch to tmux is pending (live sessions: run `<upgrade
 command>` after ending them)", and connects as before (FR-082). Slice 2's
-`--new`/`--terminal` raise `PreconditionError` with the same text.
+`--new`/`--terminal` require both `multiplexer=tmux` and
+`terminal_selection=1`, even with `--no-update-check`. A host missing either
+field raises `PreconditionError` with the host's upgrade command. A failed
+probe surfaces its transport error.

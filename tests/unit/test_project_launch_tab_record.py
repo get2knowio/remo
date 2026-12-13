@@ -42,7 +42,10 @@ def env(tmp_path: Path):
     log = tmp_path / "calls.log"
 
     shell = home / ".local" / "bin" / "remo-session-shell"
-    shell.write_text(f'#!/bin/bash\necho "remo-session-shell $*" >>"{log}"\nexit 0\n')
+    shell.write_text(
+        f'#!/bin/bash\necho "remo-session-shell $*" >>"{log}"\n'
+        'if [[ "${3:-}" == --terminal && "${4:-}" == missing ]]; then exit 4; fi\nexit 0\n'
+    )
     shell.chmod(0o755)
 
     script = tmp_path / "project-launch"
@@ -119,6 +122,20 @@ def test_failing_recorder_does_not_block_attach(env) -> None:
     result = run("--project", "alpha", tab_key=KEY)
     assert result.returncode == 0, result.stderr
     assert any(_is_attach(c) for c in calls())
+
+
+def test_explicit_terminal_selection_records_only_on_success(env) -> None:
+    run, calls, set_remo_host = env
+    set_remo_host()
+    result = run("--project", "alpha", "--terminal", "missing", tab_key=KEY)
+    assert result.returncode == 4, result.stderr
+    assert calls() == ["remo-session-shell --project alpha --terminal missing"]
+    result = run("--project", "alpha", "--new", tab_key=KEY)
+    assert result.returncode == 0, result.stderr
+    assert calls()[1:] == [
+        f"remo-host sessions record --key {KEY} --project alpha",
+        "remo-session-shell --project alpha --new",
+    ]
 
 
 def test_missing_recorder_does_not_block_attach(env) -> None:

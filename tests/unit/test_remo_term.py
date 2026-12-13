@@ -228,9 +228,12 @@ def test_idle_is_yes_only_when_the_server_is_certainly_gone(term: Term) -> None:
     try:
         listener.bind(str(sock))  # bound, never listening: "no server running"
         assert term.run("idle").returncode == 0
+        assert term.lines("count") == ["0"]
         sock.chmod(0)  # "error connecting ... (Permission denied)"
         r = term.run("idle")
         assert r.returncode not in (0, 1), r.stderr
+        count = term.run("count")
+        assert count.returncode == 7 and not count.stdout
     finally:
         listener.close()
         sock.unlink(missing_ok=True)
@@ -241,8 +244,10 @@ def test_idle_counts_a_terminal_held_only_by_a_viewer_session(term: Term) -> Non
     session gone, a viewer's grouped session still holds the windows."""
     assert term.run("new", "--", "sleep 100").returncode == 0
     term.tmuxcmd("new-session", "-d", "-t", "=remo", "-s", "v-00000001")
+    assert term.lines("count") == ["1"]  # one shared window in two sessions
     term.tmuxcmd("kill-session", "-t", "=remo")
     assert term.tmuxcmd("list-windows", "-a", "-F", "#{window_index}").split() == ["1"]
+    assert term.lines("count") == ["1"]
     assert term.run("idle").returncode == 1
 
 

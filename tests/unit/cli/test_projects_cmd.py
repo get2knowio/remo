@@ -57,6 +57,27 @@ def test_list_renders_the_table(runner, mocker):
     assert "remo projects add mbp PATH" in result.output
 
 
+def test_list_renders_terminal_counts_and_legacy_rows(runner, mocker):
+    mocker.patch.object(
+        provider,
+        "list_projects",
+        return_value=[
+            {"name": "open", "path": "/open", "source": "index", "terminals": 3},
+            {"name": "stopped", "path": "/stopped", "terminals": 0},
+            {"name": "legacy", "path": "/legacy"},
+            {"name": "unknown", "path": "/unknown", "terminals": None},
+            {"name": "invalid", "path": "/invalid", "terminals": True},
+        ],
+    )
+    result = runner.invoke(projects, ["list", "mbp"])
+    assert result.exit_code == 0, result.output
+    header, *rows = [line.split() for line in result.output.splitlines()]
+    assert header == ["NAME", "PATH", "SOURCE", "TERMINALS", "STATUS"]
+    assert {row[0]: row[3] for row in rows} == {
+        "open": "3", "stopped": "0", "legacy": "?", "unknown": "?", "invalid": "?",
+    }
+
+
 def test_unknown_host_is_a_precondition_failure(runner, mocker):
     add = mocker.patch.object(provider, "add_project")
     result = runner.invoke(projects, ["add", "ghost", "/p"])

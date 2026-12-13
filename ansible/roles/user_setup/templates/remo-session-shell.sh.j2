@@ -39,10 +39,17 @@ login_shell() {
 
 _project=""
 _exec_cmd=""
+_new=false
+_terminal=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --project) _project="${2:-}"; shift 2 ;;
         --exec) _exec_cmd="${2:-}"; shift 2 ;;
+        --new) _new=true; shift ;;
+        --terminal)
+            [[ -n "${2:-}" ]] || { echo "remo-session-shell: --terminal requires a number or name" >&2; exit 2; }
+            _terminal="$2"; shift 2
+            ;;
         *)
             echo "remo-session-shell: unknown argument: $1" >&2
             exit 2
@@ -54,6 +61,10 @@ if [[ -z "$_project" ]]; then
     exit 2
 fi
 validate_project_name "$_project" "session shell" || exit 2
+if { $_new && [[ -n "$_terminal$_exec_cmd" ]]; } || [[ -n "$_terminal" && -n "$_exec_cmd" ]]; then
+    echo "remo-session-shell: use only one of --new, --terminal or --exec" >&2
+    exit 2
+fi
 
 # Inside a devcontainer already there is nothing to start.
 if [[ -n "${REMOTE_CONTAINERS:-}" ]]; then
@@ -67,22 +78,43 @@ if ! _project_dir="$(remo_project_path "$_project")" || [[ ! -d "$_project_dir" 
 fi
 cd "$_project_dir" || login_shell
 
+_view=()
+_mouse="$(remo_mouse_args)"
+# shellcheck disable=SC2206  # "--mouse off" is two words by construction
+[[ -z "$_mouse" ]] || _view+=($_mouse)
+_view+=(view)
+$_new && _view+=(--new)
+[[ -z "$_terminal" ]] || _view+=(--terminal "$_terminal")
+[[ -z "$_exec_cmd" ]] || _view+=(--exec "$_exec_cmd")
+
 # A project without a devcontainer keeps its terminals on the host.
 if [[ ! -d "$_project_dir/.devcontainer" ]] && [[ ! -f "$_project_dir/.devcontainer.json" ]]; then
-    _args=()
-    _mouse="$(remo_mouse_args)"
-    # shellcheck disable=SC2206  # "--mouse off" is two words by construction
-    [[ -z "$_mouse" ]] || _args+=($_mouse)
-    if [[ -n "$_exec_cmd" ]]; then
-        remo_host_term "$_project" "$_project_dir" "${_args[@]}" view --exec "$_exec_cmd"
-    else
-        remo_host_term "$_project" "$_project_dir" "${_args[@]}" view
-    fi
+    _host_term_opts=()
+    [[ -z "$_terminal" ]] || _host_term_opts+=(--read-only)
+    remo_host_term "${_host_term_opts[@]}" "$_project" "$_project_dir" "${_view[@]}"
     exit $?
 fi
 
 _runtime="{{ devcontainer_cli_bin }}"
 remo_prepare_runtime "$_runtime" "$_project_dir" || exit 1
+
+# Selecting a named terminal can only attach to an existing container. Skip
+# startup, rebuild and tool installation. A miss leaves the container alone.
+if [[ -n "$_terminal" ]]; then
+    if ! _running="$(remo_timeout 2 docker ps -q --filter "label=devcontainer.local_folder=$_project_dir")"; then
+        echo "remo-session-shell: could not check the project's container" >&2
+        exit 1
+    fi
+    if [[ -z "$_running" ]]; then
+        printf 'remo-session-shell: no terminal %s (no open terminals)\n' "$_terminal" >&2
+        exit 4
+    fi
+    remo_container_term "$_runtime" "$_project_dir" "$_project" "${_view[@]}" || exit $?
+    # Like any successful view, ending it may leave an owned container unused.
+    remo_stop_rule_check "$_project_dir" "{{ devcontainer_cli_bin }}" "$_project"
+    [[ -z "$REMO_STOP_MESSAGE" ]] || echo "$REMO_STOP_MESSAGE"
+    exit 0
+fi
 
 # --- session bookkeeping (see remo_stop_rule_check in remo-lib.sh) ---------
 remo_sess_init "$_project_dir"
@@ -285,15 +317,9 @@ echo ""
 
 # The viewer runs INSIDE the container (not exec'd, so the stop rule can run
 # after it). --exec CMD is a new terminal whose status becomes ours (FR-072).
-_view=()
-_mouse="$(remo_mouse_args)"
-# shellcheck disable=SC2206  # "--mouse off" is two words by construction
-[[ -z "$_mouse" ]] || _view+=($_mouse)
-_view+=(view)
-[[ -z "$_exec_cmd" ]] || _view+=(--exec "$_exec_cmd")
 _view_rc=0
 remo_container_term "{{ devcontainer_cli_bin }}" "$_project_dir" "$_project" "${_view[@]}" || _view_rc=$?
-if [[ "$_view_rc" -ne 0 && -z "$_exec_cmd" ]]; then
+if [[ "$_view_rc" -ne 0 && -z "$_exec_cmd" ]] && ! $_new; then
     echo ""
     if [[ "$_view_rc" -eq 9 ]]; then
         echo "remo's terminal tools are missing in the container. Re-run to copy them in."
@@ -311,7 +337,7 @@ remo_stop_rule_check "$_project_dir" "{{ devcontainer_cli_bin }}" "$_project" ow
 
 # A --exec session reports its command's status; otherwise a clean exit returns
 # to the project menu.
-if [[ -n "$_exec_cmd" ]]; then
+if [[ -n "$_exec_cmd" ]] || $_new; then
     exit "$_view_rc"
 fi
 exit 0

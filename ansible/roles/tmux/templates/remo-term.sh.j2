@@ -377,6 +377,7 @@ cmd_list() {
     choose_tmux
     T list-windows -t =remo -F '#{window_index} #{window_name}' 2>/dev/null | sort -n |
         while read -r num wname; do
+            case $num in '' | *[!0-9]*) continue ;; esac
             wname=$(filter_name "${wname:-}")
             if [ -n "$wname" ]; then
                 printf '%s %s\n' "$num" "$wname"
@@ -393,7 +394,24 @@ cmd_count() {
         return 0
     fi
     choose_tmux
-    terminal_count
+    # Windows linked into viewers share their window ID. Count each once,
+    # including a window that has outlived the base session (see cmd_idle).
+    if out=$(T list-windows -a -F '#{window_id}' 2>&1); then
+        printf '%s\n' "$out" | sort -u | grep -c '^@[0-9][0-9]*$' || true
+        return 0
+    fi
+    if no_server_error "$out"; then
+        echo 0
+        return 0
+    fi
+    return 7
+}
+
+no_server_error() {
+    case $1 in
+        *"no server running on "* | *"error connecting to "*"(No such file or directory)"*) return 0 ;;
+    esac
+    return 1
 }
 
 cmd_idle() {
@@ -407,9 +425,7 @@ cmd_idle() {
         [ -z "$out" ] && return 0
         return 1
     fi
-    case $out in
-        *"no server running on "* | *"error connecting to "*"(No such file or directory)"*) return 0 ;;
-    esac
+    no_server_error "$out" && return 0
     return 7
 }
 
@@ -522,10 +538,12 @@ cmd_view() {
         esac
     done
     choose_tmux
-    prep_sockdir
-    if [ -f "$RECORD" ] && ! server_up; then
-        printf "remo-term: this project's terminals ended with their tmux server; starting a new terminal 1\n" >&2
-        rm -f "$RECORD" "$SOCK"
+    if [ "$mode" != terminal ]; then
+        prep_sockdir
+        if [ -f "$RECORD" ] && ! server_up; then
+            printf "remo-term: this project's terminals ended with their tmux server; starting a new terminal 1\n" >&2
+            rm -f "$RECORD" "$SOCK"
+        fi
     fi
     viewer=v-$(rand8)
     status_file=
@@ -544,12 +562,11 @@ cmd_view() {
             }
             ;;
         terminal)
-            server_up || { printf 'remo-term: no terminal %s\n' "$arg" >&2; exit 4; }
-            target=$(lookup_terminal "$arg") || {
+            if ! have_socket || ! target=$(lookup_terminal "$arg"); then
                 printf 'remo-term: no terminal %s; existing terminals:\n' "$arg" >&2
                 cmd_list >&2
                 exit 4
-            }
+            fi
             ;;
         exec)
             prep_sockdir

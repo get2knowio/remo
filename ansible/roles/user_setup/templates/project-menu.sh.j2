@@ -39,8 +39,7 @@ load_projects() {
     PROJ_NAMES=()
     PROJ_PATHS=()
     PROJ_STATUS=()
-    local plist name path src pstatus
-    plist="$(remo_project_list)" || return 0
+    local plist="$1" name path src pstatus
     [ -n "$plist" ] || return 0
     while IFS=$'\t' read -r name path src pstatus; do
         [ -n "$name" ] || continue
@@ -98,7 +97,9 @@ build_menu_options() {
     local options=()
 
     # Get all projects (index records and PROJECTS_DIR subdirectories)
-    load_projects
+    local plist
+    plist="$(remo_project_list)" || plist=""
+    load_projects "$plist"
 
     # Fetch upstream for all git repos in parallel (so behind-count is fresh)
     local fetch_pids=()
@@ -113,44 +114,28 @@ build_menu_options() {
         wait "$pid" 2>/dev/null || true
     done
 
-    # Which projects have terminals (FR-075: the live mark). Counted in
-    # parallel, 2 s each at most; a container that is not running is not
-    # started to find out, and an unknown count shows no mark.
-    declare -A active_map
-    local counts_dir cpids=() n
-    counts_dir="$(mktemp -d)"
+    # Count in parallel. A stopped container is not started to find out.
+    local infos=() counts=() n state
+    mapfile -t infos < <(remo_project_terminal_infos "{{ devcontainer_cli_bin }}" "$plist")
     for i in "${!PROJ_NAMES[@]}"; do
-        if [ "${PROJ_STATUS[$i]}" = "ok" ]; then
-            ( remo_project_terminals "${PROJ_NAMES[$i]}" "${PROJ_PATHS[$i]}" "{{ devcontainer_cli_bin }}" >"$counts_dir/$i" 2>/dev/null ) &
-            cpids+=($!)
-        fi
-    done
-    for pid in "${cpids[@]}"; do
-        wait "$pid" 2>/dev/null || true
-    done
-    for i in "${!PROJ_NAMES[@]}"; do
-        n="$(cat "$counts_dir/$i" 2>/dev/null || true)"
-        if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ]; then
-            active_map["${PROJ_NAMES[$i]}"]=1
-        elif [ "$n" = "0" ] && { [ -d "${PROJ_PATHS[$i]}/.devcontainer" ] || [ -f "${PROJ_PATHS[$i]}/.devcontainer.json" ]; }; then
+        IFS=$'\t' read -r n state <<<"${infos[$i]:-$'null\tunknown'}"
+        counts[$i]="$n"
+        if [[ "$n" = 0 && "$state" = running ]]; then
             # FR-043: no terminal is left in a container remo started and no
             # viewer is around to run the stop rule - the menu runs it now.
             remo_sess_init "${PROJ_PATHS[$i]}"
-            if [ -s "$REMO_SESS_DIR/owner" ] \
-                && [ -n "$(docker ps -q --filter "label=devcontainer.local_folder=${PROJ_PATHS[$i]}" 2>/dev/null)" ]; then
+            if [ -s "$REMO_SESS_DIR/owner" ]; then
                 remo_stop_rule_check "${PROJ_PATHS[$i]}" "{{ devcontainer_cli_bin }}" "${PROJ_NAMES[$i]}" || true
             fi
         fi
     done
-    rm -rf "$counts_dir"
 
     # Blank separator (rendered as non-selectable header line by fzf --header-lines)
     options+=("")
 
-    # Build options: show projects with git status and active indicators
+    # Build options: show projects with git status and terminal counts.
     for i in "${!PROJ_NAMES[@]}"; do
         local dir="${PROJ_NAMES[$i]}"
-        local indicators=""
 
         # A project whose folder is gone, or one hidden by an index record of
         # the same name, is shown as such and never launched.
@@ -164,36 +149,24 @@ build_menu_options() {
         fi
 
         # Add git status indicators
-        local git_status
+        local count="${counts[$i]}" git_status colored="" label=terminals
+        [[ "$count" != null ]] || count='?'
+        [[ "$count" != 1 ]] || label=terminal
         git_status=$(get_git_status_indicators "${PROJ_PATHS[$i]}")
-        [ -n "$git_status" ] && indicators="$git_status"
-
-        # Add active indicator if session is running
-        if [ -n "${active_map[$dir]:-}" ]; then
-            [ -n "$indicators" ] && indicators="$indicators "
-            indicators="${indicators}⚡"
-        fi
-
-        # Build display name with colored indicators
-        if [ -n "$indicators" ]; then
-            # Color the indicators: ● yellow, ⇡ cyan, ⇣ magenta, ⚡ green
-            local colored
-            colored=$(echo "$indicators" | sed \
+        if [ -n "$git_status" ]; then
+            colored=$(printf ' %s' "$git_status" | sed \
                 -e 's/●/\\033[33m●\\033[0m/g' \
                 -e 's/⇡/\\033[36m⇡\\033[0m/g' \
-                -e 's/⇣/\\033[35m⇣\\033[0m/g' \
-                -e 's/⚡/\\033[32m⚡\\033[0m/g')
-            options+=("$(printf '%s %b' "$dir" "$colored")")
-        else
-            options+=("$dir")
+                -e 's/⇣/\\033[35m⇣\\033[0m/g')
         fi
+        options+=("$(printf '%s \033[32m[%s %s]\033[0m%b' "$dir" "$count" "$label" "$colored")")
     done
 
     # Special options
     options+=("[Clone new repo]")
     options+=("[Exit to shell]")
     options+=("")
-    options+=("$(printf '\033[36mLegend:  \033[33m●\033[36m changes  \033[36m⇡\033[36m push  \033[35m⇣\033[36m pull  \033[32m⚡\033[36m terminals open\033[0m')")
+    options+=("$(printf '\033[36mLegend:  \033[33m●\033[36m changes  \033[36m⇡\033[36m push  \033[35m⇣\033[36m pull  \033[32m[? terminals]\033[36m count unavailable\033[0m')")
 
     printf '%s\n' "${options[@]}"
 }
@@ -222,9 +195,11 @@ show_menu() {
     local header
     options=$(build_menu_options)
     
-    # Count the number of project entries (excluding special options, blank lines, legend)
+    # There are three nonempty control rows (clone, exit and the legend).
+    # A project name can itself start with '[' or contain 'Legend:'.
     local project_count
-    project_count=$(echo "$options" | grep -cEv '^\[|^$|Legend:' || true)
+    project_count=$(printf '%s\n' "$options" | grep -c .)
+    project_count=$((project_count - 3))
     
     # Build header with banner and version display
     if [ -n "$REMO_VERSION" ]; then
@@ -375,17 +350,15 @@ handle_delete() {
 
     # Check for open terminals (a plain project's are ended with it; a
     # devcontainer project's end with its container)
-    local has_session=false terminals
+    local terminals
     terminals="$(remo_project_terminals "$project_name" "$project_dir" "{{ devcontainer_cli_bin }}")"
-    if [[ "$terminals" =~ ^[0-9]+$ ]] && [ "$terminals" -ge 1 ]; then
-        has_session=true
-        warnings+=("$(printf '\033[32m  ⚡ Open terminals (they will be ended)\033[0m')")
-    fi
+    [[ "$terminals" != null ]] || terminals='?'
+    warnings+=("$(printf '\033[32m  Open terminals: %s (they will be ended)\033[0m' "$terminals")")
 
     # Check for running devcontainer
     local container_id=""
     if command -v docker &>/dev/null; then
-        container_id=$(docker ps -q --filter "label=devcontainer.local_folder=$project_dir" 2>/dev/null)
+        container_id=$(remo_timeout 2 docker ps -q --filter "label=devcontainer.local_folder=$project_dir" 2>/dev/null) || container_id=""
     fi
     if [ -n "$container_id" ]; then
         warnings+=("$(printf '\033[36m  🐳 Running devcontainer (will be stopped and removed)\033[0m')")
@@ -420,7 +393,7 @@ handle_delete() {
     fi
 
     # End the terminals of a project without a devcontainer (FR-092)
-    if [ "$has_session" = true ] && [ ! -d "$project_dir/.devcontainer" ] && [ ! -f "$project_dir/.devcontainer.json" ]; then
+    if [[ "$terminals" != 0 && ! -d "$project_dir/.devcontainer" && ! -f "$project_dir/.devcontainer.json" ]]; then
         echo "  Ending terminals..."
         remo_end_host_terminals "$project_name" "$project_dir"
     fi
@@ -432,6 +405,11 @@ handle_delete() {
 
     printf '\033[32m  ✓ Deleted %s\033[0m\n' "$project_name"
     sleep 1
+}
+
+selected_project_name() {
+    # Strip exactly the display suffix, even when a name contains similar text.
+    sed -E -e 's/ \[([0-9]+|\?) terminals?\]( [●⇡⇣ ]+)?$//' -e t -e 's/ (✗ missing|⚠ shadowed)$//'
 }
 
 # Launch or attach to a project's terminals
@@ -506,12 +484,15 @@ main() {
         # nor deleting it by name may act on that row. Matched on the row's
         # status suffix, never a substring a project name could contain.
         local plain_selection
-        plain_selection=$(echo "$selection" | remo_strip_ansi)
+        plain_selection=$(printf '%s\n' "$selection" | remo_strip_ansi)
+        case "$plain_selection" in
+            ""|"Legend: "*"[? terminals] count unavailable") continue ;;
+        esac
 
         # Handle delete key
         if [ "$key" = "d" ]; then
             local project_name
-            project_name=$(echo "$plain_selection" | sed -E 's/ (✗ missing|⚠ shadowed)$//; s/ [●⇡⇣⚡ ]+$//')
+            project_name=$(printf '%s\n' "$plain_selection" | selected_project_name)
             case "$plain_selection" in
                 *" ⚠ shadowed")
                     echo "'$project_name' here is a folder hidden by an index entry with the same name; rename or remove one first."
@@ -519,7 +500,7 @@ main() {
                     continue
                     ;;
             esac
-            if [[ "$project_name" != \[* ]] && [[ "$project_name" != *Legend* ]] && [ -n "$project_name" ]; then
+            if [[ "$plain_selection" != "[Clone new repo]" && "$plain_selection" != "[Exit to shell]" ]]; then
                 handle_delete "$project_name"
             fi
             continue
@@ -538,15 +519,10 @@ main() {
                 echo "Exiting to shell. Run 'project-menu' to return."
                 exit 0
                 ;;
-            ""|*Legend:*)
-                # Blank separator or legend line selected, ignore
-                continue
-                ;;
             *)
                 # Extract project name (strip ANSI codes and status indicators)
                 local project_name
-                # Remove ANSI escape codes, then strip trailing indicators (● ⇡ ⚡ and spaces)
-                project_name=$(echo "$plain_selection" | sed -E 's/ (✗ missing|⚠ shadowed)$//; s/ [●⇡⇣⚡ ]+$//')
+                project_name=$(printf '%s\n' "$plain_selection" | selected_project_name)
                 case "$plain_selection" in
                     *" ⚠ shadowed")
                         echo "'$project_name' is hidden by an index entry with the same name; rename or remove one."

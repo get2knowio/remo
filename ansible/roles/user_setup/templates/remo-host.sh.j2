@@ -172,28 +172,27 @@ cmd_capabilities() {
 # terminal (or the count is unknown, the safe direction for `remo resume`),
 # `absent` otherwise. `exited`, or any value an older CLI would reject, is
 # never produced (FR-091).
-ZELLIJ_STATE=""
-TERMINALS=""
 zellij_state_for() {
-    # $1 = project name, $2 = its directory
-    TERMINALS="$(remo_project_terminals "$1" "$2" "$DEVCONTAINER_BIN")"
-    case "$TERMINALS" in
-        0) ZELLIJ_STATE="absent" ;;
-        *) ZELLIJ_STATE="active" ;;
+    case "$1" in
+        0) echo absent ;;
+        *) echo active ;;
     esac
 }
 
 cmd_sessions_list() {
     local projects_json="" first=true
-    local dir name has_dc zellij_state devcontainer_running container_id entry
+    local dir name has_dc zellij_state devcontainer_running terminals entry
     local git_tracked git_dirty git_ahead git_behind git_counts
 
     # Explicit index records plus the PROJECTS_DIR subdirectories, through the
     # one resolver; only live ("ok") projects are reported here.
-    local plist src pstatus
+    local plist src pstatus infos=() i=0
     plist="$(remo_project_list)" || exit 5
     if [[ -n "$plist" ]]; then
+        mapfile -t infos < <(remo_project_terminal_infos "$DEVCONTAINER_BIN" "$plist")
         while IFS=$'\t' read -r name dir src pstatus; do
+            IFS=$'\t' read -r terminals devcontainer_running <<<"${infos[$i]:-$'null\tunknown'}"
+            i=$((i + 1))
             [[ "$pstatus" == "ok" ]] || continue
 
             has_dc="false"
@@ -201,28 +200,13 @@ cmd_sessions_list() {
                 has_dc="true"
             fi
 
-            devcontainer_running="unknown"
-            container_id=""
-            if [[ "$has_dc" == "true" ]] && has_docker; then
-                if container_id="$(docker ps -q --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)"; then
-                    if [[ -n "$container_id" ]]; then
-                        devcontainer_running="running"
-                    else
-                        devcontainer_running="stopped"
-                    fi
-                else
-                    container_id=""
-                fi
-            fi
-
-            zellij_state_for "$name" "$dir"
-            zellij_state="$ZELLIJ_STATE"
+            zellij_state="$(zellij_state_for "$terminals")"
 
             # FR-043: nothing runs on a timer, so the check for a container with
             # no terminal left (and no viewer to run it) happens here: only for
             # a count of exactly 0 (never null), with remo's owner record and a
             # running container. Any message is dropped: stdout is JSON only.
-            if [[ "$has_dc" == "true" && "$TERMINALS" == "0" && -n "$container_id" ]]; then
+            if [[ "$terminals" == "0" && "$devcontainer_running" == "running" ]]; then
                 remo_sess_init "$dir"
                 if [[ -s "$REMO_SESS_DIR/owner" ]]; then
                     remo_stop_rule_check "$dir" "$DEVCONTAINER_BIN" "$name" >/dev/null 2>&1 || true
@@ -251,7 +235,7 @@ cmd_sessions_list() {
             fi
 
             entry="$(printf '{"name":"%s","has_devcontainer":%s,"zellij_state":"%s","terminals":%s,"devcontainer_running":"%s","git_tracked":%s,"git_dirty":%s,"git_ahead":%d,"git_behind":%d}' \
-                "$(json_escape "$name")" "$has_dc" "$zellij_state" "$TERMINALS" "$devcontainer_running" \
+                "$(json_escape "$name")" "$has_dc" "$zellij_state" "$terminals" "$devcontainer_running" \
                 "$git_tracked" "$git_dirty" "$git_ahead" "$git_behind")"
 
             if $first; then
@@ -431,16 +415,13 @@ cmd_sessions_lookup() {
         return 0
     fi
 
-    local project_dir
+    local project_dir zellij_state=absent
     project_dir="$(remo_project_path "$project" 2>/dev/null)" || project_dir=""
     if [[ -n "$project_dir" && -d "$project_dir" ]]; then
-        zellij_state_for "$project" "$project_dir"
-    else
-        # A recorded project that is gone has no terminals to resume.
-        ZELLIJ_STATE="absent"
+        zellij_state="$(zellij_state_for "$(remo_project_terminals "$project" "$project_dir" "$DEVCONTAINER_BIN")")"
     fi
     printf '{"protocol_version":%d,"key":"%s","project":"%s","recorded_at":%d,"zellij_state":"%s"}\n' \
-        "$PROTOCOL_VERSION" "$key" "$(json_escape "$project")" "$epoch" "$ZELLIJ_STATE"
+        "$PROTOCOL_VERSION" "$key" "$(json_escape "$project")" "$epoch" "$zellij_state"
 }
 
 # ---------------------------------------------------------------------------
@@ -1033,17 +1014,20 @@ cmd_projects_list() {
         exit 2
     fi
 
-    local plist name path src pstatus entry projects_json="" extra
+    local plist name path src pstatus entry projects_json="" extra infos=() i=0 info
     plist="$(remo_project_list)" || exit 5
     if [[ -n "$plist" ]]; then
+        mapfile -t infos < <(remo_project_terminal_infos "$DEVCONTAINER_BIN" "$plist")
         while IFS=$'\t' read -r name path src pstatus; do
+            info="${infos[$i]:-null}"
+            i=$((i + 1))
             [[ -n "$name" ]] || continue
             extra=""
             if [[ "$pstatus" == "shadowed" ]]; then
                 extra=',"shadowed":true'
             fi
-            entry="$(printf '{"name":"%s","path":"%s","source":"%s","status":"%s"%s}' \
-                "$(json_escape "$name")" "$(json_escape "$path")" "$src" "$pstatus" "$extra")"
+            entry="$(printf '{"name":"%s","path":"%s","source":"%s","status":"%s","terminals":%s%s}' \
+                "$(json_escape "$name")" "$(json_escape "$path")" "$src" "$pstatus" "${info%%$'\t'*}" "$extra")"
             if [[ -n "$projects_json" ]]; then
                 projects_json="$projects_json,$entry"
             else
