@@ -106,6 +106,7 @@ class Env:
             "ANSIBLE_LOCALHOST_WARNING": "0",
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "0",
             "ANSIBLE_LOCAL_TEMP": str(self.root / "ansible-tmp"),
+            "ANSIBLE_REMOTE_TEMP": str(self.root / "module-tmp"),
             "HOME": str(self.home),
             # The role's scratch folders land here, never in the shared /tmp.
             "TMPDIR": str(self.scratch),
@@ -185,11 +186,23 @@ def test_a_release_missing_from_the_pins_fails_naming_it(env: Env) -> None:
     assert not env.host_dir.exists()
 
 
-def test_an_architecture_without_a_pin_fails(env: Env) -> None:
-    other = "aarch64" if _arch() == "x86_64" else "x86_64"
-    r = env.run(extra={"tmux_sha256": {RELEASE: {other: env.digest}}})
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_a_release_with_only_one_pin_fails(env: Env, arch: str) -> None:
+    r = env.run(extra={"tmux_sha256": {RELEASE: {arch: env.digest}}})
     assert r.returncode != 0
     assert "digests are not set" in r.stdout
+    assert not env.host_dir.exists()
+    assert not env.tools_dir.exists()
+
+
+@pytest.mark.parametrize("arch", ["riscv64", ""])
+def test_an_unsupported_or_unknown_architecture_fails_before_download(env: Env, arch: str) -> None:
+    r = env.run(extra={"ansible_architecture": arch})
+    assert r.returncode != 0
+    assert "Unsupported tmux architecture" in r.stdout
+    assert "Download remo's tmux build" not in r.stdout
+    assert not env.host_dir.exists()
+    assert not env.tools_dir.exists()
 
 
 def test_a_release_this_remo_does_not_list_is_refused(env: Env) -> None:

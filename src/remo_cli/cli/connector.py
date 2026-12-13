@@ -46,6 +46,14 @@ def document_cmd(name_only: bool) -> None:
     provider_document()
 
 
+@connector.command("host-key-policy", hidden=True)
+def host_key_policy_cmd() -> None:
+    """Print the SSH host-key policy implemented by this connector binary."""
+    from remo_cli.core.connector import SSH_HOST_KEY_POLICY  # noqa: PLC0415
+
+    click.echo(SSH_HOST_KEY_POLICY)
+
+
 @connector.command("enroll")
 @click.argument("name")
 @click.option("--activation-id", "activation_id", required=True, help="Hybrid activation ID (not a secret).")
@@ -70,7 +78,7 @@ def document_cmd(name_only: bool) -> None:
     "remo_version",
     default=None,
     metavar="VERSION",
-    help="Pinned remo-cli version to install on the connector (default: this CLI's version).",
+    help="Exact GitHub release to install on the connector (default: this CLI's version).",
 )
 @click.option(
     "--remo-source",

@@ -95,7 +95,11 @@ def test_no_zellij_binary_switches(box: Box) -> None:
 
 
 def test_a_live_project_session_defers_everything_and_says_how_to_proceed(box: Box) -> None:
-    box.fake_zellij("demo [Created 2h ago] \napi [Created 3days ago] (current)\n")
+    (box.projects / "EXITED notes").mkdir()
+    box.fake_zellij(
+        "demo [Created 2h ago] \napi [Created 3days ago] (current)\n"
+        "EXITED notes [Created 3days ago]\n"
+    )
     box.legacy_files()
     before = {p: _digest(p) for p in box.zellij_dir.rglob("*") if p.is_file()}
     result = box.run()
@@ -106,6 +110,7 @@ def test_a_live_project_session_defers_everything_and_says_how_to_proceed(box: B
     # warning and the exact commands are in names.
     assert "switch to tmux DEFERRED" in result.stdout
     assert "zellij kill-session demo" in result.stdout and "zellij kill-session api" in result.stdout
+    assert "zellij kill-session 'EXITED notes'" in result.stdout
     assert "then re-run this same upgrade" in result.stdout.replace("\n", " ")
     # Everything unrelated still ran: the terminal tools are in place.
     assert (box.home / ".local/share/remo/container-tools/CURRENT").exists()

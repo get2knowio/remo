@@ -64,11 +64,11 @@ Record in `research.md` (a "Validation results" section), item by item:
 
 1. tmux runs from the read-only mount on x86_64 and aarch64; `touch
    /opt/remo-trial/x` fails inside the container.
-2. Whether `deacon up --mount …,readonly` is honoured (`docker inspect` →
+2. Check that `deacon up --mount …,readonly` is honoured (`docker inspect` →
    `Mounts[].RW == false`) and `deacon exec --workspace-folder` still finds
-   the container; the same with the reference CLI if any host uses it;
-   streaming a tar into `deacon exec -i … sh -c 'mkdir -p /tmp/t && tar -x -C
-   /tmp/t'` works.
+   the container. Stream a tar into each runtime's `exec --workspace-folder`
+   to unpack into `/tmp`. Reference CLI 0.92.0 uses this stream and needs
+   `tar` in its image.
 3. **Claude Code for an hour** in a terminal: start it, detach (`Ctrl b d`
    in this bare trial), drop the connection, reattach from another
    workstation; check its screen, scroll-back, `Shift Enter`, image paste,
@@ -97,7 +97,7 @@ kill-server`; recreate the container without the trial mount; `rm -rf ~/rt`.
 
 ### B2. Slice 1 on a real host (before merging slice 1)
 
-    uv tool install --force "git+https://github.com/get2knowio/remo@033-tmux-terminals"
+    uv tool install --force "git+https://github.com/get2knowio/remo@033-tmux-switch"
     remo <type> upgrade <scratch-host>          # or: remo configure <name> / remo local setup
 
 Then, on the scratch host:

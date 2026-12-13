@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 import yaml
+from jinja2 import Environment
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASKS_DIR = REPO_ROOT / "ansible" / "roles" / "user_setup" / "tasks"
@@ -103,6 +104,46 @@ def test_switch_probe_and_tmux_role_run_before_anything_that_reads_the_deferral(
     assert readers, "no task reads remo_switch_deferred"
     assert probe < min(readers)
     assert tmux_role < min(readers)
+
+
+@pytest.mark.parametrize(
+    ("configure_tmux", "switched", "deferred", "install_scripts", "clean_up"),
+    [
+        (None, False, False, True, True),  # default first install
+        ("true", False, True, False, False),  # a live project session
+        ("false", False, False, False, False),  # --skip tmux or --only user_setup
+        ("false", True, False, True, False),  # already switched, refresh scripts only
+        ("true", True, False, True, False),  # repeat install
+    ],
+)
+def test_login_files_and_launchers_switch_together(
+    configure_tmux: str | None,
+    switched: bool,
+    deferred: bool,
+    install_scripts: bool,
+    clean_up: bool,
+) -> None:
+    """Check the remote role's real conditions without running privileged account setup."""
+    env = Environment(autoescape=False)
+    env.filters["bool"] = lambda value: str(value).lower() == "true"
+    facts: dict[str, Any] = {
+        "remo_switch_already_done": switched,
+        "remo_switch_deferred": deferred,
+    }
+    if configure_tmux is not None:
+        facts["configure_tmux"] = configure_tmux
+    for task in yaml.safe_load(MAIN_YML.read_text()):
+        include = task.get("ansible.builtin.include_tasks")
+        if include == "switch_from_zellij.yml":
+            expected = clean_up
+        elif include == "host_scripts.yml" or "ansible.builtin.blockinfile" in task:
+            expected = install_scripts
+        else:
+            continue
+        clauses = task.get("when", [])
+        if isinstance(clauses, str):
+            clauses = [clauses]
+        assert all(env.compile_expression(c)(**facts) for c in clauses) == expected, task["name"]
 
 
 def test_every_host_script_task_omits_owner_for_a_local_install() -> None:

@@ -28,6 +28,31 @@
 
 REMO_PROJECT_INDEX="${REMO_PROJECT_INDEX:-$HOME/.local/state/remo/projects.tsv}"
 
+# Prepare the runtime command for one workspace. Deacon keeps Remo's approval
+# records apart from the default store, which older launchers populated without
+# asking. The reference CLI has no host-hook gate, so require its own explicit
+# approval before invoking it through any Remo launcher.
+remo_prepare_runtime() {
+    local runtime="$1" workspace="$2" canonical trust_file
+    REMO_RUNTIME_ARGS=("$runtime")
+    case "$runtime" in
+        deacon)
+            REMO_RUNTIME_ARGS+=(--user-data-folder "$HOME/.local/state/remo/deacon")
+            ;;
+        devcontainer)
+            canonical="$(CDPATH= cd -P -- "$workspace" && printf '%s.' "$PWD")" || return 1
+            canonical="${canonical%.}"
+            trust_file="$HOME/.local/state/remo/reference-trusted-workspaces"
+            if [[ "$canonical" == *$'\n'* || "$canonical" == *$'\r'* ||
+                  ! -f "$trust_file" || -L "$trust_file" || ! -O "$trust_file" ]] ||
+               ! grep -Fqx -- "$canonical" "$trust_file"; then
+                printf 'remo: reference CLI workspace is untrusted: %q. Review and approve it on the host (docs/workspace-trust.md).\n' "$canonical" >&2
+                return 1
+            fi
+            ;;
+    esac
+}
+
 # ---------------------------------------------------------------------------
 # Name validation (twin of core/validation.validate_project_name)
 # ---------------------------------------------------------------------------
@@ -529,17 +554,19 @@ remo_container_term_argv() {
     shift 3
     release="$(remo_tools_release)" || return 9
     script="$(_remo_container_script "$release")"
-    REMO_CT_ARGV=("$cli" exec --workspace-folder "$dir"
+    remo_prepare_runtime "$cli" "$dir" || return 1
+    REMO_CT_ARGV=("${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$dir"
         env REMO_INSTANCE="${REMO_INSTANCE:-$(hostname)}" REMO_PROJECT="$project"
         sh -c "$script" remo-term "$@")
 }
 
 # Does the container already carry this release's tools? Prints nothing; only
-# the status is read: 0 in the mount, 1 in a streamed copy, 2 absent.
+# the status is read: 0 if present, 2 otherwise.
 remo_container_tools_present() {
     local cli="$1" dir="$2" release rc
     release="$(remo_tools_release)" || return 2
-    "$cli" exec --workspace-folder "$dir" sh -c \
+    remo_prepare_runtime "$cli" "$dir" || return 2
+    "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$dir" sh -c \
         "r=$release; for d in /opt/remo/\$r /tmp/remo-tools/\$r; do if [ -f \"\$d/remo-term\" ] && [ -f \"\$d/VERSION\" ]; then exit 0; fi; done; exit 1" \
         >/dev/null 2>&1
     rc=$?
@@ -556,7 +583,8 @@ remo_container_tools_stream() {
     release="$(remo_tools_release)" || return 1
     tools="$REMO_TOOLS_ROOT/$release"
     [[ -d "$tools" ]] || return 1
-    tar -C "$tools" -cf - . 2>/dev/null | "$cli" exec --workspace-folder "$dir" sh -c \
+    remo_prepare_runtime "$cli" "$dir" || return 1
+    tar -C "$tools" -cf - . 2>/dev/null | "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$dir" sh -c \
         "r=$release; d=/tmp/remo-tools/\$r; command -v tar >/dev/null 2>&1 || exit 3; umask 022; rm -rf \"\$d.part\" && mkdir -p \"\$d.part\" && tar -xf - -C \"\$d.part\" && chmod 0555 \"\$d.part/remo-term\" \"\$d.part/tmux\" && rm -rf \"\$d\" && mv \"\$d.part\" \"\$d\"" \
         >/dev/null 2>&1
     rc="${PIPESTATUS[1]}"
@@ -657,20 +685,24 @@ remo_sess_init() {
 }
 
 # mkdir is atomic on every filesystem and on macOS. The holder's pid is kept so
-# a lock left by a killed shell can be broken, and a lock older than 2 minutes is
-# broken whatever its pid says (a dead holder's pid may have been reused). A
+# a lock left by a killed shell can be broken. Compare the start time so a live
+# holder can rebuild for longer than 2 minutes, without treating a reused PID
+# as the original holder. Fall back to the age limit for older records. A
 # stale lock is renamed aside before it is removed, so two waiters breaking it at
 # once cannot both delete a lock a third has just taken, except in the instant
 # between the age check and the rename. Waits up to $1 seconds, then returns 1.
 remo_sess_lock() {
-    local tries=$(($1 * 10)) i=0 holder stale
+    local tries=$(($1 * 10)) i=0 holder started stale
     mkdir -p "$REMO_SESS_DIR" 2>/dev/null || return 1
     while ! mkdir "$REMO_SESS_DIR/lock" 2>/dev/null; do
         holder="$(cat "$REMO_SESS_DIR/lock/pid" 2>/dev/null || true)"
+        started="$(cat "$REMO_SESS_DIR/lock/started" 2>/dev/null || true)"
         stale=0
         if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
             stale=1
-        elif [[ -n "$(find "$REMO_SESS_DIR/lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]]; then
+        elif [[ -n "$started" && "$(LC_ALL=C ps -o lstart= -p "$holder" 2>/dev/null)" != "$started" ]]; then
+            stale=1
+        elif [[ -z "$started" && -n "$(find "$REMO_SESS_DIR/lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]]; then
             stale=1
         fi
         if [[ "$stale" -eq 1 ]]; then
@@ -684,6 +716,7 @@ remo_sess_lock() {
         sleep 0.1
     done
     printf '%s\n' "$$" >"$REMO_SESS_DIR/lock/pid" 2>/dev/null || true
+    LC_ALL=C ps -o lstart= -p "$$" >"$REMO_SESS_DIR/lock/started" 2>/dev/null || true
     REMO_SESS_LOCKED=1
     return 0
 }
@@ -695,9 +728,11 @@ remo_sess_unlock() {
     fi
 }
 
-# Register this process as a live session shell for the project.
+# Register this process, or a detached worker whose PID the caller supplies.
 remo_sess_register() {
-    if mkdir -p "$REMO_SESS_DIR" 2>/dev/null && : >"$REMO_SESS_DIR/pid-$$" 2>/dev/null; then
+    local pid="${1:-$$}"
+    : >"$REMO_SESS_DIR/pid-$pid" || return 1
+    if [[ "$pid" == "$$" ]]; then
         REMO_SESS_REGISTERED=1
     fi
 }
@@ -711,13 +746,14 @@ remo_sess_cleanup() {
 
 # Count the OTHER live session shells into REMO_SESS_OTHERS; drop records of dead ones.
 remo_sess_count_others() {
-    local f pid
+    local f pid state
     REMO_SESS_OTHERS=0
     for f in "$REMO_SESS_DIR"/pid-*; do
         [[ -e "$f" ]] || continue
         pid="${f##*/pid-}"
         [[ "$pid" == "$$" ]] && continue
-        if kill -0 "$pid" 2>/dev/null; then
+        state="$(LC_ALL=C ps -o stat= -p "$pid" 2>/dev/null)" || state=""
+        if [[ ! "$state" =~ ^[[:space:]]*Z ]] && kill -0 "$pid" 2>/dev/null; then
             REMO_SESS_OTHERS=$((REMO_SESS_OTHERS + 1))
         else
             rm -f "$f"
@@ -730,9 +766,9 @@ remo_sess_count_others() {
 # unknown).
 remo_sess_container_records() {
     local ids id started
-    ids="$(docker ps -q --filter "label=devcontainer.local_folder=$1" 2>/dev/null)" || return 1
+    ids="$(remo_timeout 10 docker ps -q --filter "label=devcontainer.local_folder=$1" 2>/dev/null)" || return 1
     for id in $ids; do
-        started="$(docker inspect --format '{% raw %}{{.State.StartedAt}}{% endraw %}' "$id" 2>/dev/null)" || return 1
+        started="$(remo_timeout 10 docker inspect --format '{% raw %}{{.State.StartedAt}}{% endraw %}' "$id" 2>/dev/null)" || return 1
         [[ -n "$started" ]] || return 1
         printf '%s %s\n' "$id" "$started"
     done
@@ -744,7 +780,7 @@ remo_sess_container_records() {
 remo_sess_has_exec_sessions() {
     local id n
     for id in "$@"; do
-        n="$(docker inspect --format '{% raw %}{{len .ExecIDs}}{% endraw %}' "$id" 2>/dev/null)" || return 0
+        n="$(remo_timeout 10 docker inspect --format '{% raw %}{{len .ExecIDs}}{% endraw %}' "$id" 2>/dev/null)" || return 0
         [[ "$n" =~ ^[0-9]+$ ]] || return 0
         [[ "$n" -gt 0 ]] && return 0
     done

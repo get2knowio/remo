@@ -57,7 +57,7 @@
           - remo_connector_group
         ansible_host: "{{ remo_ssh_host }}"
         ansible_user: "{{ remo_ssh_user }}"
-        ansible_port: "{{ remo_ssh_port | int }}"
+        ansible_port: "{{ (remo_ssh_port | int) if (remo_ssh_port | int) != 22 else omit }}"
         ansible_python_interpreter: /usr/bin/python3
         # `omit`, never a hardcoded path — see ssh_configure.yml's identical
         # rationale: a path default risks offering the WRONG key.
@@ -71,7 +71,7 @@
           - remo_exposed_hosts_group
         ansible_host: "{{ item.address }}"
         ansible_user: "{{ item.user }}"
-        ansible_port: "{{ item.port | int }}"
+        ansible_port: "{{ (item.port | int) if (item.port | int) != 22 else omit }}"
         ansible_python_interpreter: /usr/bin/python3
         # `default(omit, true)`: an empty string (no stored identity) must
         # omit the key, not offer an empty path.
@@ -91,10 +91,26 @@
         connector_exposed_hosts | default([])
         | selectattr('address', 'equalto', 'localhost') | list | length > 0
 
+- name: Read approved host identities before provisioning the connector
+  hosts: remo_exposed_hosts_group
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Read the exposed SSH public key over the workstation's verified connection
+      ansible.builtin.command:
+        argv:
+          - cat
+          - /etc/ssh/ssh_host_ed25519_key.pub
+      register: remo_connector_verified_host_key
+      changed_when: false
+
 - name: Provision the connector
   hosts: remo_connector_group
   become: true
   gather_facts: true
+  any_errors_fatal: true
 
   roles:
     - role: ssm_connector

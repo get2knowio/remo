@@ -32,9 +32,19 @@
       register: deacon_system_arch
       changed_when: false
 
-    - name: Set architecture mapping
+    - name: Select the pinned Deacon release and architecture
       ansible.builtin.set_fact:
-        deacon_arch: "{{ 'x86_64' if deacon_system_arch.stdout == 'x86_64' else 'aarch64' }}"
+        deacon_arch: "{{ deacon_system_arch.stdout | default('') | trim }}"
+        deacon_release_checksums: "{{ deacon_sha256.get(deacon_version, {}) }}"
+
+    - name: Require a pinned checksum for the Deacon archive
+      ansible.builtin.assert:
+        that:
+          - deacon_arch in ['x86_64', 'aarch64']
+          - deacon_release_checksums.get(deacon_arch, '') is match('^[0-9a-f]{64}$')
+        fail_msg: >-
+          No vetted Deacon archive for v{{ deacon_version }} on {{ deacon_arch | default('unknown', true) }}.
+          Use a supported architecture and version with a pinned SHA-256.
 
     - name: Create temporary directory for download
       ansible.builtin.tempfile:
@@ -45,26 +55,29 @@
       ansible.builtin.get_url:
         url: >-
           https://github.com/get2knowio/deacon/releases/download/v{{ deacon_version }}/deacon-v{{ deacon_version }}-{{ deacon_arch }}-unknown-linux-musl.tar.gz
-        dest: "{{ deacon_temp_dir.path }}/deacon.tar.gz"
+        dest: "{{ deacon_temp_dir.path | default('') }}/deacon.tar.gz"
         mode: '0644'
+        checksum: "sha256:{{ deacon_release_checksums[deacon_arch] }}"
 
     - name: Extract deacon binary
       ansible.builtin.unarchive:
-        src: "{{ deacon_temp_dir.path }}/deacon.tar.gz"
-        dest: "{{ deacon_temp_dir.path }}"
+        src: "{{ deacon_temp_dir.path | default('') }}/deacon.tar.gz"
+        dest: "{{ deacon_temp_dir.path | default('') }}"
         remote_src: true
 
     - name: Install deacon to /usr/local/bin
       ansible.builtin.copy:
-        src: "{{ deacon_temp_dir.path }}/deacon"
+        src: "{{ deacon_temp_dir.path | default('') }}/deacon"
         dest: "{{ deacon_binary_path }}"
         mode: '0755'
         remote_src: true
 
+  always:
     - name: Clean up temporary directory
       ansible.builtin.file:
-        path: "{{ deacon_temp_dir.path }}"
+        path: "{{ deacon_temp_dir.path | default('') }}"
         state: absent
+      when: deacon_temp_dir.path | default('') | length > 0
 
 - name: Verify deacon installation
   ansible.builtin.command: deacon --version

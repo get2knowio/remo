@@ -214,15 +214,20 @@ def test_agent_install_task_notifies_the_restart_handler() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_enroll_playbook_has_three_plays() -> None:
+def test_enroll_reads_host_keys_before_connector_provisioning() -> None:
     plays = _load_playbook(ENROLL_PLAYBOOK)
-    assert len(plays) == 3
+    assert len(plays) == 4
+    assert plays[1]["hosts"] == "remo_exposed_hosts_group"
+    assert plays[1]["become"] is False
+    assert plays[1]["any_errors_fatal"] is True
+    assert plays[1]["tasks"][0]["register"] == "remo_connector_verified_host_key"
+    assert plays[2]["hosts"] == "remo_connector_group"
+    assert plays[2]["any_errors_fatal"] is True
 
 
-def test_enroll_playbook_play3_is_become_false() -> None:
+def test_enroll_playbook_authorizes_without_become() -> None:
     plays = _load_playbook(ENROLL_PLAYBOOK)
-    play3 = plays[2]
-    assert play3.get("become") is False
+    assert plays[-1].get("become") is False
 
 
 def test_enroll_playbook_activation_code_assert_has_no_log() -> None:
@@ -238,10 +243,9 @@ def test_enroll_playbook_activation_code_assert_has_no_log() -> None:
     assert code_asserts[0].get("no_log") is True
 
 
-def test_enroll_playbook_play3_uses_authorized_key() -> None:
+def test_enroll_playbook_uses_authorized_key() -> None:
     plays = _load_playbook(ENROLL_PLAYBOOK)
-    play3_tasks = plays[2]["tasks"]
-    modules = {_module_key(t) for t in play3_tasks}
+    modules = {_module_key(t) for t in plays[-1]["tasks"]}
     assert "ansible.posix.authorized_key" in modules
 
 
@@ -376,6 +380,17 @@ def test_host_key_lookup_uses_bracketed_port_form() -> None:
     assert "== 22" in text
 
 
+def test_connector_checks_the_authenticated_key_before_recording() -> None:
+    tasks = _load_tasks(SCAN_TASKS_FILE)
+    verified = next(t for t in tasks if _module_key(t) == "ansible.builtin.assert")
+    assert "ssm_verified_key_line in ssm_scanned_key_lines" in verified["ansible.builtin.assert"]["that"]
+    write = next(t for t in tasks if _module_key(t) == "ansible.builtin.blockinfile")
+    assert tasks.index(verified) < tasks.index(write)
+    assert "ssm_verified_key" in write["ansible.builtin.blockinfile"]["block"]
+    assert "ssm_scanned_key_lines" not in write["ansible.builtin.blockinfile"]["block"]
+    assert "ssh-ed25519" in write["when"]
+
+
 def test_host_key_change_check_is_per_line_not_substring() -> None:
     """`ssh-keygen -F` interleaves '# Host … found' headers, so a multi-line
     keyscan block is never a substring of its output — the check must
@@ -383,7 +398,7 @@ def test_host_key_change_check_is_per_line_not_substring() -> None:
     tasks = _load_tasks(SCAN_TASKS_FILE)
     change = next(t for t in tasks if "has changed" in str(t.get("name", "")))
     assert "not in (ssm_known_hosts_lookup.stdout" not in str(change["when"])
-    assert "ssm_scanned_key_lines" in str(change["when"])
+    assert "ssm_verified_key.split()[1]" in str(change["when"])
 
 
 def test_scan_tasks_registered_access_uses_default() -> None:

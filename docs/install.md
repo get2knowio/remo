@@ -1,6 +1,7 @@
 # Installing remo
 
-One installer, for every release: stable and pre-release alike.
+Use the same installer for stable and pre-release versions that have a
+`manifest.json` on GitHub Releases.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | bash
@@ -8,18 +9,19 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | b
 
 ## How it works
 
-Every GitHub release carries the same artifact set: the `remo-cli` wheel, one
-wheel per first-party provider plugin, and a `manifest.json` listing each wheel
-with its SHA-256. The installer:
+The release artifact set includes the `remo-cli` wheel, one wheel per
+first-party provider plugin, and a `manifest.json` listing each wheel with its
+SHA-256. The installer performs these steps.
 
-1. picks the release (the latest stable one, `--version`, or a pre-release);
-2. downloads that release's `manifest.json` and refuses anything whose URLs do
-   not live under that release;
-3. downloads the wheels you asked for and verifies each digest (`sha256sum`, or
-   `shasum -a 256` on macOS; with neither it stops);
-4. installs from those verified files in one `uv tool install` (or `pipx install`
-   plus one `pipx inject` per addition);
-5. records what it installed in `install.json` (below).
+1. Select the latest manifest-backed stable release, or honor the requested
+   version or pre-release channel.
+2. Download that release's `manifest.json` and require the wheel URLs to point
+   to that release.
+3. Download the requested wheels and verify each digest with `sha256sum` or
+   `shasum -a 256`. Stop if neither tool is available.
+4. Install from those files using one `uv tool install` command, or
+   `pipx install` followed by one `pipx inject` per addition.
+5. Record the installation in `install.json`.
 
 If a digest does not match, nothing is installed.
 
@@ -27,24 +29,31 @@ If a digest does not match, nothing is installed.
 
 | You want | Command (after `\| bash -s --`) |
 |---|---|
-| Latest stable | (nothing) |
+| Latest stable with a manifest | (nothing) |
 | A specific stable release | `--version 5.0.0` |
-| Newest pre-release | `--prerelease` |
+| Newest pre-release with a manifest | `--prerelease` |
 | A specific pre-release | `--prerelease 5.0.0rc1` (or `--version 5.0.0rc1`) |
 
-Stable releases are tagged `v<version>`; pre-releases `rc-<version>`. GitHub
-Releases is the only channel: no remo release, stable or pre-release, plugin or
-not, is published to PyPI.
+Stable releases use `v<version>` tags. Pre-releases use `rc-<version>`
+tags and the GitHub pre-release flag. GitHub Releases is the only package
+channel for current Remo releases and first-party plugins.
 
-A release appears on GitHub a few minutes before its wheels and `manifest.json`
-are attached. If the newest stable release has no manifest yet, the installer
-asks GitHub's API (`https://api.github.com/repos/get2knowio/remo/releases?per_page=20`)
-for the newest stable release that has one, installs that, and says which release
-is still being published; run it again later to get the newer one. `--prerelease`
-picks the newest pre-release that has a manifest the same way. A version you name
-with `--version` or `--prerelease <version>` is never swapped for another: if it
-has no manifest, the installer stops. `remo self-update` and the update notice
-follow the same rule, so neither offers a release that cannot be installed yet.
+A release may lack a manifest because it predates the installer or its
+assets have not been attached. If the newest stable release has no manifest,
+the installer checks the 20 most recent entries in GitHub's release list for
+a stable release with one. It reports the version it selects or stops if
+none is available. `--prerelease` selects a manifest-backed pre-release
+from the same list. Tool releases such as `tmux-3.8-r1` are outside both
+channels.
+
+As of December 12, 2026, the latest stable release is
+[`v4.4.2`](https://github.com/get2knowio/remo/releases/tag/v4.4.2), which
+predates the manifest. Keep an existing stable installation until a stable
+release includes the required assets. Choose `--prerelease` to evaluate an RC.
+
+If a version named with `--version` or `--prerelease <version>` has no
+manifest, the installer stops. `remo self-update` and the passive update
+notice look for newer releases with a manifest on the recorded channel.
 
 Both lookups use GitHub's API, which allows 60 unauthenticated requests per hour per IP; if that is exhausted the
 installer says so and you can name the version instead.
@@ -129,9 +138,9 @@ or `pipx upgrade remo-cli` will never find anything newer, and
 `remo self-update` cannot move a PyPI install. A PyPI install still tells you
 after a command when a newer GitHub release exists, and points here.
 
-Run the one-liner once; it replaces the PyPI copy (and any copy under the other
-of uv/pipx) after the new one is in place, and from then on `remo self-update`
-keeps you current:
+Once a stable release includes a manifest, run the installer to switch. A
+successful install replaces the PyPI copy and removes any copy under the
+other tool manager. Subsequent updates use `remo self-update`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh \
@@ -146,5 +155,6 @@ Choose the `--with` list from what you had (`remo providers` shows the plugins).
 - Parity with try-hola/hola's `cli-install.sh`: `--version`, `--prerelease`
   (alias `--pre-release`), `REMO_VERSION`, `REMO_PRERELEASE`, `REMO_REPO_SLUG`.
 - Windows shells (Git Bash, MSYS2, Cygwin) are refused; use WSL2.
-- `--dry-run` prints the exact command(s), with manifest URLs in place of local
-  files, and downloads and writes nothing.
+- `--dry-run` reads release metadata and the manifest, then prints the install
+  commands using wheel URLs in place of local files. It skips wheel downloads
+  and installation.

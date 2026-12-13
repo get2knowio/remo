@@ -253,6 +253,26 @@
         5. For macvlan networks, SSH from your workstation (not the Incus host)
   when: ssh_wait_result is defined and ssh_wait_result.failed | default(false)
 
+- name: Read the container SSH public key over the Incus management connection
+  ansible.builtin.command:
+    argv:
+      - incus
+      - exec
+      - "{{ incus_container_name }}"
+      - --
+      - cat
+      - /etc/ssh/ssh_host_ed25519_key.pub
+  register: incus_verified_ssh_host_key
+  changed_when: false
+  when: (incus_container_ip | default('')) | length > 0
+
+- name: Enroll the Incus container SSH identity before configuring it
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/enroll_verified_ssh_key.yml"
+  vars:
+    remo_verified_ssh_host: "{{ incus_container_ip }}"
+    remo_verified_ssh_key: "{{ incus_verified_ssh_host_key.stdout | default('') | trim }}"
+  when: (incus_container_ip | default('')) | length > 0
+
 # T014: Dynamic inventory registration
 - name: Add container to in-memory inventory
   ansible.builtin.add_host:
@@ -260,7 +280,6 @@
     ansible_host: "{{ incus_container_ip | default('') }}"
     ansible_user: "{{ incus_container_ssh_user | default('root') }}"
     ansible_ssh_private_key_file: "{{ incus_container_ssh_private_key | default('~/.ssh/id_rsa') | expanduser }}"
-    ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
     ansible_python_interpreter: /usr/bin/python3
     groups:
       - incus_containers

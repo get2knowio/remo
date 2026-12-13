@@ -219,9 +219,9 @@ def test_default_request_is_auto() -> None:
 
 
 def test_derived_vars_follow_the_effective_runtime() -> None:
-    assert _derived("deacon") == ("deacon", "--trust-workspace-persist")
+    assert _derived("deacon") == ("deacon", "")
     assert _derived("devcontainer") == ("devcontainer", "")
     # Explicit request without the resolver (role used directly) still works.
-    assert _derived(None, request="deacon") == ("deacon", "--trust-workspace-persist")
+    assert _derived(None, request="deacon") == ("deacon", "")
     # Unresolved `auto` falls back to the reference CLI: the safe choice.
     assert _derived(None, request="auto") == ("devcontainer", "")

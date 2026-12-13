@@ -10,11 +10,41 @@ from unittest.mock import MagicMock
 import pytest
 
 from remo_cli.core.version import (
+    ReleaseLookupError,
     _parse_version,
     check_for_updates_passive,
     get_current_version,
+    get_release_cli_wheel,
     version_is_newer,
 )
+
+
+@pytest.mark.parametrize(
+    ("version", "tag", "channel"),
+    [("5.0.0", "v5.0.0", "stable"), ("5.0.0rc1", "rc-5.0.0rc1", "prerelease")],
+)
+def test_get_release_cli_wheel_requires_the_exact_manifest(monkeypatch, version, tag, channel):
+    filename = f"remo_cli-{version}-py3-none-any.whl"
+    prefix = f"https://github.com/get2knowio/remo/releases/download/{tag}/"
+    component = {
+        "name": "remo-cli", "dist": "remo-cli", "kind": "cli", "version": version,
+        "file": filename, "url": prefix + filename, "sha256": "a" * 64,
+    }
+    manifest = {
+        "format": 1, "repo": "get2knowio/remo", "release": version, "tag": tag,
+        "channel": channel, "components": [component],
+    }
+
+    def get_json(url):
+        assert url == prefix + "manifest.json"
+        return manifest
+
+    monkeypatch.setattr("remo_cli.core.version._github_json", get_json)
+    wheel = get_release_cli_wheel(version)
+    assert (wheel.filename, wheel.url, wheel.sha256) == (filename, prefix + filename, "a" * 64)
+    component["sha256"] = ""
+    with pytest.raises(ReleaseLookupError, match="invalid Remo CLI wheel"):
+        get_release_cli_wheel(version)
 
 
 class TestParseVersion:
@@ -364,10 +394,17 @@ class TestGithubLookup:
         ("channel", "tag", "what"),
         [("stable", "v5.0.2", "stable release"), ("prerelease", "rc-5.1.0rc1", "pre-release")],
     )
-    def test_no_release_with_a_manifest_names_the_pending_one(self, mocker, channel, tag, what):
+    def test_no_release_with_a_manifest_names_the_newest_one(self, mocker, channel, tag, what):
         _resp(mocker, [_rel(tag, manifest=False)])
-        with pytest.raises(ReleaseLookupError, match=f"no {what}.*manifest.*{tag}"):
+        with pytest.raises(ReleaseLookupError, match=f"no recent {what}.*manifest.*{tag}"):
             get_latest_github_release("o/r", channel)
+
+    def test_legacy_stable_release_without_assets_does_not_imply_pending_upload(self, mocker):
+        stable = _rel("v4.4.2")
+        stable["assets"] = []
+        _resp(mocker, [_rel("tmux-3.8-r1"), _rel("rc-5.0.0rc3"), stable])
+        with pytest.raises(ReleaseLookupError, match=r"no recent stable release.*latest: v4\.4\.2"):
+            get_latest_github_release("o/r", "stable")
 
     def test_assets_of_an_unexpected_shape_count_as_no_manifest(self, mocker):
         _resp(mocker, [{"tag_name": "v5.0.2", "prerelease": False, "assets": "x"}])

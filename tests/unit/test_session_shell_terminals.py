@@ -41,6 +41,8 @@ def _devcontainer_up_args(host: Host) -> str:
 @pytest.fixture
 def argv_host(host: Host) -> Host:
     """The ownership harness, with `up`'s whole argv and `tmux` calls logged."""
+    host.script.write_text(render("remo-session-shell.sh.j2", devcontainer_cli_bin="deacon"))
+    host._shim("deacon", '[ "$1" = --user-data-folder ] || exit 2\nshift 2\nexec devcontainer "$@"')
     f = host.flags
     host._shim(
         "devcontainer",
@@ -119,6 +121,27 @@ def test_tools_already_present_means_no_stream(argv_host: Host) -> None:
     host.flag("exists")
     host.run()
     assert "stream" not in _calls(host)
+
+
+def test_reference_cli_streams_into_fresh_container_without_mount(argv_host: Host) -> None:
+    host = argv_host
+    host.script.write_text(render("remo-session-shell.sh.j2"))
+    host.flag("no_tools")
+    result = host.run()
+    assert result.returncode == 0, result.stderr
+    assert "--mount" not in _devcontainer_up_args(host)
+    assert _calls(host).index("up") < _calls(host).index("stream") < _calls(host).index("exec")
+
+
+def test_reference_cli_with_no_tar_does_not_offer_to_recreate(argv_host: Host) -> None:
+    host = argv_host
+    host.script.write_text(render("remo-session-shell.sh.j2"))
+    host.flag("no_tools")
+    host.flag("stream_rc", "3\n")
+    result = host.run()
+    assert result.returncode == 1
+    assert "reference Dev Containers CLI needs tar" in result.stderr
+    assert "--remove-existing-container" not in _devcontainer_up_args(host)
 
 
 def test_no_tar_without_a_terminal_refuses_and_recreates_nothing(argv_host: Host) -> None:
@@ -222,7 +245,7 @@ def test_a_pending_config_change_with_terminals_open_stays_pending(argv_host: Ho
     host.flag("count", "<script>\n")
     (host.root / "up_args.log").write_text("")
     first = host.run()
-    assert "would end its terminals" in first.stdout  # an unreadable count is never echoed
+    assert "open terminals could not be ruled out" in first.stdout
     assert "<script>" not in first.stdout
     assert "--remove-existing-container" not in _devcontainer_up_args(host)
     host.flag("idle_rc", "0\n")  # the terminals ended

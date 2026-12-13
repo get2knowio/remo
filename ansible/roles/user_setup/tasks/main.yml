@@ -309,6 +309,9 @@
     name: tmux
   when: configure_tmux | default(true) | bool
 
+# Do not change the login files, launchers or host-info independently. A host
+# already using tmux can refresh its scripts with --only user_setup. On a first
+# switch, --skip tmux must leave the existing session tools reachable.
 - name: Ensure ~/.local/bin is in PATH via .bashrc
   ansible.builtin.blockinfile:
     path: "/home/{{ remo_user }}/.bashrc"
@@ -322,6 +325,9 @@
     owner: "{{ remo_user }}"
     group: "{{ remo_user }}"
     mode: '0644'
+  when: &session_scripts_ready
+    - not (remo_switch_deferred | default(false) | bool)
+    - (configure_tmux | default(true) | bool) or (remo_switch_already_done | default(false) | bool)
 
 - name: Configure terminal type fallback for unknown terminals
   ansible.builtin.blockinfile:
@@ -338,6 +344,7 @@
     group: "{{ remo_user }}"
     mode: '0644'
     insertbefore: "# {mark} ANSIBLE MANAGED BLOCK - PROJECT MENU"
+  when: *session_scripts_ready
 
 - name: Configure project-menu auto-start on SSH login
   ansible.builtin.blockinfile:
@@ -364,9 +371,7 @@
     group: "{{ remo_user }}"
     mode: '0644'
     insertafter: EOF
-  # A host whose switch from Zellij is deferred keeps its .bashrc as it is
-  # (spec 033, FR-080): its Zellij sessions still run the old guard.
-  when: not (remo_switch_deferred | default(false) | bool)
+  when: *session_scripts_ready
 
 # The hand-over from the plain login shell to remo-session-shell was for
 # Zellij sessions; terminals now start remo-term's own shell (spec 033).
@@ -375,7 +380,7 @@
     path: "/home/{{ remo_user }}/.bashrc"
     marker: "# {mark} ANSIBLE MANAGED BLOCK - DEVCONTAINER AUTO-START"
     state: absent
-  when: not (remo_switch_deferred | default(false) | bool)
+  when: *session_scripts_ready
 
 - name: Ensure .bash_profile sources .bashrc for login shells
   ansible.builtin.blockinfile:
@@ -396,6 +401,7 @@
     owner: "{{ remo_user }}"
     group: "{{ remo_user }}"
     mode: '0644'
+  when: *session_scripts_ready
 
 # The host scripts are rendered by a task file the local machine's playbook
 # (ansible/local_setup.yml) includes too, so a remote host and a local one get
@@ -403,11 +409,12 @@
 # Zellij is deferred by live sessions (spec 033, FR-080).
 - name: Install the remo host scripts
   ansible.builtin.include_tasks: host_scripts.yml
-  when: not (remo_switch_deferred | default(false) | bool)
+  when: *session_scripts_ready
 
 - name: Clean up after the switch from Zellij
   ansible.builtin.include_tasks: switch_from_zellij.yml
   when:
+    - configure_tmux | default(true) | bool
     - not (remo_switch_deferred | default(false) | bool)
     - not (remo_switch_already_done | default(false) | bool)
 

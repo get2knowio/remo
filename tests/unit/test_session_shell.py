@@ -26,7 +26,7 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 # tool can be left OUT (macOS has no sha256sum/timeout/setsid).
 TOOLS = (
     "bash sh sed grep awk cat cut date dirname basename mktemp mv rm mkdir find sort tr tail "
-    "head sleep id hostname env nohup printf chmod stat kill wc cp touch ln uname ls"
+    "head sleep id hostname env nohup printf chmod stat kill wc cp touch ln uname ls ps"
 ).split()
 
 
@@ -44,6 +44,13 @@ def render(name: str, **ctx: str) -> str:
     ctx.setdefault("devcontainer_cli_bin", "devcontainer")
     ctx.setdefault("devcontainer_up_extra_args", "")
     return Environment(autoescape=False).from_string((TEMPLATES / name).read_text()).render(**ctx)
+
+
+def approve_reference(home: Path, path: Path) -> None:
+    trust_file = home / ".local" / "state" / "remo" / "reference-trusted-workspaces"
+    trust_file.parent.mkdir(parents=True, exist_ok=True)
+    with trust_file.open("a") as stream:
+        stream.write(f"{path.resolve()}\n")
 
 
 class Session:
@@ -99,11 +106,13 @@ class Session:
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def project(self, path: Path, *, devcontainer: bool) -> None:
+    def project(self, path: Path, *, devcontainer: bool, approve: bool = True) -> None:
         path.mkdir(parents=True, exist_ok=True)
         if devcontainer:
             (path / ".devcontainer").mkdir(exist_ok=True)
             (path / ".devcontainer" / "devcontainer.json").write_text("{}")
+            if approve:
+                approve_reference(self.home, path)
         index = self.home / ".local" / "state" / "remo" / "projects.tsv"
         index.parent.mkdir(parents=True, exist_ok=True)
         with index.open("a") as fh:
@@ -162,13 +171,47 @@ def test_devcontainer_project_outside_projects_dir_up_then_the_viewer_in_the_con
     # whether one exists at all decides if `up` carries the tools mount
     assert calls[1].startswith("docker ps -q --filter label=devcontainer.local_folder=")
     assert calls[2].startswith("docker ps -aq --filter label=devcontainer.local_folder=")
-    mount = f"--mount type=bind,source={session.home}/.local/share/remo/container-tools,target=/opt/remo,readonly"
-    assert calls[3] == f"devcontainer up --workspace-folder {proj} --x {mount} [REMO_SESSION_SHELL=1]"
+    assert calls[3] == f"devcontainer up --workspace-folder {proj} --x [REMO_SESSION_SHELL=1]"
     view = next(c for c in calls if c.startswith("devcontainer exec") and "remo-term" in c and c.endswith(" remo-term view [REMO_SESSION_SHELL=1]"))
     assert f"--workspace-folder {proj}" in view
     assert "REMO_PROJECT=demo" in view
     assert f"{RELEASE}" in view and "/opt/remo/$r" in view  # the fixed script finds the tools itself
     assert not any(c.startswith("login-shell") for c in calls)
+
+
+def test_reference_cli_refuses_unapproved_project_noninteractively(
+    session: Session, tmp_path: Path
+) -> None:
+    session.project(tmp_path / "approved", devcontainer=True)
+    session.project(tmp_path / "unapproved", devcontainer=True, approve=False)
+    result = session.run("unapproved", stdin="")
+    assert result.returncode == 1
+    assert "workspace is untrusted" in result.stderr
+    assert not any(call.startswith("devcontainer ") for call in session.calls())
+
+
+def test_deacon_uses_separate_trust_store_without_granting_approval(
+    session: Session, tmp_path: Path
+) -> None:
+    project = tmp_path / "demo"
+    session.project(project, devcontainer=True, approve=False)
+    session.script.write_text(render("remo-session-shell.sh.j2", devcontainer_cli_bin="deacon"))
+    session._shim("deacon", f'echo "deacon $*" >>"{session.log}"')
+    legacy_store = session.home / ".deacon" / "trusted_workspaces.json"
+    legacy_store.parent.mkdir()
+    legacy_content = '{"workspaces": []}\n'
+    legacy_store.write_text(legacy_content)
+
+    result = session.run("demo", stdin="")
+    assert result.returncode == 0, result.stderr
+    runtime_dir = session.home / ".local" / "state" / "remo" / "deacon"
+    prefix = f"deacon --user-data-folder {runtime_dir}"
+    up = next(call for call in session.calls() if call.startswith(f"{prefix} up --workspace-folder {project} "))
+    mount = f"--mount type=bind,source={session.home}/.local/share/remo/container-tools,target=/opt/remo,readonly"
+    assert up.endswith(mount)
+    assert any(call.startswith(f"{prefix} exec --workspace-folder {project}") for call in session.calls())
+    assert not any("--trust-workspace" in call for call in session.calls())
+    assert legacy_store.read_text() == legacy_content
 
 
 def test_exec_command_runs_in_a_new_terminal_and_its_status_is_the_exit_status(session: Session, tmp_path: Path) -> None:
@@ -269,7 +312,7 @@ def test_rebuild_when_the_config_hash_changes(session: Session, tmp_path: Path) 
     result = session.run("demo")
     assert "Devcontainer config changed, rebuilding..." in result.stdout
     assert "--remove-existing-container" in _up(session)
-    assert "--mount type=bind" in _up(session)  # a rebuilt container gets the tools mount
+    assert "--mount" not in _up(session)  # reference CLI cannot express the read-only mount
 
 
 def test_manual_rebuild_flag_file_is_consumed(session: Session, tmp_path: Path) -> None:
@@ -279,6 +322,24 @@ def test_manual_rebuild_flag_file_is_consumed(session: Session, tmp_path: Path) 
     session.run("demo")
     assert "--remove-existing-container" in _up(session)
     assert not (proj / ".devcontainer-rebuild").exists()
+
+
+def test_rebuild_request_survives_a_trust_refusal(session: Session, tmp_path: Path) -> None:
+    proj = tmp_path / "demo"
+    session.project(proj, devcontainer=True, approve=False)
+    marker = proj / ".devcontainer-rebuild"
+    marker.touch()
+
+    refused = session.run("demo")
+    assert refused.returncode == 1
+    assert marker.exists()
+    assert not any(call.startswith("devcontainer up") for call in session.calls())
+
+    approve_reference(session.home, proj)
+    accepted = session.run("demo")
+    assert accepted.returncode == 0, accepted.stderr
+    assert "--remove-existing-container" in _up(session)
+    assert not marker.exists()
 
 
 def test_hash_uses_shasum_when_sha256sum_is_absent(tmp_path: Path) -> None:

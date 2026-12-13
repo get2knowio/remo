@@ -37,22 +37,30 @@ Every configure playbook (including the Hetzner and EC2 plugins', via `remo_core
 - `roles/tmux` downloads `tmux-<release>-linux-<arch>.tar.gz` from this
   repository's `tmux-<release>` GitHub release (built by
   `.github/workflows/tmux-build.yml`) and **verifies its SHA-256 against
-  `tmux_sha256` before unpacking**. A release without both digests fails the
-  play, naming it; the committed values are a placeholder until the first
-  published release (`specs/033-tmux-terminals/tasks.md` T054).
-  Layout: `~/.local/share/remo/tmux/<release>/` (host build, remo-configured hosts
-  only) and `~/.local/share/remo/container-tools/<release>/` (+ `CURRENT`),
-  which dev containers get mounted read-only at `/opt/remo` or streamed into
-  `/tmp/remo-tools/`. `remo_local_install: true` (local setup) installs only the
-  container tools.
-- `tasks/multiplexer_switch_probe.yml` runs first in `user_setup` and
-  `local_setup.yml`: a live Zellij session named after one of the host's
-  projects sets `remo_switch_deferred`, which skips the host scripts, `host-info`
-  and the `.bashrc` edits (the run still configures everything unrelated and says
-  how to end the sessions). Once `host-info` says `multiplexer=tmux`, the probe is
-  skipped and the run is a no-op. `roles/user_setup/tasks/switch_from_zellij.yml`
+  `tmux_sha256` before unpacking**. The role requires pins for both x86_64
+  and aarch64. It stops before downloading anything if a pin is missing or
+  malformed, or if the host architecture is unknown or unsupported.
+  Remote hosts get the host build in `~/.local/share/remo/tmux/<release>/`.
+  Both local and remote setups install the container build in
+  `~/.local/share/remo/container-tools/<release>/`.
+- Deacon mounts the tools read-only at `/opt/remo` when creating a container.
+  For existing containers without the mount, Remo streams the tools into
+  `/tmp/remo-tools/`. The reference Dev Containers CLI 0.92.0 rejects the
+  read-only mount option, so it always uses the stream and needs `tar` in
+  the image.
+- `tasks/multiplexer_switch_probe.yml` runs before installing the host scripts
+  in `user_setup` and `local_setup.yml`. A live Zellij session named after
+  one of the host's projects sets `remo_switch_deferred`. The play leaves
+  the host scripts, `host-info`, `.bashrc` and `.bash_profile` unchanged,
+  continues unrelated setup and explains how to end the sessions.
+  Once `host-info` says `multiplexer=tmux`, the probe is skipped.
+  `roles/user_setup/tasks/switch_from_zellij.yml`
   removes remo's own former Zellij files only when their SHA-256 is in
   `roles/user_setup/files/zellij-legacy.sha256`, and never the Zellij binary.
+- On a remote host, run `user_setup` and `tmux` together for the first switch.
+  Using `--skip tmux` or `--only user_setup` before then leaves the launchers
+  and login files unchanged. After the switch, `--only user_setup` can refresh
+  the scripts on its own.
 
 ## Running Playbooks
 

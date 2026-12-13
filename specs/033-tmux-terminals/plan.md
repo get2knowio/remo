@@ -1,6 +1,6 @@
 # Implementation Plan: tmux Sessions With Several Terminals
 
-**Branch**: `033-tmux-terminals` | **Date**: 2026-12-06 | **Spec**: [spec.md](spec.md)
+**Branch**: `033-tmux-switch` | **Date**: 2026-12-06 | **Spec**: [spec.md](spec.md)
 
 **Input**: Feature specification from `specs/033-tmux-terminals/spec.md`
 
@@ -14,8 +14,9 @@ remo-owned POSIX helper, `remo-term`, and fixed arguments. For a project
 without one, a per-project tmux server runs on the host as the remo user.
 remo ships its own static tmux 3.8 (built by remo's CI, published as a
 non-latest GitHub release, digest-pinned in the repo) into a per-version tool
-folder in the remo user's home, mounted read-only into containers at
-`/opt/remo` (or streamed into an already-running container). One status row
+folder in the remo user's home. Deacon can mount it read-only at
+`/opt/remo`. Existing containers without the mount and reference CLI
+containers receive the tools through a tar stream. One status row
 shows a clickable detach hint (`Ctrl ]` then `d`) and, with two or more
 terminals, the tabs. The stop rule of #303 gains "no terminal exists"
 (`remo-term idle`). Hosts with live Zellij sessions are not switched until
@@ -247,8 +248,6 @@ tests/ansible/ new: test_tmux_role.py, test_multiplexer_switch.py;
 - deacon 0.5.0 `exec` after a configuration change: the fix (deacon pull
   request #802) is unreleased; `--mount` does not change the configuration
   file, so it is not expected to trigger it (**Inferred**; B1 item 2).
-- The reference devcontainer CLI is installed unpinned from npm; its
-  `--mount` readonly support is unverified (B1 item 2). Pinning it is outside
-  this feature (issue filed by T070).
-- deacon's own download stays unverified until issue #306's deacon half is
-  done; the spec asks for it in the same release (issue stays open).
+- Spec 035 pins the reference CLI at 0.92.0 and Deacon at 0.5.0. The
+  reference CLI rejects `--mount …,readonly`; use the tar stream through
+  the runtime's exec (B1 item 2).

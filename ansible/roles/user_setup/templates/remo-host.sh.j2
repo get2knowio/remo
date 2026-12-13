@@ -204,11 +204,14 @@ cmd_sessions_list() {
             devcontainer_running="unknown"
             container_id=""
             if [[ "$has_dc" == "true" ]] && has_docker; then
-                container_id="$(docker ps -q --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)"
-                if [[ -n "$container_id" ]]; then
-                    devcontainer_running="running"
+                if container_id="$(docker ps -q --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)"; then
+                    if [[ -n "$container_id" ]]; then
+                        devcontainer_running="running"
+                    else
+                        devcontainer_running="stopped"
+                    fi
                 else
-                    devcontainer_running="stopped"
+                    container_id=""
                 fi
             fi
 
@@ -1126,7 +1129,7 @@ cmd_projects_delete() {
 #
 # Detached job: rebuild the project's devcontainer via
 # `up --remove-existing-container` (which ends its terminals with the old
-# container; the new one gets remo's tools mounted read-only). Supported by every
+# container). Deacon mounts remo's tools read-only on the new container. Supported by every
 # runtime in REBUILD_SUPPORTED (the reference CLI and deacon); anything else
 # is refused here with exit 4 and never advertised.
 # ---------------------------------------------------------------------------
@@ -1177,21 +1180,17 @@ cmd_projects_rebuild() {
         echo "remo-host: projects rebuild: project has no devcontainer configuration: $name" >&2
         exit 3
     fi
+    remo_prepare_runtime "$DEVCONTAINER_BIN" "$dir" || exit 1
 
     local -a up_args=(up --workspace-folder "$dir" --remove-existing-container)
     if $no_cache; then
         up_args+=(--build-no-cache)
     fi
-    if remo_tools_release >/dev/null 2>&1; then
+    if [[ "$DEVCONTAINER_BIN" == deacon ]] && remo_tools_release >/dev/null 2>&1; then
         up_args+=({{ remo_container_tools_mount_flag | default('--mount') }} "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
     fi
 
-    local worker='set -e
-name="$1"; shift
-exec "$@"'
-
-    start_job rebuild "$name" bash -c "$worker" remo-rebuild-worker \
-        "$name" "$DEVCONTAINER_BIN" "${up_args[@]}"
+    start_job rebuild "$name" "${REMO_RUNTIME_ARGS[@]}" "${up_args[@]}"
 }
 
 # ---------------------------------------------------------------------------

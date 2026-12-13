@@ -395,18 +395,18 @@ keep their force):
   for the host's architecture (`bin/tmux`, `terminfo/`, `licenses/`);
   `~/.local/share/remo/container-tools/<version>/` holds what containers
   need (`tmux`, `terminfo/`, `tmux.conf`, `remo-term`). The whole
-  `container-tools` folder is mounted read-only at `/opt/remo` in containers,
-  so a later version appears in an existing container without recreating
-  it (FR-031, FR-063).
+  `container-tools` folder can be mounted read-only at `/opt/remo` with
+  Deacon, so a later version appears in an existing container without
+  recreating it (FR-031, FR-063).
 - Q: How does tmux reach a dev container that is already running without
   remo's mount (FR-032)? → A: The host streams the version folder as a tar
   archive into the runtime's `exec`, where the container's own `sh` and `tar`
   unpack it into `/tmp/remo-tools/<version>/` with read-only modes. The host
   only writes into the pipe and reads back only the exit status. If the image
   has no `tar`, remo says the container needs recreating to get the mount and
-  asks first. The read-only mount is added whenever remo creates the
-  container (deacon `--mount …,readonly`; the reference tool's `--mount`),
-  subject to validation item 2. User Story 5, scenarios 1 and 4, apply to
+  asks first when the runtime supports a read-only mount. Validation item 2
+  verified this option on Deacon. The pinned reference CLI requires `tar`
+  in the image for this copy. User Story 5, scenarios 1 and 4, apply to
   the mount; a streamed copy is the container's own file, and nothing on the
   host runs or reads it.
 - Q: How does `remo shell` tell a switched host from one whose switch is
@@ -1108,17 +1108,14 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   architecture (FR-061), a small set of terminal descriptions
   (`tmux-256color`, `xterm-256color`, `screen-256color`), remo's tmux
   configuration, and `remo-term` (POSIX `sh`, so it runs in any image).
-- **FR-032**: remo MUST make that folder available inside each project's dev
-  container: as a read-only mount added when remo starts the container (for
-  deacon with a remo-owned configuration fragment passed on the command line
-  each time, never by editing the person's `~/.deacon/settings.json`; for the
-  reference devcontainer tool with its mount option), or, for a container that
-  is already running without it, by a method that does not recreate the
-  container. The plan chooses, after validation item 2. remo MUST NOT recreate
-  a running container without the person's consent. Chosen (clarified
-  2026-12-06, subject to validation item 2): the read-only mount whenever remo
-  creates the container, and otherwise a tar stream unpacked by the container
-  itself into `/tmp/remo-tools/<version>/`.
+- **FR-032**: Remo MUST make that folder available inside each project's dev
+  container. With Deacon, Remo adds a read-only mount when it creates the
+  container via the runtime's command line. Containers without that mount
+  receive a tar stream unpacked by the container itself into
+  `/tmp/remo-tools/<version>/`. This includes reference CLI containers
+  because the pinned CLI rejects the read-only mount option. If their image
+  has no `tar`, Remo MUST report how to supply it. Remo MUST NOT recreate a
+  running container without the person's consent.
 - **FR-033**: The host MUST treat every answer from inside the container as
   untrusted: only exit statuses, and lines matching `^[0-9]+( [A-Za-z0-9._-]{0,32})?$`
   (a number and an optional name) from `list`, are read; anything else is
@@ -1538,11 +1535,9 @@ step starts; nothing in this spec waits for it.
   aarch64, **Tested**). Licence: ISC for tmux; libevent and ncurses notices ship
   with it (FR-064). Risk: remo now owns a build pipeline for a third-party
   binary and must follow tmux security releases.
-- **The devcontainer runtime** must add a read-only mount without editing the
-  project (deacon's configuration fragment, **Tested** for code-server; the
-  reference tool's mount option, **Read**). deacon 0.5.0's `exec` failure with
-  a fragment in the settings file (**Tested**) is a dependency; passing the
-  fragment on the command line worked (**Tested**).
+- **The devcontainer runtime** must deliver tools without editing the
+  project. Deacon 0.5.0 supports a read-only mount and the tar stream.
+  Reference CLI 0.92.0 requires the tar stream (FR-032).
 - **Issue #306** (unverified downloads of deacon and Zellij): the Zellij half
   ends with this feature; the deacon half stays open and should ship in the
   same release so remo verifies every binary it downloads.

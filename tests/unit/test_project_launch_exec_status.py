@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_session_shell import BASH, render
+from tests.unit.test_session_shell import BASH, approve_reference, render
 from tests.unit.tmux_harness import PtyClient, make_tools, require_tmux, short_dir, wait_for
 
 RELEASE = "3.8-r1"
@@ -90,12 +90,14 @@ class Host:
         home_in = self.home / ".profile"
         home_in.write_text("")
 
-    def project(self, name: str, *, devcontainer: bool) -> Path:
+    def project(self, name: str, *, devcontainer: bool, approve: bool = True) -> Path:
         path = self.projects / name
         path.mkdir(parents=True)
         if devcontainer:
             (path / ".devcontainer").mkdir()
             (path / ".devcontainer" / "devcontainer.json").write_text("{}")
+            if approve:
+                approve_reference(self.home, path)
         return path
 
     def env(self, **extra: str) -> dict[str, str]:
@@ -146,6 +148,18 @@ def host() -> Host:  # type: ignore[misc]
             yield h
         finally:
             h.kill()
+
+
+def test_detached_launch_refuses_unapproved_reference_workspace(host: Host) -> None:
+    host.project("alpha", devcontainer=True, approve=False)
+    client = host.launch("--project", "alpha", "--detach", "--exec", "true")
+    try:
+        assert client.wait_exit() == 1
+        assert b"workspace is untrusted" in client.output
+        assert b"Launched detached" not in client.output
+    finally:
+        client.close()
+    assert not any(call.startswith("devcontainer ") for call in host.calls())
 
 
 @pytest.mark.parametrize("status", [1, 7, 42])

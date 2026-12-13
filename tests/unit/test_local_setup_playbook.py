@@ -78,6 +78,9 @@ def _run(home: Path, *extra: str, path: str | None = None) -> subprocess.Complet
         "ANSIBLE_NOCOLOR": "1",
         "ANSIBLE_FORCE_COLOR": "0",
         "ANSIBLE_LOCAL_TEMP": str(home / ".ansible" / "tmp"),
+        # A local connection expands ~ against the account in /etc/passwd.
+        # Keep module files in the same throwaway HOME as the controller.
+        "ANSIBLE_REMOTE_TEMP": str(home / ".ansible" / "module-tmp"),
         "ANSIBLE_HOME": str(home / ".ansible"),
         "ANSIBLE_RETRY_FILES_ENABLED": "0",
     }

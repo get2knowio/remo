@@ -113,11 +113,33 @@ if $DETACH; then
 
     if $HAS_DC; then
         echo "Bringing up devcontainer for $PROJECT..."
-        {{ devcontainer_cli_bin }} up --workspace-folder "$PROJECT_DIR" {{ devcontainer_up_extra_args }} >/dev/null
+        remo_prepare_runtime "{{ devcontainer_cli_bin }}" "$PROJECT_DIR"
+        # A viewer may be leaving while the job starts. Protect both the
+        # startup and the interval before the engine can see the worker's exec.
+        remo_sess_init "$PROJECT_DIR"
+        trap remo_sess_cleanup EXIT
+        if ! remo_sess_lock 60 || ! remo_sess_register; then
+            echo "project-launch: could not register this project's detached launch" >&2
+            exit 1
+        fi
+        remo_sess_unlock
+        "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$PROJECT_DIR" {{ devcontainer_up_extra_args }} >/dev/null
         printf -- '----- %s detached launch: %s -----\n' "$(remo_iso_now)" "$EXEC_CMD" >>"$LOG_FILE"
-        remo_detach {{ devcontainer_cli_bin }} exec --workspace-folder "$PROJECT_DIR" \
+        if ! remo_sess_lock 60; then
+            echo "project-launch: could not register this project's detached command" >&2
+            exit 1
+        fi
+        remo_detach "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$PROJECT_DIR" \
             env REMO_INSTANCE="$REMO_INSTANCE" REMO_PROJECT="$PROJECT" \
             bash -lc "$EXEC_CMD" >>"$LOG_FILE" 2>&1 </dev/null &
+        worker_pid=$!
+        if ! remo_sess_register "$worker_pid"; then
+            kill "$worker_pid" 2>/dev/null || true
+            echo "project-launch: could not register this project's detached command" >&2
+            exit 1
+        fi
+        remo_sess_cleanup
+        trap - EXIT
     else
         printf -- '----- %s detached launch: %s -----\n' "$(remo_iso_now)" "$EXEC_CMD" >>"$LOG_FILE"
         remo_detach env REMO_INSTANCE="$REMO_INSTANCE" REMO_PROJECT="$PROJECT" \

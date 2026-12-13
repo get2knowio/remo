@@ -60,7 +60,10 @@
         if [ -d "$HOME/.local/state/remo/zellij" ]; then
             ZELLIJ_SOCKET_DIR="$HOME/.local/state/remo/zellij" zellij list-sessions --no-formatting 2>/dev/null
         fi
-    } | grep -F '[Created' | grep -vF 'EXITED' | awk '{print $1}' | sort -u | grep -Fxf <(printf '%s\n' "$names")
+    } | sed -nE '
+        / \[Created [^]]+\] \(EXITED[^)]*\)[[:space:]]*$/d
+        s/ \[Created [^]]+\]([[:space:]]*\(current\))?[[:space:]]*$//p
+    ' | sort -u | grep -Fxf <(printf '%s\n' "$names")
   args:
     executable: /bin/bash
   environment:
@@ -76,7 +79,7 @@
 - name: Decide whether the switch to tmux must wait
   ansible.builtin.set_fact:
     remo_live_zellij_sessions: >-
-      {{ (remo_zellij_live_probe.stdout | default('')).splitlines() | map('trim') | select | list
+      {{ (remo_zellij_live_probe.stdout | default('')).splitlines() | select | list
          if not (remo_switch_already_done | default(false) | bool) else [] }}
     remo_switch_deferred: >-
       {{ (not (remo_switch_already_done | default(false) | bool))

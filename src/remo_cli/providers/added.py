@@ -14,6 +14,7 @@ collision/update policy, optionally verifies reachability, and writes the entry.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 
@@ -199,14 +200,8 @@ def verify_reachable(host: KnownHost, timeout: int = 10) -> tuple[bool, str | No
     with ``BatchMode=yes`` (no password prompt). Returns ``(True, None)`` on
     success or ``(False, error)`` on any SSH failure.
 
-    Host-key checking is disabled for the probe (``StrictHostKeyChecking=no`` +
-    ``UserKnownHostsFile=/dev/null``): this is a *reachability/auth* check, and
-    with ``BatchMode=yes`` an unknown host key would otherwise fail with "Host
-    key verification failed" — wrongly reporting a reachable, never-before-seen
-    host as unreachable. It deliberately does not pre-seed ``~/.ssh/known_hosts``
-    (the first real ``remo shell`` still follows normal host-key behavior).
-    Contrast ``core/web_adopt.py``'s fingerprint-confirmation branch, which
-    *does* write known_hosts — there the operator explicitly approved the key.
+    Uses the configured OpenSSH trust store and opens a new connection so
+    an unverified host or a changed key fails before provisioning.
     """
     from remo_cli.core.ssh import build_ssh_opts
 
@@ -219,9 +214,9 @@ def verify_reachable(host: KnownHost, timeout: int = 10) -> tuple[bool, str | No
         "-o",
         "BatchMode=yes",
         "-o",
-        "StrictHostKeyChecking=no",
+        "StrictHostKeyChecking=yes",
         "-o",
-        "UserKnownHostsFile=/dev/null",
+        "ControlPath=none",
         ssh_target,
         "true",
     ]
@@ -237,6 +232,11 @@ def verify_reachable(host: KnownHost, timeout: int = 10) -> tuple[bool, str | No
     if result.returncode == 0:
         return True, None
     stderr = result.stderr.strip()
+    if "Host key verification failed" in stderr:
+        stderr += (
+            "\nVerify the host key out of band, enroll it with OpenSSH, "
+            "and retry. See docs/ssh-host-trust.md."
+        )
     return False, stderr or f"SSH connection failed (exit code {result.returncode})"
 
 
@@ -458,6 +458,13 @@ def configure(
                     f"$REMO_SSH_IDENTITY_FILE has an unusable value: {e}."
                 ) from None
             extra_vars.extend(["-e", f"remo_ssh_identity={env_identity}"])
+    service_known_hosts = os.environ.get("REMO_SSH_KNOWN_HOSTS_FILE")
+    if service_known_hosts:
+        try:
+            _reject_unsafe_field("known_hosts path", service_known_hosts)
+        except ValueError as e:
+            raise PreconditionError(f"$REMO_SSH_KNOWN_HOSTS_FILE has an unusable value: {e}.") from None
+        extra_vars.extend(["-e", json.dumps({"remo_ssh_known_hosts_file": service_known_hosts})])
     extra_vars.extend(build_configure_extra_vars(tools_only, tools_skip))
 
     try:

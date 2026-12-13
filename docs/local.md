@@ -80,7 +80,8 @@ Choosing a project lands you in its tmux session: inside its devcontainer when
 it has one, otherwise in your login shell in the project folder. Press `Ctrl ]`
 then `d` to detach; the terminals keep running ([the keys](../README.md#persistent-sessions-and-several-terminals)).
 The devcontainer is started by `remo-session-shell`, not by a `.bashrc` block,
-which is why no rc file needs to change.
+which is why no rc file needs to change. Review the checkout and grant any needed
+[workspace trust](workspace-trust.md) before starting a Dev Container project.
 
 ### tmux on a local machine
 
@@ -99,7 +100,9 @@ which is why no rc file needs to change.
   configuration and `remo-term`. Spec 029's statement that remo never installs
   anything locally is therefore amended: it still installs nothing system-wide,
   needs no root, and writes only under `~/.local/{bin,share,state}`, `~/.config/remo`
-  and `~/.remo-version`; the folder is mounted read-only into containers.
+  and `~/.remo-version`. Deacon can mount those tools read-only. The reference
+  Dev Containers CLI copies them into the container through `tar`, which must
+  be available in the image.
 - **Migration.** A machine whose own Zellij sessions run projects defers the
   switch until they end (`zellij kill-session NAME`, then `remo local setup`
   again). A person's own Zellij sessions that are not remo projects never

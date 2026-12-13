@@ -1,18 +1,34 @@
 # Remo
 
-Spin up a fully-configured remote development environment in minutes. One command gives you a persistent, secure coding environment with Dev Containers support — perfect for long-running AI agents that keep working after you disconnect.
+Remo manages persistent development sessions on machines you control. Run a
+project locally, connect to an existing host over SSH, or provision a host
+with a supported provider. Projects can use Dev Containers, and work can
+continue while your terminal is disconnected. Remo itself requires no hosted
+account.
+
+[Spec 033](specs/033-tmux-terminals/spec.md) moves project terminals to tmux.
+[Spec 032](specs/032-browser-session/spec.md) plans a
+browser IDE inside each enabled Dev Container, with access to the same project
+session as SSH. The existing [web console](docs/web-session-interface.md) is
+deprecated.
 
 ## Installation
+
+As of December 12, 2026, the latest stable release,
+[`v4.4.2`](https://github.com/get2knowio/remo/releases/tag/v4.4.2), predates
+the manifest-based installer. To evaluate an available candidate, see
+[Pre-release builds](#pre-release-builds).
+
+Once a stable release includes a manifest, install it from GitHub Releases.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | bash
 ```
 
-That is the one install path, for every release. It reads the release's
-`manifest.json` from GitHub Releases, downloads the wheels it lists, verifies
-each SHA-256, and installs from those verified files with `uv` or `pipx` (it
-installs `uv` if you have neither). It also removes a leftover git-based install
-from older versions and offers to set up shell completion.
+The installer reads the release's `manifest.json`, downloads the wheels it
+lists, verifies each SHA-256, and installs from those verified files with
+`uv` or `pipx` (it installs `uv` if you have neither). It also detects old
+git-based installs and offers to set up shell completion.
 
 Add what you want with `--with`: the `web` console (deprecated) and/or any provider plugin
 the release ships (`ec2`, `hetzner`):
@@ -55,8 +71,9 @@ a newer release exists.
 
 Earlier versions of `remo-cli` were published on PyPI. The last of them stays
 there, frozen — it will never be updated, so `uv tool upgrade remo-cli` or
-`pipx upgrade remo-cli` will never find a newer remo. Run the installer once to
-switch; from then on `remo self-update` keeps you current:
+`pipx upgrade remo-cli` will never find a newer remo. Once a stable release
+includes a manifest, run the installer once to switch. Subsequent updates use
+`remo self-update`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | bash
@@ -86,7 +103,7 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | b
 | Option | What it does |
 |--------|--------------|
 | `--version <version>` | Install an exact release (`5.0.0`). A pre-release version (`5.0.0rc1`) implies `--prerelease`. |
-| `--prerelease [<version>]` | Install a pre-release. With no version, the newest one. `--pre-release` also works. |
+| `--prerelease [<version>]` | Install a pre-release. With no version, use the newest one with a manifest. `--pre-release` also works. |
 | `--with <list>` | Also install `web` (deprecated) and/or plugins (`ec2`, `hetzner`); comma-separated, repeatable. |
 | `--without <list>` | Remove these from the recorded set. |
 | `--with-pkg <spec>` | Also install a third-party package from an index (repeatable). |
@@ -124,7 +141,8 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh \
   | bash -s -- --prerelease --dry-run
 ```
 
-Return to the newest stable release by re-running the first one-liner above.
+To return to stable once a stable release has a manifest, run the installer
+without `--prerelease`.
 
 If you are used to reaching for uv's `--prerelease allow`, it will not work
 here. That flag widens which versions on an index are acceptable; it does not
@@ -319,6 +337,9 @@ Skip the menu and land directly in a project (devcontainer auto-launches):
 ```bash
 remo shell -p my-app
 ```
+
+Review the project's configuration before granting
+[Dev Container workspace trust](docs/workspace-trust.md).
 
 See [When remo stops a project's devcontainer](#when-remo-stops-a-projects-devcontainer).
 
@@ -547,7 +568,9 @@ remo add NAME TARGET [--user USER] [--port PORT] [--identity PATH] [--verify] [-
 
 `TARGET` is `[user@]host[:port]`. `--user`, `--port`, and `--identity` override
 (or fill in) the corresponding parts of `TARGET`. When no user is given, the
-default SSH user is `remo` (reported back to you); the default port is `22`.
+default SSH user is `remo` (reported back to you). An SSH alias can supply
+the port when the registry carries the default port 22. See
+[SSH host trust](docs/ssh-host-trust.md) for first connection and key rotation.
 
 - **`--identity PATH`** records a private key that is persisted and passed to
   `ssh -i` on connect — no `~/.ssh/config` editing needed for a host that
@@ -622,6 +645,8 @@ hide it, so when one exists configure/upgrade leaves the host's scripts,
 `host-info`, `.bashrc` and Zellij untouched, prints a `WARNING switch to tmux
 DEFERRED … zellij kill-session NAME` line naming them, and carries on with
 everything else; end those sessions and re-run the same command to finish.
+An unswitched host also keeps its session scripts and login hooks when tmux
+is skipped. Run the tmux and user setup tasks together to complete the switch.
 
 #### Example: an OrbStack VM
 

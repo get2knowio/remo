@@ -16,18 +16,15 @@
 #   remo_ssh_port: SSH port
 #
 # Optional variables:
+#   remo_ssh_known_hosts_file: trust store for adopted web jobs.
 #   remo_ssh_identity: private key path. `~` is expanded by the ssh connection
 #     plugin (os.path.expanduser), so no client-side expansion is needed.
 #   configure_docker / configure_user_setup / configure_nodejs /
 #   configure_devcontainers / configure_github_cli / configure_fzf /
 #   configure_tmux: per-tool toggles — see tasks/configure_dev_tools.yml
 #
-# Host key checking is INHERITED from ansible.cfg, which disables it repo-wide
-# (host_key_checking=False AND StrictHostKeyChecking=no in ssh_args). That is a
-# deliberate inheritance, not an oversight: ssh_common_args is appended AFTER
-# ssh_args and ssh honours the first occurrence of an option, so a play-level
-# override here would be silently ignored. Tightening it is a repo-wide change
-# to ansible.cfg across every playbook, not a per-play special case.
+# SSH host identity is required by ansible.cfg. Enroll the verified
+# host key with OpenSSH before configuration.
 
 - name: Build the inventory for the registered SSH host
   hosts: localhost
@@ -69,7 +66,9 @@
           - remo_ssh_hosts
         ansible_host: "{{ remo_ssh_host }}"
         ansible_user: "{{ remo_ssh_user }}"
-        ansible_port: "{{ remo_ssh_port | int }}"
+        # With the registry's default port, let OpenSSH resolve an alias's
+        # configured port as the CLI does. Honor non-default registry ports.
+        ansible_port: "{{ (remo_ssh_port | int) if (remo_ssh_port | int) != 22 else omit }}"
         ansible_python_interpreter: /usr/bin/python3
         # `omit`, NOT a '~/.ssh/id_rsa' fallback. "No identity stored" means
         # "let ssh/agent resolve the key"; defaulting to a path here is exactly
@@ -82,9 +81,10 @@
         # failures" — while the key you passed is never tried. core/ssh.py pairs
         # them for this exact reason; match it.
         ansible_ssh_common_args: >-
-          {{ '-o IdentitiesOnly=yes'
-             if (remo_ssh_identity | default('') | length) > 0
-             else omit }}
+          {{ ((['-o IdentitiesOnly=yes'] if (remo_ssh_identity | default('') | length) > 0 else [])
+              + (['-o ' ~ (('UserKnownHostsFile="' ~ remo_ssh_known_hosts_file ~ '"') | quote)]
+                 if (remo_ssh_known_hosts_file | default('') | length) > 0 else []))
+             | join(' ') or omit }}
 
 - name: Configure a manually-registered SSH host with development tools
   hosts: remo_ssh_hosts
@@ -110,6 +110,9 @@
     # set above, the connecting user's own authorized_keys is already non-empty,
     # so the first-contact gate would decline anyway; false makes it structural.
     user_setup_bootstrap_cloud_keys: false
+    remo_ssh_connect_example: >-
+      ssh{% if (ansible_port | default(0) | int) %} -p {{ ansible_port }}{% endif %}
+      {{ (ansible_user ~ '@' ~ ansible_host) | quote }}
 
   pre_tasks:
     # `raw` needs no interpreter on the target, so it can diagnose the absence
@@ -127,9 +130,9 @@
     - name: Fail with actionable guidance when the host has no Python 3
       ansible.builtin.fail:
         msg: >-
-          No python3 on {{ ansible_host }}:{{ ansible_port }} — Ansible needs a
-          Python 3 interpreter on the target. Install it and retry:
-          ssh -p {{ ansible_port }} {{ ansible_user }}@{{ ansible_host }}
+          No python3 on {{ ansible_host }} — Ansible needs a Python 3 interpreter
+          on the target. Install it and retry:
+          {{ remo_ssh_connect_example }}
           'sudo apt-get update && sudo apt-get install -y python3'
       when: (remo_python_probe.rc | default(1)) != 0
 
@@ -217,7 +220,7 @@
       ansible.builtin.debug:
         msg: >-
           Package updates need a reboot:
-          ssh -p {{ ansible_port }} {{ ansible_user }}@{{ ansible_host }} 'sudo reboot'
+          {{ remo_ssh_connect_example }} 'sudo reboot'
       when: reboot_required_file.stat.exists | default(false)
 
     - name: Display completion message
@@ -237,4 +240,4 @@
 
           Connect with:
             remo shell
-            ssh -p {{ ansible_port }} {{ ansible_user }}@{{ ansible_host }}
+            {{ remo_ssh_connect_example }}

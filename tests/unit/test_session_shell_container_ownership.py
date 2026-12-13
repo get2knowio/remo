@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_session_shell import BASH, RELEASE, render, tool_path
+from tests.unit.test_session_shell import BASH, RELEASE, approve_reference, render, tool_path
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
@@ -48,6 +48,8 @@ class Host:
         (share / "CURRENT").write_text(RELEASE + "\n")
         self.script = self.home / ".local" / "bin" / "remo-session-shell"
         self.script.write_text(render("remo-session-shell.sh.j2"))
+        self.launcher = self.script.with_name("project-launch")
+        self.launcher.write_text(render("project-launch.sh.j2"))
         self.tools = Path(tool_path(root / "tools", extra=("sha256sum", "shasum", "find")))
         self.shims = root / "shims"
         self.shims.mkdir()
@@ -63,6 +65,9 @@ class Host:
             f'      touch "{self.running}" ;;\n'
             '  exec) shift\n'
             '    case " $* " in\n'
+            '      *" bash -lc "*)\n'
+            f'        echo detached >>"{self.log}";\n'
+            '        while [ -f "$DETACHED_GATE" ]; do sleep 0.05; done; exit 0 ;;\n'
             '      *" remo-term "*)\n'
             '        for a in "$@"; do verb=$a; done\n'
             '        case "$verb" in\n'
@@ -96,6 +101,7 @@ class Host:
         index = self.home / ".local" / "state" / "remo" / "projects.tsv"
         index.parent.mkdir(parents=True)
         index.write_text(f"demo\t{self.project}\n")
+        approve_reference(self.home, self.project)
         self.state = self.home / ".local" / "state" / "remo"
 
     def _shim(self, name: str, body: str) -> None:
@@ -330,6 +336,49 @@ def test_open_exec_session_keeps_the_container_running(host: Host) -> None:
     assert host.stops() == 0
     assert "another client has a session in it" in out
     assert host.running.exists()
+
+
+def test_detached_worker_is_protected_before_the_engine_sees_its_exec(host: Host) -> None:
+    viewer, viewer_gate = host.gated()
+    job_gate = host.root / "detached-gate"
+    job_gate.touch()
+    assert BASH is not None
+    try:
+        launched = subprocess.run(
+            [BASH, str(host.launcher), "--project", "demo", "--detach", "--exec", "true"],
+            env={
+                "PATH": f"{host.shims}:{host.tools}",
+                "HOME": str(host.home),
+                "DETACHED_GATE": str(job_gate),
+            },
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert launched.returncode == 0, launched.stderr
+        assert "Launched detached" in launched.stdout
+        (host.project / ".devcontainer-rebuild").touch()
+        concurrent = host.run()
+        assert "A rebuild is pending" in concurrent.stdout
+        assert (host.project / ".devcontainer-rebuild").exists()
+        finish(viewer, viewer_gate)
+        assert host.stops() == 0
+        assert host.running.exists()
+    finally:
+        job_gate.unlink()
+        if viewer.poll() is None:
+            finish(viewer, viewer_gate)
+
+
+def test_active_external_exec_keeps_an_automatic_rebuild_pending(host: Host) -> None:
+    host.running.touch()
+    host.flag("execcount", "1\n")
+    marker = host.project / ".devcontainer-rebuild"
+    marker.touch()
+    result = host.run()
+    assert result.returncode == 0, result.stderr
+    assert "A rebuild is pending; an exec session is active" in result.stdout
+    assert marker.exists()
 
 
 def test_no_exec_sessions_means_stopped(host: Host) -> None:

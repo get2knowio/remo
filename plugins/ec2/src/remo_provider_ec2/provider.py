@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import time
 from pathlib import Path
@@ -576,13 +577,13 @@ def ssh_proxy_hook(host: KnownHost) -> SshProxyPlan | None:
     if aws_profile:
         proxy_cmd = (
             f"env AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY="
-            f" AWS_PROFILE={aws_profile} {proxy_cmd}"
+            f" AWS_PROFILE={shlex.quote(aws_profile)} {proxy_cmd}"
         )
 
     return SshProxyPlan(
         proxy_command=proxy_cmd,
         ssh_target=f"{host.user}@{host.instance_id}",
-        extra_opts=("-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"),
+        extra_opts=("-o", "StrictHostKeyChecking=yes"),
     )
 
 

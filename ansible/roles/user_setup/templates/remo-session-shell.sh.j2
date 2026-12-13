@@ -81,6 +81,9 @@ if [[ ! -d "$_project_dir/.devcontainer" ]] && [[ ! -f "$_project_dir/.devcontai
     exit $?
 fi
 
+_runtime="{{ devcontainer_cli_bin }}"
+remo_prepare_runtime "$_runtime" "$_project_dir" || exit 1
+
 # --- session bookkeeping (see remo_stop_rule_check in remo-lib.sh) ---------
 remo_sess_init "$_project_dir"
 trap remo_sess_cleanup EXIT
@@ -142,53 +145,69 @@ fi
 # the container between this check and our registration.
 _was_running=unknown
 _exists=unknown
-remo_sess_lock 60 || true
-remo_sess_register
-if _running_ids="$(docker ps -q --filter "label=devcontainer.local_folder=$_project_dir" 2>/dev/null)"; then
+if ! remo_sess_lock 60 || ! remo_sess_register; then
+    echo "remo-session-shell: could not register this project's session" >&2
+    exit 1
+fi
+if _running_ids="$(remo_timeout 10 docker ps -q --filter "label=devcontainer.local_folder=$_project_dir" 2>/dev/null)"; then
     if [[ -n "$_running_ids" ]]; then _was_running=yes; else _was_running=no; fi
 fi
-if _any_ids="$(docker ps -aq --filter "label=devcontainer.local_folder=$_project_dir" 2>/dev/null)"; then
+if _any_ids="$(remo_timeout 10 docker ps -aq --filter "label=devcontainer.local_folder=$_project_dir" 2>/dev/null)"; then
     if [[ -n "$_any_ids" ]]; then _exists=yes; else _exists=no; fi
 fi
-remo_sess_unlock
 
-# FR-044: a rebuild ends every terminal in the container, so with terminals
-# open it is reported, not run (and stays pending).
+# Keep the project lock through an automatic rebuild so another Remo launch
+# cannot enter between the checks and recreation. Leave the request pending
+# while there are sessions, terminals, execs, or an uncertain engine state.
 _rebuild_held=0
-if [[ -n "$_rebuild_flag" && "$_was_running" == "yes" ]]; then
-    _idle_rc=0
-    if remo_container_term_argv "{{ devcontainer_cli_bin }}" "$_project_dir" "$_project" idle; then
-        remo_timeout 10 "${REMO_CT_ARGV[@]}" >/dev/null 2>&1 || _idle_rc=$?
-    else
-        _idle_rc=9
-    fi
-    if [[ "$_idle_rc" -ne 0 ]]; then
-        _n="$(remo_container_term "{{ devcontainer_cli_bin }}" "$_project_dir" "$_project" count 2>/dev/null | head -n 1)"
-        if [[ "$_n" =~ ^[0-9]{1,2}$ ]]; then
-            echo "A rebuild is pending; it would end $_n terminals. End them, then attach again."
-        else
-            echo "A rebuild is pending; it would end its terminals. End them, then attach again."
+if [[ -n "$_rebuild_flag" ]]; then
+    remo_sess_count_others
+    _busy_reason=""
+    _rebuild_hint="Check the project, then attach again."
+    if [[ "$REMO_SESS_OTHERS" -gt 0 ]]; then
+        _busy_reason="another Remo launch is using it"
+    elif [[ "$_was_running" == unknown ]]; then
+        _busy_reason="its running state could not be checked"
+    elif [[ "$_was_running" == yes ]]; then
+        # Engine IDs are whitespace-delimited by docker ps.
+        readarray -t _ids <<<"$_running_ids"
+        if remo_sess_has_exec_sessions "${_ids[@]}"; then
+            _busy_reason="an exec session is active or could not be checked"
+        elif ! remo_container_term_argv "$_runtime" "$_project_dir" "$_project" idle ||
+             ! remo_timeout 10 "${REMO_CT_ARGV[@]}" >/dev/null 2>&1; then
+            _n="$(remo_project_terminals "$_project" "$_project_dir" "$_runtime")"
+            if [[ "$_n" =~ ^[1-9][0-9]{0,2}$ ]]; then
+                _busy_reason="it would end $_n terminals"
+                _rebuild_hint="End them, then attach again."
+            else
+                _busy_reason="open terminals could not be ruled out"
+            fi
         fi
+    fi
+    if [[ -n "$_busy_reason" ]]; then
+        echo "A rebuild is pending; $_busy_reason. $_rebuild_hint"
         _rebuild_flag=""
         _rebuild_held=1
     fi
 fi
 if [[ -n "$_rebuild_flag" ]]; then
     echo "$_rebuild_why"
-    rm -f "$_project_dir/.devcontainer-rebuild"
+else
+    remo_sess_unlock
 fi
 
-# The tools reach a container through a read-only mount added when the container
-# is created (a first `up`, or a rebuild); a container that already exists is
-# started as it is and gets them streamed in below (R4).
+# Deacon can add a read-only tools mount when it creates the container. The
+# reference CLI 0.92.0 rejects that mount argument, so it uses the same stream
+# path as an existing container without the mount (R4).
 _up_mount=()
-if [[ "$_exists" == "no" || -n "$_rebuild_flag" ]]; then
+if [[ "$_runtime" == deacon && ( "$_exists" == no || -n "$_rebuild_flag" ) ]]; then
     _up_mount=({{ remo_container_tools_mount_flag | default('--mount') }} "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
 fi
 
 echo "Starting devcontainer for $_project..."
 # shellcheck disable=SC2086  # the extra args and rebuild flag are word lists
-if ! {{ devcontainer_cli_bin }} up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} $_rebuild_flag "${_up_mount[@]}"; then
+if ! "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} $_rebuild_flag "${_up_mount[@]}"; then
+    remo_sess_unlock
     echo ""
     echo "{{ devcontainer_cli_bin }} up failed. [Press any key to continue]"
     read -n 1 -s -r
@@ -200,6 +219,9 @@ fi
 if [[ "$_rebuild_held" -eq 0 ]]; then
     echo "$_current_hash" > "$_hash_file"
 fi
+if [[ -n "$_rebuild_flag" ]]; then
+    rm -f -- "$_project_dir/.devcontainer-rebuild"
+fi
 
 # remo started this container (or recreated one it already owned, on a rebuild):
 # record its id and start time, so the last remo session out stops exactly that
@@ -208,13 +230,25 @@ if [[ "$_was_running" == "no" ]] || { [[ -n "$_rebuild_flag" ]] && [[ -f "$REMO_
     remo_sess_container_records "$_project_dir" >"$REMO_SESS_DIR/owner" 2>/dev/null || : >"$REMO_SESS_DIR/owner"
     # An empty record means "owns nothing", the safe reading.
 fi
+remo_sess_unlock
 
 # Are remo's tools in the container? In the read-only mount, or streamed in
 # earlier. If not, stream them in: the host writes into a pipe only (R4, FR-032).
-if ! remo_container_tools_present "{{ devcontainer_cli_bin }}" "$_project_dir"; then
+if ! remo_container_tools_present "$_runtime" "$_project_dir"; then
+    if ! remo_sess_lock 60; then
+        echo "remo-session-shell: could not lock the project to copy terminal tools" >&2
+        exit 1
+    fi
     _stream_rc=0
-    remo_container_tools_stream "{{ devcontainer_cli_bin }}" "$_project_dir" || _stream_rc=$?
+    if ! remo_container_tools_present "$_runtime" "$_project_dir"; then
+        remo_container_tools_stream "$_runtime" "$_project_dir" || _stream_rc=$?
+    fi
+    remo_sess_unlock
     if [[ "$_stream_rc" -eq 3 ]]; then
+        if [[ "$_runtime" != deacon ]]; then
+            echo "This project's image has no tar. The reference Dev Containers CLI needs tar in the image to copy Remo's terminal tools." >&2
+            exit 1
+        fi
         echo ""
         echo "This container's image has no tar, so remo cannot add its terminal tools to the"
         echo "running container. The container must be recreated to get them (a read-only"
@@ -225,7 +259,7 @@ if ! remo_container_tools_present "{{ devcontainer_cli_bin }}" "$_project_dir"; 
             if [[ "$_answer" == "yes" ]]; then
                 _up_mount=({{ remo_container_tools_mount_flag | default('--mount') }} "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
                 # shellcheck disable=SC2086
-                if ! {{ devcontainer_cli_bin }} up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} --remove-existing-container "${_up_mount[@]}"; then
+                if ! "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} --remove-existing-container "${_up_mount[@]}"; then
                     echo "{{ devcontainer_cli_bin }} up failed."
                     exit 1
                 fi

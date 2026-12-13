@@ -6,7 +6,7 @@
 
 - name: >-
     WARNING switch to tmux DEFERRED - {{ remo_live_zellij_sessions | length }} live Zellij session(s) would be
-    hidden by it. Save your work, then end each one: {% for n in remo_live_zellij_sessions %}`zellij kill-session {{ n }}` {% endfor %}
+    hidden by it. Save your work, then end each one: {% for n in remo_live_zellij_sessions %}`zellij kill-session {{ n | quote }}` {% endfor %}
     (or `exit` in each pane), then re-run this same upgrade
   ansible.builtin.debug:
     msg: >-

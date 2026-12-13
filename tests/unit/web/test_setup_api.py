@@ -467,6 +467,38 @@ def test_put_registry_v2_payload_happy_path(state_dir):
 
 
 # ---------------------------------------------------------------------------
+def test_ssm_pins_survive_old_pushes_and_follow_the_instance(state_dir):
+    state_dir.write_keypair()
+    state_dir.write_state_json()
+    body = {"version": 2, "registry": _EXPECTED_V2_HOSTS}
+    pin = "i-0abc " + _VALID_KEY_LINE.split(maxsplit=1)[1]
+    with _client(state_dir) as client:
+        pushed = client.put(
+            "/api/v1/setup/registry",
+            json={**body, "ssm_host_keys": {"i-0abc": [pin]}},
+            headers=_AUTH,
+        )
+        assert pushed.status_code == 200
+        assert _service_known_hosts(state_dir).read_text() == pin + "\n"
+
+        old_push = client.put("/api/v1/setup/registry", json=_payload(), headers=_AUTH)
+        assert old_push.status_code == 200
+        assert pin in _service_known_hosts(state_dir).read_text().splitlines()
+
+        wrong_identity = client.put(
+            "/api/v1/setup/registry",
+            json={**body, "ssm_host_keys": {"i-0abc": [_VALID_KEY_LINE]}},
+            headers=_AUTH,
+        )
+        assert wrong_identity.status_code == 422
+        assert pin in _service_known_hosts(state_dir).read_text().splitlines()
+
+        kept_direct = [host for host in _EXPECTED_V2_HOSTS if host["access"] == "direct"]
+        removed = client.put("/api/v1/setup/registry", json={**body, "registry": kept_direct}, headers=_AUTH)
+        assert removed.status_code == 200
+        assert pin not in _service_known_hosts(state_dir).read_text()
+
+
 # PUT /api/v1/setup/registry — atomicity on mid-apply failure (research R5)
 # ---------------------------------------------------------------------------
 

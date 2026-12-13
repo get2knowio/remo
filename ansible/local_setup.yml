@@ -38,7 +38,7 @@
     # Same late binding as the user_setup role's defaults: an unresolved "auto"
     # is the reference CLI, the safe choice.
     devcontainer_cli_bin: "{{ 'deacon' if (devcontainer_runtime_effective | default(devcontainer_runtime)) == 'deacon' else 'devcontainer' }}"
-    devcontainer_up_extra_args: "{{ '--trust-workspace-persist' if (devcontainer_runtime_effective | default(devcontainer_runtime)) == 'deacon' else '' }}"
+    devcontainer_up_extra_args: ""
 
   tasks:
     - name: Create the script and state directories

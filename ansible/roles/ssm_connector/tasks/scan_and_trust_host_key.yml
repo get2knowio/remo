@@ -1,9 +1,6 @@
 ---
-# Per-exposed-host host-key trust (research R9, contracts/ansible-role.md
-# rows 20-21): scan from the CONNECTOR's own network vantage point (it may
-# see a NAT'd host a workstation cannot), append the key only when this host
-# has no recorded key yet, and fail — never silently overwrite — when a
-# recorded key no longer matches (the operator resolves it by hand).
+# The workstation already verified this host before reading its Ed25519 key.
+# Check the connector's view against that key and keep existing pins intact.
 #
 # Included once per `connector_exposed_hosts` entry; `exposed_host` is the
 # current loop item (loop_var, see tasks/main.yml).
@@ -24,6 +21,8 @@
       - ssh-keyscan
       - -T
       - "5"
+      - -t
+      - ed25519
       - -p
       - "{{ exposed_host.port | int }}"
       - "{{ exposed_host.address }}"
@@ -63,6 +62,24 @@
       to it, then re-run enrollment.
   when: ssm_scanned_key_lines | length == 0
 
+- name: "Load {{ exposed_host.name }}'s key from the authenticated host"
+  vars:
+    ssm_exposed_inventory_name: "{{ 'remo_connector' if exposed_host.address == 'localhost' else exposed_host.name }}"
+  ansible.builtin.set_fact:
+    ssm_verified_key: "{{ (hostvars[ssm_exposed_inventory_name].remo_connector_verified_host_key | default({})).stdout | default('') | trim }}"
+
+- name: "Verify {{ exposed_host.name }}'s key against the authenticated host"
+  vars:
+    ssm_verified_key_line: "{{ ssm_known_hosts_key ~ ' ' ~ ((ssm_verified_key.split()[:2]) | join(' ')) }}"
+  ansible.builtin.assert:
+    that:
+      - ssm_verified_key is match('^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( .*)?$')
+      - ssm_verified_key_line in ssm_scanned_key_lines
+    fail_msg: >-
+      The SSH key for {{ exposed_host.name }} could not be verified from the
+      connector. Confirm the enrolled key and target address before retrying.
+    quiet: true
+
 - name: "Fail when {{ exposed_host.name }}'s recorded host key has changed"
   ansible.builtin.fail:
     msg: >-
@@ -70,24 +87,22 @@
       the operator must resolve, never a silent overwrite: remove the stale line(s) for
       {{ ssm_known_hosts_key }} from {{ connector_state_dir }}/known_hosts, confirm the new
       key out of band, then re-run enrollment.
-  # A recorded key "differs" when the host now presents the same key TYPE
-  # with different key material. A recorded type the host no longer offers
-  # (or a new type it now offers) is not a mismatch.
+  # Compare key material regardless of the hostname or hash in column one.
   when: >-
-    ssm_recorded_key_lines
-    | map('trim') | reject('match', '^(#|$)')
-    | reject('in', ssm_scanned_key_lines)
-    | map('split') | map(attribute=1)
-    | select('in', ssm_scanned_key_lines | map('split') | map(attribute=1) | list)
+    ssm_recorded_key_lines | map('trim') | select('match', '^\S+ ssh-ed25519 ')
+    | map('split') | map(attribute=2)
+    | reject('equalto', ssm_verified_key.split()[1])
     | list | length > 0
 
-- name: "Record {{ exposed_host.name }}'s host key on first enrollment"
+- name: "Record {{ exposed_host.name }}'s verified Ed25519 key"
   ansible.builtin.blockinfile:
     path: "{{ connector_state_dir }}/known_hosts"
     marker: "# {mark} remo-connector known_hosts: {{ exposed_host.name }}"
-    block: "{{ ssm_scanned_key_lines | join('\n') }}"
+    block: "{{ ssm_known_hosts_key }} {{ (ssm_verified_key.split()[:2]) | join(' ') }}"
     create: true
     owner: "{{ connector_run_as_user }}"
     group: "{{ connector_run_as_user }}"
     mode: "0600"
-  when: (ssm_known_hosts_lookup.rc | default(1)) != 0
+  when: >-
+    ssm_recorded_key_lines | map('trim') | select('match', '^\S+ ssh-ed25519 ')
+    | list | length == 0
