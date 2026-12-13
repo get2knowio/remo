@@ -29,6 +29,8 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment, TemplateSyntaxError
 
+from tests.unit.test_session_shell import approve_reference
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 USER_SETUP_TASKS = REPO_ROOT / "ansible" / "roles" / "user_setup" / "tasks" / "main.yml"
 SESSION_SHELL = (
@@ -111,13 +113,16 @@ class TestEveryContainerIsStopped:
         tools = tmp_path / ".local" / "share" / "remo" / "container-tools"
         tools.mkdir(parents=True)
         (tools / "CURRENT").write_text("3.8-r1\n", encoding="utf-8")
+        project = tmp_path / "demo"
+        project.mkdir()
+        approve_reference(tmp_path, project)
         owner = "".join(f"{i} T1\n" for i in ids)
         script = (
             f'export REMO_STATE_DIR="{tmp_path}/state" HOME="{tmp_path}"\n. "{lib}"\n'
-            "remo_sess_init /home/dev/projects/demo\n"
+            f'remo_sess_init "{project}"\n'
             'mkdir -p "$REMO_SESS_DIR"\n'
             f"printf '%s' '{owner}' >\"$REMO_SESS_DIR/owner\"\n"
-            "remo_stop_rule_check /home/dev/projects/demo devcontainer demo own\n"
+            f'remo_stop_rule_check "{project}" devcontainer demo own\n'
             'echo "$REMO_STOP_MESSAGE"\n'
         )
         assert BASH is not None
