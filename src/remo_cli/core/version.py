@@ -121,7 +121,7 @@ def get_latest_github_release(repo: str, channel: str) -> str:
     data = _github_json(f"{_GITHUB_API}/{repo}/releases?per_page=20")
     if not isinstance(data, list):
         raise ReleaseLookupError(f"unexpected response from GitHub for {repo}'s releases")
-    pending: list[str] = []
+    newest: str | None = None
     for rel in data:
         if not isinstance(rel, dict) or rel.get("draft"):
             continue
@@ -132,12 +132,12 @@ def get_latest_github_release(repo: str, channel: str) -> str:
             continue
         if _has_manifest(rel):
             return tag.removeprefix(prefix)
-        pending.append(tag)
+        if newest is None:
+            newest = tag
     what = "stable release" if stable else "pre-release"
-    if pending:
+    if newest is not None:
         raise ReleaseLookupError(
-            f"no {what} of {repo} carries a manifest.json yet "
-            f"({pending[0]} is still being published)"
+            f"no recent {what} of {repo} carries a manifest.json (latest: {newest})"
         )
     raise ReleaseLookupError(f"no {what} found for {repo}")
 

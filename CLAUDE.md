@@ -554,3 +554,7 @@ breakage. It will be removed in a future release, once a browser IDE works for p
 remo host (`remo ide` is planned, not built) and nothing else depends on it. Do not start new web
 work; see `docs/web-session-interface.md`.
 <!-- MANUAL ADDITIONS END -->
+
+<!-- SPECKIT START -->
+Current plan: [Release Readiness Baseline](specs/034-release-readiness-baseline/plan.md).
+<!-- SPECKIT END -->

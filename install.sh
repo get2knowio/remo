@@ -134,9 +134,9 @@ USAGE:
 OPTIONS:
     --version <version>     Install a specific release. A pre-release version
                             (5.0.0rc1) implies --prerelease.
-    --prerelease [<ver>]    Install a pre-release. With no version, the newest
-                            GitHub pre-release is used. `--pre-release` is
-                            accepted as well.
+    --prerelease [<ver>]    Install a pre-release. With no version, use the
+                            newest pre-release with a manifest. `--pre-release`
+                            is accepted as well.
     --with <list>           Also install these, comma-separated and repeatable:
                             `web` (the browser console) and/or any provider
                             plugin the release ships (e.g. ec2, hetzner). Names
@@ -158,12 +158,12 @@ ENVIRONMENT:
     REMO_HOME               Where the install record (install.json) lives
                             (default: ~/.config/remo)
 
-Every release carries its wheels and a manifest.json (with SHA-256 digests) as
-GitHub release assets. This script downloads the wheels, verifies each digest,
-and installs from those verified files. GitHub Releases is the only channel:
-remo is never published to PyPI (the last versions there stay frozen). A PyPI
-install of remo switches over by running this script once. Re-running is additive: what a previous run installed (see
-install.json in the config directory) is kept unless you pass --without.
+A manifest-backed release carries its wheels and a manifest.json (with SHA-256
+digests) as GitHub release assets. This script downloads the wheels, verifies
+each digest, and installs from those verified files. New Remo releases are
+never published to PyPI. To switch a legacy PyPI install, run this script
+when a stable release carries a manifest. Re-running keeps the previous
+selections (see install.json in the config directory) unless you pass --without.
 
 Installs with uv, or pipx if that is what you already have. Plain `pip` is not
 used: on distributions that mark their Python externally-managed (PEP 668,
@@ -444,8 +444,8 @@ channel_releases() {
 }
 
 # newest_installable CHANNEL -> the newest tag on CHANNEL that carries a
-# manifest.json, on stdout, or nothing. When a newer release is still being
-# published, a note on stderr names it and the version installed instead.
+# manifest.json, on stdout, or nothing. If a newer release lacks a manifest,
+# a note on stderr names it and the version installed instead.
 newest_installable() {
     local listing newest chosen
     listing="$(channel_releases "$1")"
@@ -455,8 +455,8 @@ newest_installable() {
         return 0
     fi
     if [ "${newest}" != "${chosen}" ]; then
-        print_warning "Note: ${newest} is the newest release but is still being published (its manifest.json is not attached yet)." >&2
-        print_warning "      Installing ${chosen} instead. Run the installer again later to get ${newest}." >&2
+        print_warning "Note: ${newest} is the newest release, but it has no manifest.json." >&2
+        print_warning "      Installing ${chosen} instead." >&2
     fi
     printf '%s' "${chosen}"
 }
@@ -470,7 +470,7 @@ newest_listed() {
 # (`rc-5.0.0rc1` -> `5.0.0rc1`). /releases/latest deliberately skips
 # pre-releases, so the API list is the only option.
 resolve_latest_prerelease() {
-    local tag pending
+    local tag newest
     fetch_release_list
     tag="$(newest_installable prerelease)"
     if [ -n "${tag}" ]; then
@@ -478,13 +478,13 @@ resolve_latest_prerelease() {
         return 0
     fi
 
-    pending="$(newest_listed prerelease)"
+    newest="$(newest_listed prerelease)"
     if api_rate_limited; then
         print_error "GitHub's API rate limit is exhausted, so the newest pre-release cannot be looked up."
         echo "  Wait a while, or name the version: --prerelease 5.0.0rc1" >&2
-    elif [ -n "${pending}" ]; then
-        print_error "No recent pre-release carries a manifest.json yet (${pending} is still being published)."
-        echo "  Try again in a few minutes, or see https://github.com/${REPO}/releases" >&2
+    elif [ -n "${newest}" ]; then
+        print_error "No recent pre-release carries a manifest.json (latest: ${newest})."
+        echo "  Check https://github.com/${REPO}/releases for a pre-release with a manifest." >&2
     else
         # Deliberately NOT hola's warn-and-fall-back-to-stable: installing the
         # stable release when a pre-release was asked for is the exact silent
@@ -495,26 +495,26 @@ resolve_latest_prerelease() {
     return 1
 }
 
-# The default (latest stable) manifest could not be downloaded, most often
-# because the newest release is still being published. Sets EXPECTED_TAG to
-# the newest stable release that carries a manifest, or explains and exits.
+# If the default (latest stable) manifest could not be downloaded, sets
+# EXPECTED_TAG to the newest stable release with a manifest, or explains and exits.
 # Never used for a version the user named: that one is installed or refused.
 fallback_to_installable_stable() {
-    local url="$1" tag pending
+    local url="$1" tag newest
     fetch_release_list
     tag="$(newest_installable stable)"
     if [ -n "${tag}" ]; then
         EXPECTED_TAG="${tag}"
         return 0
     fi
-    pending="$(newest_listed stable)"
+    newest="$(newest_listed stable)"
     print_error "Could not download the manifest for the latest release: ${url}"
     if api_rate_limited; then
         echo "  GitHub's API rate limit is exhausted, so an earlier release cannot be looked up." >&2
         echo "  Wait a while, or name the version: --version 5.0.0" >&2
-    elif [ -n "${pending}" ]; then
-        echo "  No recent stable release carries a manifest.json yet (${pending} is still being published)." >&2
-        echo "  Try again in a few minutes, or see https://github.com/${REPO}/releases" >&2
+    elif [ -n "${newest}" ]; then
+        echo "  No recent stable release carries a manifest.json (latest: ${newest})." >&2
+        echo "  Older releases may predate the manifest-based installer." >&2
+        echo "  Check https://github.com/${REPO}/releases for a stable release with a manifest." >&2
     else
         echo "  No stable release with a manifest.json was found." >&2
         echo "  Check your connection, or see https://github.com/${REPO}/releases" >&2
@@ -606,6 +606,9 @@ fetch_manifest() {
     esac
     if [ "${PRE_RELEASE}" = true ] && [ "${MANIFEST_CHANNEL}" != "prerelease" ]; then
         print_error "A pre-release was requested but ${MANIFEST_TAG} is not one."
+        exit 1
+    elif [ "${PRE_RELEASE}" != true ] && [ "${MANIFEST_CHANNEL}" != "stable" ]; then
+        print_error "A stable release was requested but ${MANIFEST_TAG} is not one."
         exit 1
     fi
     # The tag must name exactly the release the manifest describes, and the
@@ -1172,27 +1175,21 @@ main() {
         EXPECTED_TAG="v${VERSION}"
     fi
 
-    # --dry-run prints the command and stops: no uv bootstrap, no wheel
-    # download, nothing written. The informational lines go to stderr so stdout
-    # is just the command, usable in `$(...)`.
-    if [ "${DRY_RUN}" = true ]; then
-        choose_installer >&2
-    else
-        choose_installer
-        require_sha_tool
-    fi
-
     make_workdir
     fetch_manifest
     REL_VERSION="$(component_field remo-cli version)"
     read_record
     compute_set
 
+    # --dry-run prints the command and stops before wheel downloads, bootstrap,
+    # or install. Keep informational lines off stdout so it holds only the command.
     if [ "${DRY_RUN}" = true ]; then
+        choose_installer >&2
         install_remo
         exit 0
     fi
 
+    require_sha_tool
     local name
     download_and_verify remo-cli
     while IFS= read -r name; do
@@ -1202,6 +1199,8 @@ main() {
 ${SET_PLUGINS}
 EOF
 
+    # Verify release assets before a fresh machine bootstraps uv.
+    choose_installer
     cleanup_old_install
     install_remo
 
