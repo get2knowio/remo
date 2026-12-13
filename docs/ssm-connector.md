@@ -174,9 +174,14 @@ reads the code from stdin.
 Enrollment installs/verifies SSM Agent, registers the node, creates the
 dedicated non-admin run-as user, installs a pinned `remo` for that user with
 its own private registry, exposure file, and SSH identity, and authorizes
-that identity on every exposed host (scanning and trusting each host's key
-from the *connector's own* network vantage point on first enrollment — a
-later key change is a hard error you resolve, never a silent overwrite).
+that identity on every exposed host. Before provisioning the connector,
+enroll each exposed host in the workstation's SSH trust store. Enrollment
+reads its Ed25519 public host key through that verified SSH connection.
+The connector checks that it sees the same key from its own network before
+recording it. Attach uses the connector's dedicated Ed25519 pins. Re-run
+enrollment for a connector with only legacy key types to add a verified
+Ed25519 pin. A changed Ed25519 pin requires explicit rotation. See
+[SSH host trust](ssh-host-trust.md).
 Re-running enrollment with the same inputs is a no-op; re-running with a
 different `--expose` set converges the exposure file to that set.
 

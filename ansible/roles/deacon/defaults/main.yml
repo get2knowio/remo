@@ -9,4 +9,9 @@
 # specs/026-deacon-default-runtime/research.md R2, then re-verified for 0.5.0
 # (2026-11-28) against `deacon-v0.5.0-x86_64-unknown-linux-musl`.
 deacon_version: "0.5.0"
+# GitHub release asset SHA-256 values. Update the version and hashes together.
+deacon_sha256:
+  "0.5.0":
+    x86_64: bcd93552c8fa7ca01e108d72441953d1a97c5997c88eb01553111f143d519f65
+    aarch64: 633a78d47c06fa3809d5122aa00b397fb86bcfba3b343f61f36f6165ef5628b0
 deacon_binary_path: /usr/local/bin/deacon

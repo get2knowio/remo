@@ -299,6 +299,9 @@ Skip the menu and land directly in a project (devcontainer auto-launches):
 remo shell -p my-app
 ```
 
+Review the project's configuration before granting
+[Dev Container workspace trust](docs/workspace-trust.md).
+
 See [When remo stops a project's devcontainer](#when-remo-stops-a-projects-devcontainer).
 
 Run a one-shot command inside the project's devcontainer instead of opening
@@ -520,7 +523,9 @@ remo add NAME TARGET [--user USER] [--port PORT] [--identity PATH] [--verify] [-
 
 `TARGET` is `[user@]host[:port]`. `--user`, `--port`, and `--identity` override
 (or fill in) the corresponding parts of `TARGET`. When no user is given, the
-default SSH user is `remo` (reported back to you); the default port is `22`.
+default SSH user is `remo` (reported back to you). An SSH alias can supply
+the port when the registry carries the default port 22. See
+[SSH host trust](docs/ssh-host-trust.md) for first connection and key rotation.
 
 - **`--identity PATH`** records a private key that is persisted and passed to
   `ssh -i` on connect — no `~/.ssh/config` editing needed for a host that

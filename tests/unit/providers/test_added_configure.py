@@ -22,6 +22,8 @@ own imported reference, matching `test_aws_upgrade_resize.py`.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from remo_cli.core.errors import (
@@ -129,6 +131,17 @@ class TestExtraVarsContract:
 
         extra_vars = run_playbook.call_args.args[1]
         assert not any("remo_ssh_identity" in v for v in extra_vars)
+
+    def test_adopted_job_trust_store_is_passed_as_json(self, run_playbook, monkeypatch):
+        _register()
+        path = "/state/adopted instance/known_hosts"
+        monkeypatch.setenv("REMO_SSH_KNOWN_HOSTS_FILE", path)
+
+        providers_added.configure(name="mbp", assume_yes=True)
+
+        extra_vars = run_playbook.call_args.args[1]
+        maps = [json.loads(value) for value in extra_vars if value.startswith("{")]
+        assert {"remo_ssh_known_hosts_file": path} in maps
 
     def test_never_emits_an_ansible_prefixed_extra_var(self, run_playbook):
         _register(port="2222", identity="~/.ssh/k")

@@ -27,13 +27,15 @@ your personal private key never leaves the workstation. See
 **A project opened in the browser and the same project opened with `remo shell -p <project>` attach
 to the same remote Zellij session and the same devcontainer.** The web service does not implement a
 second launcher; it reuses the same host-side scripts (`project-launch`) that the CLI does.
+Projects that need host-side hook approval use the same [workspace trust](workspace-trust.md)
+rules as SSH launches. Have the operator review and approve the workspace on the host.
 
 > ⚠️ **Security boundary — read this before deploying.** `remo web` is a **single-trusted-user MVP**.
 > There are no accounts, no login, no per-user isolation. Anyone who can reach the service's HTTP/WS
 > endpoint can open an interactive shell on **every instance in your registry**. It is designed to sit
-> behind a trusted LAN, a Tailscale/tailnet interface, or a loopback reverse proxy — see
-> [Security boundary](#security-boundary) below for the full trust model. **Do not expose it to the
-> public internet.**
+> on a loopback listener, through an SSH tunnel, or on a private interface available only to the
+> operator. Keep both the HTTP and WebSocket endpoints private. See
+> [Security boundary](#security-boundary) below for the full trust model.
 
 ## Contents
 
@@ -311,9 +313,9 @@ update nudge. An unknown project or job id is a `404`; transport failures are `5
 
 **What to know before using it:**
 
-- **Delete and Rebuild kill the project's attached sessions.** Anyone attached to that project's
-  Zellij session — in a browser or via `remo shell` — is disconnected mid-keystroke. The confirm
-  dialogs say so; Delete additionally destroys any uncommitted/unpushed work in the project
+- **Delete and successful Rebuild retire the project's attached sessions.** Anyone attached to
+  that Zellij session in the browser or over SSH is disconnected. A runtime trust refusal leaves
+  the existing session in place. Delete also removes uncommitted and unpushed work in the project
   directory.
 - **Private-repo clones need a prior `gh auth login` on the host.** The service pushes no GitHub
   credentials: `remo-host` uses `gh repo clone` when `gh` is authenticated on the instance and
@@ -645,7 +647,7 @@ tooling.
 | `security_opt: no-new-privileges:true` | — | Prevents any process in the container (including a compromised one) from gaining privileges via setuid/setgid binaries, closing off a common container-escape vector. |
 | `cap_drop: ALL` | — | The service needs no Linux capabilities at all (it doesn't bind privileged ports, doesn't need `ptrace`, doesn't need raw sockets) — dropping everything removes capabilities an attacker could otherwise abuse. |
 | `restart: unless-stopped` | — | Keeps the service available across host reboots/crashes without fighting an operator's deliberate `docker compose stop`. |
-| `ports: "127.0.0.1:8080:8080"` (default) | loopback-only | Matches the LAN/tailnet security boundary above — the container's own network namespace binds `0.0.0.0` internally (Docker's DNAT requires this), but the **host-side** publish address stays loopback-only until you deliberately widen it (e.g. to a specific LAN IP or `0.0.0.0`) alongside setting `REMO_WEB_ALLOWED_HOSTS`/`REMO_WEB_ALLOWED_ORIGINS` to match. |
+| `ports: "127.0.0.1:8080:8080"` (default) | loopback-only | Keep the host-side publish address on loopback or a specific private interface restricted to the operator. Docker binds internally inside the container's own network namespace. Set `REMO_WEB_ALLOWED_HOSTS` and `REMO_WEB_ALLOWED_ORIGINS` for the endpoint the operator actually uses. |
 
 ## CLI-to-web adoption
 

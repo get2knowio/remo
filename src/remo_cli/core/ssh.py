@@ -135,11 +135,9 @@ def build_ssh_opts(
         key that *would* have worked, turning a missing file into a guaranteed
         auth failure.
     known_hosts_file:
-        When set, emit ``-o UserKnownHostsFile=<path>``. ``None`` (the
-        default) emits nothing. For SSM hosts the access-mode block's
-        ``UserKnownHostsFile=/dev/null`` comes first in the argv and — since
-        SSH honors the first value obtained per option — keeps winning, which
-        preserves SSM's deliberate no-host-key-checking behavior.
+        When set, emit ``-o UserKnownHostsFile=<path>``. An adopted CLI job
+        can set ``REMO_SSH_KNOWN_HOSTS_FILE`` as a fallback. Otherwise leave
+        OpenSSH's configured trust store in effect.
 
     Returns
     -------
@@ -203,8 +201,12 @@ def build_ssh_opts(
             "-o", f"IdentityFile={effective_identity}",
             "-o", "IdentitiesOnly=yes",
         ]
-    if known_hosts_file is not None:
-        ssh_opts += ["-o", f"UserKnownHostsFile={known_hosts_file}"]
+    effective_known_hosts = known_hosts_file or os.environ.get("REMO_SSH_KNOWN_HOSTS_FILE")
+    if effective_known_hosts:
+        # OpenSSH treats this value as configuration, so preserve spaces in a path.
+        if any(character.isspace() for character in effective_known_hosts):
+            effective_known_hosts = '"' + effective_known_hosts.replace('"', '\\"') + '"'
+        ssh_opts += ["-o", f"UserKnownHostsFile={effective_known_hosts}"]
 
     # ------------------------------------------------------------------
     # Timezone forwarding

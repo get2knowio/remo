@@ -1,13 +1,13 @@
 ---
-# Zellij version to install (use 'latest' for most recent release)
-zellij_version: "latest"
+# Pin the binary fallback. Apt installations use the signed distribution
+# package when it meets zellij_min_version.
+zellij_version: "0.46.1"
 
-# Version installed when zellij_version is 'latest' but the release lookup
-# cannot be completed (no network, GitHub having a bad day). Provisioning must
-# not fail just because we could not discover the newest tag -- a slightly old
-# zellij is fine, no zellij is not. Bump this occasionally; it is only ever a
-# floor, since the lookup normally wins.
-zellij_fallback_version: "0.44.3"
+# GitHub release asset SHA-256 values. Update the version and hashes together.
+zellij_sha256:
+  "0.46.1":
+    x86_64: 1633211357c236053b51d1ae6415c23f7ff71aaae8e087315e499ceca1b17fa4
+    aarch64: 5371af1eae34a22da0fdc0a2d4c4bff648e3e75345adb341f14d93d678487c5c
 
 # Minimum required zellij version (apt version must be at least this)
 zellij_min_version: "0.40.0"
@@ -15,13 +15,6 @@ zellij_min_version: "0.40.0"
 # Installation method: 'auto' will try apt first, fall back to binary
 # Options: 'auto', 'apt', 'binary'
 zellij_install_method: "auto"
-
-# Where "latest" is resolved from. Deliberately github.com and NOT
-# api.github.com: the API caps unauthenticated callers at 60 requests/hour/IP,
-# while this redirect carries no such quota. Overridable so a mirror or an
-# air-gapped deployment can point it elsewhere (and so the failure paths are
-# testable).
-zellij_latest_release_url: "https://github.com/zellij-org/zellij/releases/latest"
 
 # Binary download location
 zellij_binary_path: "/usr/local/bin/zellij"

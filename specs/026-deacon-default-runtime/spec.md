@@ -6,6 +6,9 @@
 
 **Status**: Draft
 
+The automatic workspace trust described in this historical spec is superseded
+by [Spec 035](../035-host-and-workspace-trust/spec.md).
+
 **Input**: User description: "Refresh the deacon pin, resolve the projects.rebuild guard, answer the nested-overlayfs question, then flip devcontainer_runtime's default to deacon. The runtime seam already exists and works; this is about closing the remaining parity gaps and flipping a default without a silent failure on any host shape." (Spec Prompts queue, "Make deacon the default devcontainer runtime", drafted 2026-09-20 against `ansible/` at `680dbf7`; deacon issues #688, #117, #371, #265.)
 
 ## Context

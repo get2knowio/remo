@@ -112,13 +112,23 @@ class TestVerifyReachable:
         # Port 2222 flows through build_ssh_opts into the probe argv.
         assert "Port=2222" in argv
 
-    def test_probe_relaxes_host_key_check(self, mocker) -> None:
-        # A reachable but never-before-seen host must pass the probe rather than
-        # fail "Host key verification failed" under BatchMode.
+    def test_probe_requires_a_known_key_and_a_new_connection(self, mocker) -> None:
         run = mocker.patch(
             "remo_cli.providers.added.subprocess.run", return_value=_completed(0)
         )
         added.verify_reachable(self._host())
         argv = run.call_args.args[0]
-        assert "StrictHostKeyChecking=no" in argv
-        assert "UserKnownHostsFile=/dev/null" in argv
+        assert "StrictHostKeyChecking=yes" in argv
+        assert "ControlPath=none" in argv
+        assert "UserKnownHostsFile=/dev/null" not in argv
+
+    def test_unknown_key_reports_enrollment_guidance(self, mocker) -> None:
+        mocker.patch(
+            "remo_cli.providers.added.subprocess.run",
+            return_value=_completed(255, stderr="Host key verification failed."),
+        )
+
+        ok, err = added.verify_reachable(self._host())
+
+        assert not ok
+        assert "enroll it with OpenSSH" in (err or "")

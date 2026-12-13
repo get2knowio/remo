@@ -123,11 +123,11 @@ def test_core_builder_has_no_web_import() -> None:
 
 
 # ---------------------------------------------------------------------------
-# T013: connector launcher argv == web wrapper argv for the same paths (SC-002).
+# The connector shares the attach target and command with the web wrapper.
 # ---------------------------------------------------------------------------
 
 
-def test_connector_argv_matches_web_wrapper_for_same_paths(monkeypatch, tmp_path) -> None:
+def test_connector_uses_same_target_and_command_as_web_with_strict_pins(monkeypatch, tmp_path) -> None:
     import pytest
 
     from remo_cli.core.connector import connector_attach_argv
@@ -156,4 +156,10 @@ def test_connector_argv_matches_web_wrapper_for_same_paths(monkeypatch, tmp_path
         control_dir=str(state / "ssh"),
         settings=_StateSettings(),
     )
-    assert connector_argv == web_argv
+    assert connector_argv[-3:] == web_argv[-3:]
+    assert f"UserKnownHostsFile={state / 'known_hosts'}" in connector_argv
+    assert "GlobalKnownHostsFile=none" in connector_argv
+    assert "StrictHostKeyChecking=yes" in connector_argv
+    assert "HostKeyAlgorithms=ssh-ed25519" in connector_argv
+    assert "ControlPath=none" in connector_argv
+    assert "ControlMaster=auto" not in connector_argv

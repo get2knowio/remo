@@ -21,6 +21,31 @@
 
 REMO_PROJECT_INDEX="${REMO_PROJECT_INDEX:-$HOME/.local/state/remo/projects.tsv}"
 
+# Prepare the runtime command for one workspace. Deacon keeps Remo's approval
+# records apart from the default store, which older launchers populated without
+# asking. The reference CLI has no host-hook gate, so require its own explicit
+# approval before invoking it through any Remo launcher.
+remo_prepare_runtime() {
+    local runtime="$1" workspace="$2" canonical trust_file
+    REMO_RUNTIME_ARGS=("$runtime")
+    case "$runtime" in
+        deacon)
+            REMO_RUNTIME_ARGS+=(--user-data-folder "$HOME/.local/state/remo/deacon")
+            ;;
+        devcontainer)
+            canonical="$(CDPATH= cd -P -- "$workspace" && printf '%s.' "$PWD")" || return 1
+            canonical="${canonical%.}"
+            trust_file="$HOME/.local/state/remo/reference-trusted-workspaces"
+            if [[ "$canonical" == *$'\n'* || "$canonical" == *$'\r'* ||
+                  ! -f "$trust_file" || -L "$trust_file" || ! -O "$trust_file" ]] ||
+               ! grep -Fqx -- "$canonical" "$trust_file"; then
+                printf 'remo: reference CLI workspace is untrusted: %q. Review and approve it on the host (docs/workspace-trust.md).\n' "$canonical" >&2
+                return 1
+            fi
+            ;;
+    esac
+}
+
 # ---------------------------------------------------------------------------
 # Name validation (twin of core/validation.validate_project_name)
 # ---------------------------------------------------------------------------

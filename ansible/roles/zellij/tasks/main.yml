@@ -73,66 +73,20 @@
     (zellij_install_method == 'binary') or
     (zellij_install_method == 'auto' and (zellij_apt_version | default('0.0.0')) is version(zellij_min_version, '<'))
   block:
-    - name: Get system architecture
-      ansible.builtin.command: uname -m
-      register: zellij_system_arch
-      changed_when: false
-
-    - name: Set architecture mapping
-      ansible.builtin.set_fact:
-        zellij_arch: "{{ 'x86_64' if (zellij_system_arch.stdout | default('')) == 'x86_64' else 'aarch64' }}"
-
-    # Resolve "latest" WITHOUT api.github.com. That API allows only 60
-    # unauthenticated requests per hour per IP -- a budget shared by everyone
-    # behind the same NAT and by CI runners -- and this lookup used to abort
-    # provisioning outright when it ran out (the 403 had no failure handling;
-    # it surfaced as "Failed to create Incus container ... playbook rc=2").
-    # github.com's own /releases/latest redirects to the tagged release and
-    # carries no such quota, so read the tag out of the Location header and keep
-    # the API off the provisioning path entirely.
-    - name: Resolve latest zellij release via the github.com redirect
-      ansible.builtin.uri:
-        url: "{{ zellij_latest_release_url }}"
-        method: HEAD
-        follow_redirects: none
-        status_code: [301, 302, 303, 307, 308]
-      register: zellij_latest_redirect
-      retries: 3
-      delay: 5
-      until: zellij_latest_redirect.location | default('') is search('/tag/')
-      # Never fatal: a failed lookup falls back to the pinned version below.
-      failed_when: false
-      changed_when: false
-      when: zellij_version == 'latest'
-
-    - name: Set zellij download version
-      ansible.builtin.set_fact:
-        # The Location must actually look like .../tag/v1.2.3 before we trust
-        # it; anything else (an error page, a redirect somewhere unexpected)
-        # falls back rather than turning junk into a download URL.
-        zellij_download_version: >-
-          {{ zellij_version if zellij_version != 'latest'
-             else ((zellij_latest_redirect.location | default('') | regex_replace('^.*/tag/v?', ''))
-                   if (zellij_latest_redirect.location | default('')) is search('/tag/v?[0-9]+\.[0-9]+\.[0-9]+$')
-                   else zellij_fallback_version) }}
-
-    - name: Note that the pinned fallback version is being used
-      ansible.builtin.debug:
-        msg: >-
-          Could not resolve the latest zellij release from github.com; installing the
-          pinned fallback {{ zellij_fallback_version }} instead. This is not fatal.
-      when:
-        - zellij_version == 'latest'
-        - (zellij_latest_redirect.location | default('')) is not search('/tag/v?[0-9]+\.[0-9]+\.[0-9]+$')
+    - name: Require an exact Zellij binary version
+      ansible.builtin.assert:
+        that:
+          - zellij_version is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+        fail_msg: Set zellij_version to an exact version with a pinned SHA-256.
 
     - name: Check if we need to install/upgrade
       ansible.builtin.set_fact:
-        zellij_needs_install: "{{ zellij_installed_version is version(zellij_download_version, '<') }}"
+        zellij_needs_install: "{{ zellij_installed_version is version(zellij_version, '<') }}"
 
     - name: Check for live sessions before a binary upgrade
       ansible.builtin.include_tasks: live_session_guard.yml
       vars:
-        zellij_target_version: "{{ zellij_download_version }}"
+        zellij_target_version: "{{ zellij_version }}"
       when:
         - zellij_needs_install | bool
         - zellij_installed_version != '0.0.0'
@@ -142,6 +96,25 @@
         - zellij_needs_install | bool
         - not (zellij_upgrade_deferred | default(false) | bool)
       block:
+        - name: Get system architecture
+          ansible.builtin.command: uname -m
+          register: zellij_system_arch
+          changed_when: false
+
+        - name: Select the pinned Zellij release and architecture
+          ansible.builtin.set_fact:
+            zellij_arch: "{{ zellij_system_arch.stdout | default('') | trim }}"
+            zellij_release_checksums: "{{ zellij_sha256.get(zellij_version, {}) }}"
+
+        - name: Require a pinned checksum for the Zellij archive
+          ansible.builtin.assert:
+            that:
+              - zellij_arch in ['x86_64', 'aarch64']
+              - zellij_release_checksums.get(zellij_arch, '') is match('^[0-9a-f]{64}$')
+            fail_msg: >-
+              No vetted Zellij archive for v{{ zellij_version }} on {{ zellij_arch | default('unknown', true) }}.
+              Use a supported architecture and version with a pinned SHA-256.
+
         - name: Create temporary directory for download
           ansible.builtin.tempfile:
             state: directory
@@ -149,27 +122,30 @@
 
         - name: Download zellij tarball
           ansible.builtin.get_url:
-            url: "https://github.com/zellij-org/zellij/releases/download/v{{ zellij_download_version }}/zellij-{{ zellij_arch }}-unknown-linux-musl.tar.gz"
-            dest: "{{ zellij_temp_dir.path }}/zellij.tar.gz"
+            url: "https://github.com/zellij-org/zellij/releases/download/v{{ zellij_version }}/zellij-{{ zellij_arch }}-unknown-linux-musl.tar.gz"
+            dest: "{{ zellij_temp_dir.path | default('') }}/zellij.tar.gz"
             mode: '0644'
+            checksum: "sha256:{{ zellij_release_checksums[zellij_arch] }}"
 
         - name: Extract zellij binary
           ansible.builtin.unarchive:
-            src: "{{ zellij_temp_dir.path }}/zellij.tar.gz"
-            dest: "{{ zellij_temp_dir.path }}"
+            src: "{{ zellij_temp_dir.path | default('') }}/zellij.tar.gz"
+            dest: "{{ zellij_temp_dir.path | default('') }}"
             remote_src: true
 
         - name: Install zellij to /usr/local/bin
           ansible.builtin.copy:
-            src: "{{ zellij_temp_dir.path }}/zellij"
+            src: "{{ zellij_temp_dir.path | default('') }}/zellij"
             dest: "{{ zellij_binary_path }}"
             mode: '0755'
             remote_src: true
 
+      always:
         - name: Clean up temporary directory
           ansible.builtin.file:
-            path: "{{ zellij_temp_dir.path }}"
+            path: "{{ zellij_temp_dir.path | default('') }}"
             state: absent
+          when: zellij_temp_dir.path | default('') | length > 0
 
 - name: Verify zellij installation
   ansible.builtin.command: zellij --version

@@ -44,6 +44,13 @@ def render(name: str, **ctx: str) -> str:
     return Environment(autoescape=False).from_string((TEMPLATES / name).read_text()).render(**ctx)
 
 
+def approve_reference(home: Path, path: Path) -> None:
+    trust_file = home / ".local" / "state" / "remo" / "reference-trusted-workspaces"
+    trust_file.parent.mkdir(parents=True, exist_ok=True)
+    with trust_file.open("a") as stream:
+        stream.write(f"{path.resolve()}\n")
+
+
 class Session:
     def __init__(self, root: Path, *, engine_up: bool = True, sha: str = "sha256sum") -> None:
         self.root = root
@@ -83,11 +90,13 @@ class Session:
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def project(self, path: Path, *, devcontainer: bool) -> None:
+    def project(self, path: Path, *, devcontainer: bool, approve: bool = True) -> None:
         path.mkdir(parents=True, exist_ok=True)
         if devcontainer:
             (path / ".devcontainer").mkdir(exist_ok=True)
             (path / ".devcontainer" / "devcontainer.json").write_text("{}")
+            if approve:
+                approve_reference(self.home, path)
         index = self.home / ".local" / "state" / "remo" / "projects.tsv"
         index.parent.mkdir(parents=True, exist_ok=True)
         with index.open("a") as fh:
@@ -148,6 +157,39 @@ def test_devcontainer_project_outside_projects_dir_up_then_exec(session: Session
     assert "REMO_PROJECT=demo" in exec_call and "/bin/bash -c " in exec_call
     assert any(c.startswith("docker ps -q --filter label=devcontainer.local_folder=") for c in calls)
     assert not any(c.startswith("login-shell") for c in calls)
+
+
+def test_reference_cli_refuses_unapproved_project_noninteractively(
+    session: Session, tmp_path: Path
+) -> None:
+    session.project(tmp_path / "approved", devcontainer=True)
+    session.project(tmp_path / "unapproved", devcontainer=True, approve=False)
+    result = session.run("unapproved", stdin="")
+    assert result.returncode == 1
+    assert "workspace is untrusted" in result.stderr
+    assert not any(call.startswith("devcontainer ") for call in session.calls())
+
+
+def test_deacon_uses_separate_trust_store_without_granting_approval(
+    session: Session, tmp_path: Path
+) -> None:
+    project = tmp_path / "demo"
+    session.project(project, devcontainer=True, approve=False)
+    session.script.write_text(render("remo-session-shell.sh.j2", devcontainer_cli_bin="deacon"))
+    session._shim("deacon", f'echo "deacon $*" >>"{session.log}"')
+    legacy_store = session.home / ".deacon" / "trusted_workspaces.json"
+    legacy_store.parent.mkdir()
+    legacy_content = '{"workspaces": []}\n'
+    legacy_store.write_text(legacy_content)
+
+    result = session.run("demo", stdin="")
+    assert result.returncode == 0, result.stderr
+    runtime_dir = session.home / ".local" / "state" / "remo" / "deacon"
+    prefix = f"deacon --user-data-folder {runtime_dir}"
+    assert any(call.startswith(f"{prefix} up --workspace-folder {project}") for call in session.calls())
+    assert any(call.startswith(f"{prefix} exec --workspace-folder {project}") for call in session.calls())
+    assert not any("--trust-workspace" in call for call in session.calls())
+    assert legacy_store.read_text() == legacy_content
 
 
 def test_remo_devcontainer_cmd_runs_inside_the_container(session: Session, tmp_path: Path) -> None:

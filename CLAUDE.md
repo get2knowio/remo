@@ -556,5 +556,5 @@ work; see `docs/web-session-interface.md`.
 <!-- MANUAL ADDITIONS END -->
 
 <!-- SPECKIT START -->
-Current plan: [Release Readiness Baseline](specs/034-release-readiness-baseline/plan.md).
+Current plan: [Host and Workspace Trust](specs/035-host-and-workspace-trust/plan.md).
 <!-- SPECKIT END -->

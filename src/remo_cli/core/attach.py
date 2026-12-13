@@ -28,6 +28,8 @@ def build_attach_argv(
     identity_file: str | None = None,
     known_hosts_file: str | None = None,
     use_registry_identity: bool = True,
+    multiplex: bool = True,
+    ssh_extra_opts: list[str] | None = None,
 ) -> list[str]:
     """Build the ``ssh -tt ... "remo-host sessions attach --project X"`` argv.
 
@@ -41,7 +43,8 @@ def build_attach_argv(
 
     Every caller supplies its own *identity_file*/*known_hosts_file*/
     *control_dir* — this function has no notion of "the web service" or "the
-    connector"; both callers resolve their own paths and pass them in.
+    connector"; both callers resolve their own paths and pass them in. The connector
+    disables multiplexing and pins its own host-key policy.
 
     Raises
     ------
@@ -52,7 +55,7 @@ def build_attach_argv(
     base = build_ssh_base_cmd(
         host,
         tty=True,
-        multiplex=True,
+        multiplex=multiplex,
         control_dir=control_dir,
         identity_file=identity_file,
         # Callers decide whether a registry-stored identity path (recorded on
@@ -60,6 +63,7 @@ def build_attach_argv(
         # `use_registry_identity`'s docstring on `core.ssh.build_ssh_opts`.
         use_registry_identity=use_registry_identity,
         known_hosts_file=known_hosts_file,
+        extra_opts=ssh_extra_opts,
     )
     remote_cmd = build_remo_host_shell_cmd("sessions attach", project=project)
     # base == ["ssh", *opts, "-tt", target]; keep BatchMode right after "ssh".

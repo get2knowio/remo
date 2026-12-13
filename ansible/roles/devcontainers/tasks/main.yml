@@ -1,15 +1,77 @@
 ---
-- name: Install @devcontainers/cli globally
-  community.general.npm:
-    name: "@devcontainers/cli"
-    global: true
-    state: present
+- name: Check the installed Dev Containers CLI version
+  ansible.builtin.command: devcontainer --version
+  register: devcontainers_current_version
+  changed_when: false
+  failed_when: false
 
-- name: Verify devcontainer CLI installation
+- name: Install pinned Dev Containers CLI
+  when: >-
+    (devcontainers_current_version.rc | default(1)) != 0
+    or (devcontainers_current_version.stdout | default('') | trim) != devcontainers_cli_version
+  block:
+    - name: Require a pinned digest for the Dev Containers CLI package
+      ansible.builtin.assert:
+        that:
+          - devcontainers_cli_version is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+          - devcontainers_cli_sha512.get(devcontainers_cli_version, '') is match('^[0-9a-f]{128}$')
+        fail_msg: Set devcontainers_cli_version to an exact version with a pinned npm SHA-512.
+
+    - name: Read the installed Node.js version
+      ansible.builtin.command: node --version
+      register: devcontainers_node_version
+      changed_when: false
+      failed_when: false
+
+    - name: Check that Node.js can run the pinned Dev Containers CLI
+      ansible.builtin.assert:
+        that:
+          - devcontainers_node_version.rc | default(1) == 0
+          - >-
+            (devcontainers_node_version.stdout | default('v0.0.0') | trim | regex_replace('^v', ''))
+            is version(devcontainers_cli_min_node_version, '>=')
+        fail_msg: >-
+          Dev Containers CLI {{ devcontainers_cli_version }} requires Node.js
+          {{ devcontainers_cli_min_node_version }} or newer. Update Node.js
+          before installing this Dev Containers CLI package.
+
+    - name: Create a staging directory for the Dev Containers CLI package
+      ansible.builtin.tempfile:
+        state: directory
+      register: devcontainers_temp_dir
+
+    - name: Download and verify the Dev Containers CLI package
+      ansible.builtin.get_url:
+        url: "https://registry.npmjs.org/@devcontainers/cli/-/cli-{{ devcontainers_cli_version }}.tgz"
+        dest: "{{ devcontainers_temp_dir.path | default('') }}/devcontainers-cli.tgz"
+        mode: '0600'
+        checksum: "sha512:{{ devcontainers_cli_sha512[devcontainers_cli_version] }}"
+
+    - name: Install the verified Dev Containers CLI package offline
+      ansible.builtin.command:
+        argv:
+          - npm
+          - install
+          - --global
+          - --ignore-scripts
+          - --offline
+          - "{{ devcontainers_temp_dir.path | default('') }}/devcontainers-cli.tgz"
+      changed_when: true
+  always:
+    - name: Remove the Dev Containers CLI staging directory
+      ansible.builtin.file:
+        path: "{{ devcontainers_temp_dir.path | default('') }}"
+        state: absent
+      when: devcontainers_temp_dir.path | default('') | length > 0
+
+- name: Verify Dev Containers CLI installation
   ansible.builtin.command: devcontainer --version
   register: devcontainers_version
   changed_when: false
+  failed_when: >-
+    (devcontainers_version.rc | default(1)) != 0
+    or (devcontainers_version.stdout | default('') | trim) != devcontainers_cli_version
 
-- name: Display devcontainer CLI version
+- name: Display Dev Containers CLI version
   ansible.builtin.debug:
-    msg: "devcontainer CLI: {{ devcontainers_version.stdout }}"
+    msg: "Dev Containers CLI: {{ devcontainers_version.stdout | default('unknown') }}"

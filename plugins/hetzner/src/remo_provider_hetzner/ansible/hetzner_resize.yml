@@ -88,7 +88,6 @@
         ansible_host: "{{ hetzner_server_lookup.hcloud_server_info[0].ipv4_address }}"
         ansible_user: "{{ instance_user | default('remo') }}"
         ansible_ssh_private_key_file: "{{ ssh_private_key_path | default('~/.ssh/id_rsa') }}"
-        ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
         groups:
           - provisioned
         hetzner_volume_device: "/dev/disk/by-id/scsi-0HC_Volume_{{ hetzner_volume_id }}"

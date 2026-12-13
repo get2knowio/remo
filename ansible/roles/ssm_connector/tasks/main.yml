@@ -197,7 +197,7 @@
     group: "{{ connector_run_as_user }}"
     mode: "0600"
 
-- name: Trust every exposed host's key from the connector's own vantage point
+- name: Verify exposed hosts from the connector before recording their keys
   ansible.builtin.include_tasks: scan_and_trust_host_key.yml
   loop: "{{ connector_exposed_hosts }}"
   loop_control:

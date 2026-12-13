@@ -108,6 +108,10 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     # Defense-in-depth log redaction (FR-028/T055) -- see logging_config.py's
     # module docstring for what this does and does not guarantee.
     configure_logging()
+    logger.warning(
+        "remo web is a frozen, single-trusted-user console. Keep HTTP and WebSocket "
+        "access on a private, operator-controlled endpoint."
+    )
 
     # --- Ephemeral pairing (012-web-adopt-pairing) ------------------------
     # Construct the operator-auth provider FAIL-FAST at app-build time (FR-009):

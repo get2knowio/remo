@@ -513,27 +513,20 @@ def run_remo_host_json(
     # words with spaces, so the remote shell evaluates it as a `PATH=... cmd`
     # assignment prefix that locates remo-host in ~/.local/bin.
     #
-    # The words are re-joined and re-parsed by a shell (ssh's, or the local
-    # `eval "$*"`), so every value a user typed for the project-index verbs
-    # (spec 029) is quoted to arrive as ONE word, never split or expanded.
-    # The pre-029 verbs keep their exact argv (their names are validated
-    # upstream), so this is limited to the index verbs.
-    index_verb = verb in ("projects add", "projects remove")
-    argv = [
-        *ssh_argv_prefix,
-        REMOTE_PATH_PREFIX,
-        *build_remo_host_argv(
-            verb,
-            project=shlex.quote(project) if (index_verb and project) else project,
-            json=True,
-            repo=repo,
-            name=shlex.quote(name) if (index_verb and name) else name,
-            job=job,
-            no_cache=no_cache,
-            key=key,
-            path=shlex.quote(path) if path else None,
-        ),
-    ]
+    # The transport rejoins these words for a shell. Quote all command
+    # arguments at this boundary so accepted names and paths stay single words.
+    command = build_remo_host_argv(
+        verb,
+        project=project,
+        json=True,
+        repo=repo,
+        name=name,
+        job=job,
+        no_cache=no_cache,
+        key=key,
+        path=path,
+    )
+    argv = [*ssh_argv_prefix, REMOTE_PATH_PREFIX, *(shlex.quote(word) for word in command)]
     result = _invoke(argv, timeout=timeout)
     _classify_exit(result, verb=verb)
     payload = _decode_json_payload(result.stdout, payload_cap=payload_cap)

@@ -33,7 +33,7 @@
           - remo_connector_group
         ansible_host: "{{ remo_ssh_host }}"
         ansible_user: "{{ remo_ssh_user }}"
-        ansible_port: "{{ remo_ssh_port | int }}"
+        ansible_port: "{{ (remo_ssh_port | int) if (remo_ssh_port | int) != 22 else omit }}"
         ansible_python_interpreter: /usr/bin/python3
         ansible_ssh_private_key_file: "{{ remo_ssh_identity | default(omit) }}"
         ansible_ssh_common_args: "{{ remo_ssh_common_args | default(omit) }}"
