@@ -1135,8 +1135,9 @@ cmd_projects_delete() {
 # ---------------------------------------------------------------------------
 # projects rebuild --project NAME [--no-cache] --json
 #
-# Detached job: kill the project's zellij session, then rebuild its
-# devcontainer via `up --remove-existing-container`. Supported by every
+# Detached job: rebuild the devcontainer via `up --remove-existing-container`,
+# then retire its old Zellij session. Wait for `up` to succeed so a runtime
+# trust refusal does not terminate a session. Supported by every
 # runtime in REBUILD_SUPPORTED (the reference CLI and deacon); anything else
 # is refused here with exit 4 and never advertised.
 # ---------------------------------------------------------------------------
@@ -1187,6 +1188,7 @@ cmd_projects_rebuild() {
         echo "remo-host: projects rebuild: project has no devcontainer configuration: $name" >&2
         exit 3
     fi
+    remo_prepare_runtime "$DEVCONTAINER_BIN" "$dir" || exit 1
 
     local -a up_args=(up --workspace-folder "$dir" --remove-existing-container)
     if $no_cache; then
@@ -1198,14 +1200,14 @@ cmd_projects_rebuild() {
     remo_pin_session_dir || exit 1
     local worker='set -e
 name="$1"; shift
+"$@"
 if command -v zellij >/dev/null 2>&1; then
     zellij kill-session "$name" >/dev/null 2>&1 || true
     zellij delete-session --force "$name" >/dev/null 2>&1 || true
-fi
-exec "$@"'
+fi'
 
     start_job rebuild "$name" bash -c "$worker" remo-rebuild-worker \
-        "$name" "$DEVCONTAINER_BIN" "${up_args[@]}"
+        "$name" "${REMO_RUNTIME_ARGS[@]}" "${up_args[@]}"
 }
 
 # ---------------------------------------------------------------------------

@@ -99,6 +99,23 @@ class TestShellVersionCheck:
         mock_update_entry.assert_called_once()
 
     @pytest.mark.usefixtures("_patch_shell_deps")
+    @pytest.mark.parametrize("remote_version", ["0.8.0", None])
+    def test_eof_at_upgrade_prompt_still_connects_without_mutating(
+        self, runner, mocker, remote_version
+    ):
+        mocker.patch("remo_cli.core.version.get_current_version", return_value="0.9.0")
+        mocker.patch("remo_cli.core.ssh.probe_host_tools", return_value=_probe(remote_version))
+        update = mocker.patch("remo_fixture_provider.provider.update_entry")
+        connect = mocker.patch("remo_cli.core.ssh.shell_connect")
+
+        result = runner.invoke(shell, [], input="")
+
+        assert result.exit_code == 0, result.output
+        assert "remo fixture upgrade webserver" in result.output
+        update.assert_not_called()
+        connect.assert_called_once()
+
+    @pytest.mark.usefixtures("_patch_shell_deps")
     def test_update_failure_prompts_before_connect(self, runner, mocker):
         """When tools update fails, user is prompted to confirm connect."""
         from remo_cli.core.errors import OperationFailedError

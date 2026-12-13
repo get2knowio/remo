@@ -1,0 +1,7 @@
+---
+# npm registry dist.integrity converted from base64 SRI to hex for get_url.
+# Update the version and digest together. The package has no npm dependencies.
+devcontainers_cli_version: "0.92.0"
+devcontainers_cli_min_node_version: "22.12.0"
+devcontainers_cli_sha512:
+  "0.92.0": ae4de326c79a96bb72ad2ee0977b5115a9a058763d3471b105cac76ecceb26d26e4f4ae95cf68cfbf2a8f5f735b8902ffb286afc13835bf399ba908977bfa908

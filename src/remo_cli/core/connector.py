@@ -70,6 +70,7 @@ TARGET_MAX_CHARS = 1000
 PROJECT_MAX_BYTES = 255
 LAUNCHER_PATH = "/opt/remo-connector/bin/remo"
 INSTALL_DIR = "/opt/remo-connector"
+SSH_HOST_KEY_POLICY = "verified-ed25519-v1"
 STATE_DIR_DEFAULT = "/var/lib/remo-connector"
 STATE_DIR_ENV = "REMO_CONNECTOR_STATE_DIR"
 RUN_AS_USER_DEFAULT = "remo-connector"
@@ -392,16 +393,22 @@ def load_document_text() -> str:
 def connector_attach_argv(host: KnownHost, project: str, state: Path) -> list[str]:
     """Build the attach argv from the connector's own state-dir paths.
 
-    Uses the shared, host-agnostic :func:`core.attach.build_attach_argv` with
-    the connector's own identity/known-hosts/ControlMaster paths —
-    byte-identical in shape to what the web console builds for the same host
-    and project (SC-002), never the operator's registry-stored identity.
+    Uses the connector's own identity and verified Ed25519 pins. A fresh
+    connection prevents reuse of a socket from before the key policy or
+    before a pin rotation.
     """
     return build_attach_argv(
         host,
         project,
-        control_dir=str(state / "ssh"),
         identity_file=str(state / "id_ed25519"),
         known_hosts_file=str(state / "known_hosts"),
         use_registry_identity=False,
+        multiplex=False,
+        ssh_extra_opts=[
+            "-o", "ControlMaster=no",
+            "-o", "ControlPath=none",
+            "-o", "GlobalKnownHostsFile=none",
+            "-o", "HostKeyAlgorithms=ssh-ed25519",
+            "-o", "StrictHostKeyChecking=yes",
+        ],
     )

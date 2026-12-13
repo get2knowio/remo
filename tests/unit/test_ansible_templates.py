@@ -31,6 +31,8 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment, TemplateSyntaxError
 
+from tests.unit.test_session_shell import approve_reference
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_ROOT = REPO_ROOT / "ansible"
 REMO_HOST_TEMPLATE = TEMPLATE_ROOT / "roles" / "user_setup" / "templates" / "remo-host.sh.j2"
@@ -976,6 +978,8 @@ def test_remo_host_rebuild_runs_devcontainer_up(
     rendered_script: Path, tmp_path: Path, no_cache: bool
 ) -> None:
     shim_dir, dc_log, zellij_log = _rebuild_shims(tmp_path)
+    project_dir = tmp_path / "projects" / "beta"
+    approve_reference(tmp_path / "home", project_dir)
     args = ["projects", "rebuild", "--project", "beta"]
     if no_cache:
         args.append("--no-cache")
@@ -992,16 +996,56 @@ def test_remo_host_rebuild_runs_devcontainer_up(
 
     _wait_for_job(tmp_path, ref["job_id"])
 
-    project_dir = tmp_path / "projects" / "beta"
     expected = f"up --workspace-folder {project_dir} --remove-existing-container"
     if no_cache:
         expected += " --build-no-cache"
     assert dc_log.read_text().strip() == expected
 
-    # The job kills the project's zellij session before rebuilding.
+    # A successful rebuild retires the previous Zellij session.
     zellij_lines = zellij_log.read_text().strip().splitlines()
     assert "kill-session beta" in zellij_lines
     assert "delete-session --force beta" in zellij_lines
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available in this sandbox")
+def test_remo_host_rebuild_refuses_unapproved_reference_workspace(
+    rendered_script: Path, tmp_path: Path,
+) -> None:
+    shim_dir, dc_log, zellij_log = _rebuild_shims(tmp_path)
+    result = _run_remo_host(
+        rendered_script, tmp_path, "projects", "rebuild", "--project", "beta", "--json",
+        env=_jobs_env(tmp_path), path_prepend=shim_dir,
+    )
+    assert result.returncode == 1
+    assert "workspace is untrusted" in result.stderr
+    assert result.stdout == ""
+    assert not dc_log.exists()
+    assert not zellij_log.exists()
+
+
+@pytest.mark.skipif(
+    BASH is None or SETSID is None, reason="bash/setsid not available in this sandbox"
+)
+def test_remo_host_rebuild_preserves_session_when_deacon_refuses_trust(tmp_path: Path) -> None:
+    projects_dir = tmp_path / "projects"
+    (projects_dir / "beta" / ".devcontainer").mkdir(parents=True)
+    script = tmp_path / "remo-host"
+    script.write_text(_render_remo_host(str(projects_dir), devcontainer_cli_bin="deacon"))
+    script.chmod(0o755)
+    _install_lib(tmp_path)
+    shim_dir, _, zellij_log = _rebuild_shims(tmp_path)
+    _write_shim(shim_dir, "deacon", "echo 'workspace is untrusted' >&2; exit 1")
+
+    result = _run_remo_host(
+        script, tmp_path, "projects", "rebuild", "--project", "beta", "--json",
+        env=_jobs_env(tmp_path), path_prepend=shim_dir,
+    )
+    assert result.returncode == 0, result.stderr
+    job_id = json.loads(result.stdout)["job_id"]
+    _wait_for_job(tmp_path, job_id)
+    assert (tmp_path / "jobs" / f"{job_id}.exit").read_text().strip() == "1"
+    assert "workspace is untrusted" in (tmp_path / "jobs" / f"{job_id}.log").read_text()
+    assert not zellij_log.exists()
 
 
 @pytest.mark.skipif(BASH is None, reason="bash not available in this sandbox")
@@ -1239,8 +1283,6 @@ def test_remo_host_bare_group_usage_error(
 # ---------------------------------------------------------------------------
 # sessions record / sessions lookup (spec 028, contracts/remo-host-sessions-lookup.md)
 # ---------------------------------------------------------------------------
-
-import os  # noqa: E402
 
 TAB_KEY = "0123456789abcdef0123456789abcdef"
 

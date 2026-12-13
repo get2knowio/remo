@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment
 
+from tests.unit.test_session_shell import approve_reference
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "ansible" / "roles" / "user_setup" / "templates"
 BASH = shutil.which("bash")
@@ -443,8 +445,10 @@ def test_delete_removes_the_checkout_and_the_record(host: Host, tmp_path: Path) 
 
 
 def test_rebuild_resolves_an_index_project(host: Host, tmp_path: Path) -> None:
-    (tmp_path / "ext" / ".devcontainer").mkdir(parents=True)
-    host.write_index(f"ext\t{tmp_path}/ext\n")
+    project = tmp_path / "ext"
+    (project / ".devcontainer").mkdir(parents=True)
+    host.write_index(f"ext\t{project}\n")
+    approve_reference(host.home, project)
     result = host.host("projects", "rebuild", "--project", "ext", "--json")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["project"] == "ext"

@@ -15,6 +15,7 @@ import stat
 import pytest
 
 from remo_cli.core.errors import OperationFailedError, PreconditionError
+from remo_cli.core.version import ReleaseLookupError, ReleaseWheel
 from remo_cli.providers import connector as connector_provider
 
 #: The SSM-routed sample provider these tests use (tests/ssm_provider.py; AWS is a
@@ -54,6 +55,15 @@ def operator_registry(tmp_config_dir):
         json.dumps({"version": 2, "hosts": REGISTRY_HOSTS}, indent=2) + "\n"
     )
     return tmp_config_dir
+
+
+@pytest.fixture(autouse=True)
+def mock_release_wheel(monkeypatch):
+    def resolve(version):
+        filename = f"remo_cli-{version}-py3-none-any.whl"
+        return ReleaseWheel(filename, f"https://example.invalid/{filename}", "a" * 64)
+
+    monkeypatch.setattr(connector_provider, "get_release_cli_wheel", resolve)
 
 
 @pytest.fixture
@@ -144,6 +154,8 @@ def test_code_never_in_argv_and_vars_file_0600_then_deleted(
     assert "SECRETCODE123" not in " ".join(captured["extra_vars"])
     assert captured["mode"] == 0o600
     assert captured["vars_file_content"]["ssm_activation_code"] == "SECRETCODE123"
+    assert captured["vars_file_content"]["remo_release_wheel"]["sha256"] == "a" * 64
+    assert captured["vars_file_content"]["remo_required_host_key_policy"] == "verified-ed25519-v1"
     assert not os.path.exists(captured["path"]), "vars file must be deleted after the run"
 
 
@@ -290,7 +302,19 @@ def test_remo_version_and_source_mutually_exclusive(operator_registry, captured_
         connector_provider.enroll(
             **_base_kwargs(remo_version="4.4.0", remo_source="git+https://x@y")
         )
-    assert captured_playbook == []
+    assert not captured_playbook
+
+
+def test_missing_release_manifest_stops_before_enrollment(
+    operator_registry, captured_playbook, monkeypatch
+):
+    def fail_lookup(version):
+        raise ReleaseLookupError(f"{version} has no manifest")
+
+    monkeypatch.setattr(connector_provider, "get_release_cli_wheel", fail_lookup)
+    with pytest.raises(PreconditionError, match="has no manifest"):
+        connector_provider.enroll(**_base_kwargs(remo_version="5.0.0"))
+    assert not captured_playbook
 
 
 # ---------------------------------------------------------------------------

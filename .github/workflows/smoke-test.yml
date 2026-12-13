@@ -492,7 +492,7 @@ jobs:
             python3 -c "import sys,json; d=json.load(sys.stdin)[0]['state']['network']['eth0']['addresses']; print([a['address'] for a in d if a['family']=='inet'][0])")
           echo "HOST=$HOST" >> "$GITHUB_ENV"
           echo "Testing SSH to remo@$HOST..."
-          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          ssh -o StrictHostKeyChecking=yes \
               -o ConnectTimeout=30 -o BatchMode=yes \
               -i ~/.ssh/id_rsa \
               "remo@$HOST" echo "connection-ok" | grep -q "connection-ok"
@@ -511,7 +511,7 @@ jobs:
 
       - name: Verify dev tools
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=30 -o BatchMode=yes -i ~/.ssh/id_rsa remo@$HOST"
           verify_tools() {
             echo "--- Docker ---"
@@ -544,7 +544,7 @@ jobs:
 
       - name: Verify tools after upgrade
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=30 -o BatchMode=yes -i ~/.ssh/id_rsa remo@$HOST"
           verify_tools() {
             echo "--- Docker ---"
@@ -592,7 +592,7 @@ jobs:
 
       - name: Snapshot — restore round-trip
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=30 -o BatchMode=yes -i ~/.ssh/id_rsa remo@$HOST"
 
           # Plant a marker file inside the container AFTER the snapshot was
@@ -644,12 +644,20 @@ jobs:
           sg incus-admin -c "uv run remo incus snapshot create $CONTAINER_NAME --name keep-2"
 
           # Capture destroy output to verify the prompt path fires
-          OUT=$(sg incus-admin -c "uv run remo incus destroy --name $CONTAINER_NAME --yes" 2>&1 || true)
+          if ! OUT=$(sg incus-admin -c "uv run remo incus destroy --name $CONTAINER_NAME --yes" 2>&1); then
+            echo "$OUT"
+            exit 1
+          fi
           echo "$OUT"
           echo "$OUT" | grep -q "has 2 snapshot" || { echo "FAIL: destroy did not mention snapshots"; exit 1; }
           echo "$OUT" | grep -q "keeping the 2 snapshot" || { echo "FAIL: destroy did not print --yes keep warning"; exit 1; }
           echo "incus destroy snapshot-prompt: PASS"
 
+          # The verified fixture was destroyed above. Retire its key in the
+          # disposable runner's store before provisioning its replacement.
+          if ssh-keygen -F "$HOST" >/dev/null; then
+            ssh-keygen -R "$HOST"
+          fi
           # Re-create the container for downstream steps (cp tests etc.)
           sg incus-admin -c "uv run remo incus create --name $CONTAINER_NAME"
           # Refresh $HOST since the container was rebuilt
@@ -668,12 +676,12 @@ jobs:
           # Make container name resolvable (remo stores name, not IP, for Incus)
           echo "$HOST ci-test" | sudo tee -a /etc/hosts
 
-          # remo doesn't set StrictHostKeyChecking=no for non-SSM connections
+          # Reuse the provider-verified IP pin for this test alias.
           mkdir -p ~/.ssh
-          cat >> ~/.ssh/config <<'SSHEOF'
-          Host *
-            StrictHostKeyChecking no
-            UserKnownHostsFile /dev/null
+          cat >> ~/.ssh/config <<SSHEOF
+          Host ci-test
+            HostKeyAlias $HOST
+            StrictHostKeyChecking yes
           SSHEOF
           chmod 600 ~/.ssh/config
 
@@ -695,14 +703,14 @@ jobs:
         run: |
           uv run remo cp "$FIXTURES/upload/single.txt" :/tmp/
           EXPECTED=$(cat "$FIXTURES/upload/single.sha256")
-          ACTUAL=$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          ACTUAL=$(ssh -o StrictHostKeyChecking=yes \
             -i ~/.ssh/id_rsa "remo@$HOST" "sha256sum /tmp/single.txt" | awk '{print $1}')
           [ "$EXPECTED" = "$ACTUAL" ]
           echo "Single file upload + checksum: PASS"
 
       - name: Test remo cp upload (multi-file and directory)
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_rsa remo@$HOST"
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_rsa remo@$HOST"
           uv run remo cp "$FIXTURES/upload/multi1.txt" "$FIXTURES/upload/multi2.txt" :/tmp/
           $SSH_CMD "cat /tmp/multi1.txt" | grep -q "multi-one"
           $SSH_CMD "cat /tmp/multi2.txt" | grep -q "multi-two"
@@ -715,7 +723,7 @@ jobs:
 
       - name: Test remo cp download
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_rsa remo@$HOST"
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_rsa remo@$HOST"
           # Create files inside container
           $SSH_CMD "echo 'remote-created-content' > /tmp/remote-created.txt"
           $SSH_CMD "mkdir -p /tmp/download-dir/sub && echo 'dl-top' > /tmp/download-dir/top.txt && echo 'dl-sub' > /tmp/download-dir/sub/nested.txt"
@@ -733,7 +741,7 @@ jobs:
 
       - name: Test remo cp named instance and progress flag
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_rsa remo@$HOST"
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_rsa remo@$HOST"
           # Upload with named instance
           uv run remo cp "$FIXTURES/upload/named.txt" "${CONTAINER_NAME}:/tmp/"
           $SSH_CMD "cat /tmp/named.txt" | grep -q "named-upload"
@@ -772,7 +780,7 @@ jobs:
 
       - name: Test git clone inside container
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_rsa remo@$HOST"
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_rsa remo@$HOST"
           $SSH_CMD "git --version"
           echo "Git installed: PASS"
 
@@ -787,7 +795,7 @@ jobs:
           # Remove the legacy project-menu .bashrc hook. remo now starts the menu
           # itself (spec 030), so the steps below that need a bare prompt pass
           # --no-update-check (no probe → today's plain login).
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_rsa remo@$HOST"
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_rsa remo@$HOST"
           $SSH_CMD "sed -i '/# BEGIN ANSIBLE MANAGED BLOCK - PROJECT MENU/,/# END ANSIBLE MANAGED BLOCK - PROJECT MENU/d' ~/.bashrc"
 
       - name: Test remo shell basic access (menu starts without the .bashrc hook)
@@ -859,7 +867,7 @@ jobs:
 
       - name: Test remo shell port forwarding
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_rsa remo@$HOST"
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_rsa remo@$HOST"
 
           # Start HTTP server inside container
           $SSH_CMD "nohup python3 -m http.server 8080 > /dev/null 2>&1 &"
@@ -899,7 +907,7 @@ jobs:
 
       - name: Test remo shell multiple tunnels
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_rsa remo@$HOST"
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_rsa remo@$HOST"
 
           # Start two HTTP servers inside container
           $SSH_CMD "nohup python3 -m http.server 9090 > /dev/null 2>&1 &"
@@ -944,7 +952,7 @@ jobs:
 
       - name: Test remo shell -p / --exec / --detach (project-launch passthrough)
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=30 -o BatchMode=yes -i ~/.ssh/id_rsa remo@$HOST"
 
           # Plant a project dir without a .devcontainer so we exercise the
@@ -996,7 +1004,7 @@ jobs:
       # alternate screen makes captured output unreliable.
       - name: Test a devcontainer project (session shell + container start-up)
         run: |
-          SSH_CMD="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=30 -o BatchMode=yes -i ~/.ssh/id_rsa remo@$HOST"
           diag() {
             echo "--- diagnostics ---"
@@ -1006,6 +1014,12 @@ jobs:
           $SSH_CMD "mkdir -p ~/projects/dc-proj/.devcontainer && \
             printf '%s\n' '{\"image\": \"debian:bookworm-slim\"}' \
               > ~/projects/dc-proj/.devcontainer/devcontainer.json"
+
+          # This test owns the fixture configuration. Approve its exact path
+          # in case this nested host selects the reference CLI.
+          $SSH_CMD 'cd "$HOME/projects/dc-proj" && umask 077 &&
+            mkdir -p "$HOME/.local/state/remo" &&
+            pwd -P >> "$HOME/.local/state/remo/reference-trusted-workspaces"'
 
           # --- 1. Detached --exec: container start-up from project-launch ---
           uv run remo shell -p dc-proj --detach \

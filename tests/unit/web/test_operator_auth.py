@@ -7,8 +7,12 @@ and build_operator_auth_provider's fail-fast + disabled-minting behavior
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
+from remo_cli.web.app import create_app
+from remo_cli.web.config import WebSettings
 from remo_cli.web.operator_auth import (
     ForwardAuthProvider,
     NetworkRestrictedProvider,
@@ -88,3 +92,13 @@ def test_build_unset_disables_minting():
 def test_build_unknown_mode_raises():
     with pytest.raises(OperatorAuthConfigError):
         build_operator_auth_provider(_Settings("bogus"))
+
+
+def test_web_loopback_default_and_single_user_warning(monkeypatch, caplog):
+    monkeypatch.delenv("REMO_WEB_BIND_HOST", raising=False)
+    settings = WebSettings(operator_auth="")
+    assert settings.bind_host == "127.0.0.1"
+    with caplog.at_level(logging.WARNING, logger="remo_cli.web.app"):
+        create_app(settings)
+    assert "frozen, single-trusted-user console" in caplog.text
+    assert "private, operator-controlled endpoint" in caplog.text

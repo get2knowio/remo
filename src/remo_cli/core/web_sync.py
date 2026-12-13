@@ -97,6 +97,7 @@ from remo_cli.core.web_adopt import (
     render_summary,
     render_verification,
     revoke_service_key,
+    workstation_ssm_host_keys,
 )
 from remo_cli.models.host import KnownHost
 
@@ -1030,6 +1031,7 @@ def _sync_flow(
         payload = build_adoption_payload(
             final_hosts,
             host_keys,
+            ssm_host_keys=workstation_ssm_host_keys(final_hosts),
             allow_empty=True,
             version=SYNC_PAYLOAD_VERSION,
             base_generation=remote.generation,
@@ -1078,9 +1080,11 @@ def _sync_flow(
     if repaired:
         returned = applied.get("mirror_generation")
         repair_base = returned if isinstance(returned, int) and not isinstance(returned, bool) else 0
+        final_hosts = merged_hosts(final_plan) + final_shadowed
         payload = build_adoption_payload(
-            merged_hosts(final_plan) + final_shadowed,
+            final_hosts,
             host_keys,
+            ssm_host_keys=workstation_ssm_host_keys(final_hosts),
             allow_empty=True,
             version=SYNC_PAYLOAD_VERSION,
             base_generation=repair_base,

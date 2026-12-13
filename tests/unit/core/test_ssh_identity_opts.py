@@ -243,6 +243,22 @@ class TestKnownHostsFile:
             "remo@5.6.7.8",
         ]
 
+    def test_adopted_job_known_hosts_fallback(self, direct_host, monkeypatch):
+        from remo_cli.core.ssh import build_ssh_opts
+
+        monkeypatch.setenv("REMO_SSH_KNOWN_HOSTS_FILE", "/state/adopted instance/known_hosts")
+        opts, _target = build_ssh_opts(direct_host)
+
+        assert 'UserKnownHostsFile="/state/adopted instance/known_hosts"' in opts
+
+    def test_explicit_known_hosts_overrides_job_store(self, direct_host, monkeypatch):
+        from remo_cli.core.ssh import build_ssh_opts
+
+        monkeypatch.setenv("REMO_SSH_KNOWN_HOSTS_FILE", "/state/service/known_hosts")
+        opts, _target = build_ssh_opts(direct_host, known_hosts_file="/state/explicit/known_hosts")
+
+        assert opts == ["-o", "UserKnownHostsFile=/state/explicit/known_hosts"]
+
     def test_known_hosts_file_alone_no_identity_opts(self, direct_host):
         from remo_cli.core.ssh import build_ssh_opts
 

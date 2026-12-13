@@ -1,0 +1,108 @@
+---
+- name: Probe the installed SSH host-key policy
+  ansible.builtin.command:
+    argv:
+      - "{{ connector_install_dir }}/bin/remo"
+      - connector
+      - host-key-policy
+  register: ssm_installed_policy
+  changed_when: false
+  failed_when: false
+
+- name: Read the installed release wheel receipt
+  ansible.builtin.slurp:
+    src: "{{ connector_install_dir }}/release-wheel.sha256"
+  register: ssm_release_receipt
+  failed_when: false
+  when: (remo_source | default('') | length) == 0
+
+- name: Install the connector CLI when its verified artifact or policy changes
+  when: >-
+    (remo_source | default('') | length) > 0
+    or (ssm_installed_policy.rc | default(1)) != 0
+    or (ssm_installed_policy.stdout | default('') | trim) != remo_required_host_key_policy
+    or (ssm_release_receipt.content | default('') | b64decode | trim) !=
+       ((remo_release_wheel | default({})).sha256 | default(''))
+  environment:
+    UV_TOOL_DIR: "{{ connector_install_dir }}/tools"
+    UV_TOOL_BIN_DIR: "{{ connector_install_dir }}/bin"
+    UV_PYTHON_INSTALL_DIR: "{{ connector_install_dir }}/python"
+  block:
+    - name: Create a private staging directory for the release wheel
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: remo-connector-release-
+      register: ssm_wheel_stage
+      when: (remo_source | default('') | length) == 0
+
+    - name: Download the exact release wheel and verify its manifest checksum
+      ansible.builtin.get_url:
+        url: "{{ remo_release_wheel.url }}"
+        dest: "{{ ssm_wheel_stage.path | default('') }}/{{ remo_release_wheel.filename }}"
+        checksum: "sha256:{{ remo_release_wheel.sha256 }}"
+        mode: "0600"
+      when: (remo_source | default('') | length) == 0
+
+    - name: Select the verified wheel or explicit test source
+      ansible.builtin.set_fact:
+        ssm_connector_candidate: >-
+          {{ remo_source if (remo_source | default('') | length) > 0
+             else (ssm_wheel_stage.path | default('')) ~ '/' ~ remo_release_wheel.filename }}
+
+    - name: Check the candidate policy before replacing the installed CLI
+      ansible.builtin.command:
+        argv:
+          - "{{ connector_install_dir }}/uv/uv"
+          - tool
+          - run
+          - --isolated
+          - --from
+          - "{{ ssm_connector_candidate }}"
+          - remo
+          - connector
+          - host-key-policy
+      register: ssm_candidate_policy
+      changed_when: false
+      failed_when: >-
+        (ssm_candidate_policy.rc | default(1)) != 0
+        or (ssm_candidate_policy.stdout | default('') | trim) != remo_required_host_key_policy
+
+    - name: Invalidate the previous release receipt before changing the CLI
+      ansible.builtin.file:
+        path: "{{ connector_install_dir }}/release-wheel.sha256"
+        state: absent
+
+    - name: Install the validated CLI
+      ansible.builtin.command:
+        argv:
+          - "{{ connector_install_dir }}/uv/uv"
+          - tool
+          - install
+          - --force
+          - "{{ ssm_connector_candidate }}"
+      changed_when: true
+
+    - name: Verify the installed CLI implements the required SSH host-key policy
+      ansible.builtin.command:
+        argv:
+          - "{{ connector_install_dir }}/bin/remo"
+          - connector
+          - host-key-policy
+      register: ssm_verified_policy
+      changed_when: false
+      failed_when: >-
+        (ssm_verified_policy.rc | default(1)) != 0
+        or (ssm_verified_policy.stdout | default('') | trim) != remo_required_host_key_policy
+
+    - name: Record the installed release wheel checksum
+      ansible.builtin.copy:
+        content: "{{ remo_release_wheel.sha256 }}\n"
+        dest: "{{ connector_install_dir }}/release-wheel.sha256"
+        mode: "0600"
+      when: (remo_source | default('') | length) == 0
+  always:
+    - name: Remove the release wheel staging directory
+      ansible.builtin.file:
+        path: "{{ ssm_wheel_stage.path | default('') }}"
+        state: absent
+      when: (ssm_wheel_stage.path | default('') | length) > 0

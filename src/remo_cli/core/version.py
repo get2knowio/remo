@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 
 from remo_cli.core.config import get_remo_home
 from remo_cli.core.install_record import InstallOrigin, detect_origin, load_record
@@ -32,7 +33,14 @@ _SWITCH_ONE_LINER = (
 
 
 class ReleaseLookupError(Exception):
-    """The newest GitHub release could not be determined (network, rate limit, shape)."""
+    """A GitHub release or artifact lookup failed."""
+
+
+@dataclass(frozen=True)
+class ReleaseWheel:
+    filename: str
+    url: str
+    sha256: str
 
 
 def _parse_version(tag: str) -> tuple[int, int, int, int]:
@@ -95,6 +103,46 @@ def _github_json(url: str) -> object:
         raise ReleaseLookupError(f"could not reach GitHub: {exc}") from exc
     except ValueError as exc:
         raise ReleaseLookupError(f"unexpected response from GitHub: {exc}") from exc
+
+
+def get_release_cli_wheel(version: str) -> ReleaseWheel:
+    """Resolve the checksum-pinned CLI wheel for an explicit GitHub release."""
+    match = re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+((?:a|b|rc)[0-9]+|\.dev[0-9]+)?", version)
+    if match is None:
+        raise ReleaseLookupError("expected an exact version such as 5.0.0 or 5.0.0rc1")
+    prerelease = match[1] is not None
+    channel = "prerelease" if prerelease else "stable"
+    tag = f"rc-{version}" if prerelease else f"v{version}"
+    prefix = f"https://github.com/{DEFAULT_RELEASE_REPO}/releases/download/{tag}/"
+    manifest = _github_json(prefix + "manifest.json")
+    if not isinstance(manifest, dict) or (
+        manifest.get("format") != 1
+        or manifest.get("repo") != DEFAULT_RELEASE_REPO
+        or manifest.get("release") != version
+        or manifest.get("tag") != tag
+        or manifest.get("channel") != channel
+    ):
+        raise ReleaseLookupError(f"unexpected release manifest for {tag}")
+    filename = f"remo_cli-{version}-py3-none-any.whl"
+    components = manifest.get("components")
+    if not isinstance(components, list):
+        raise ReleaseLookupError(f"missing wheel entries in the manifest for {tag}")
+    cli = [item for item in components if isinstance(item, dict) and item.get("name") == "remo-cli"]
+    if len(cli) != 1:
+        raise ReleaseLookupError(f"expected one Remo CLI wheel in the manifest for {tag}")
+    component = cli[0]
+    digest = component.get("sha256")
+    if (
+        component.get("kind") != "cli"
+        or component.get("dist") != "remo-cli"
+        or component.get("version") != version
+        or component.get("file") != filename
+        or component.get("url") != prefix + filename
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+    ):
+        raise ReleaseLookupError(f"invalid Remo CLI wheel entry in the manifest for {tag}")
+    return ReleaseWheel(filename, prefix + filename, digest)
 
 
 def _has_manifest(rel: dict[str, object]) -> bool:

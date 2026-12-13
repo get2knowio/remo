@@ -20,10 +20,13 @@
       - ssm_activation_id is defined and (ssm_activation_id | string | length) > 0
       - ssm_region is defined and (ssm_region | string | length) > 0
       - ssm_activation_code is defined and (ssm_activation_code | string | length) > 0
-      - (remo_version | default('') | length) > 0 or (remo_source | default('') | length) > 0
+      - (remo_required_host_key_policy | default('') | length) > 0
+      - >-
+        (remo_source | default('') | length) > 0
+        or ((remo_release_wheel | default({})).sha256 | default('')) is match('^[0-9a-f]{64}$')
     fail_msg: >-
       ssm_connector requires a Debian-family host plus ssm_activation_id, ssm_region,
-      ssm_activation_code and one of remo_version/remo_source — run this role through
+      ssm_activation_code and a verified CLI artifact or explicit source. Run this role through
       'remo connector enroll', not directly.
     quiet: true
   no_log: true
@@ -37,6 +40,25 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
+
+- name: Create the connector install directory
+  ansible.builtin.file:
+    path: "{{ connector_install_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install uv for the connector
+  ansible.builtin.shell: |
+    set -euo pipefail
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="{{ connector_install_dir }}/uv" sh
+  args:
+    executable: /bin/bash
+    creates: "{{ connector_install_dir }}/uv/uv"
+
+- name: Install and verify the connector's Remo CLI
+  ansible.builtin.include_tasks: install_remo.yml
 
 - name: Probe for an existing amazon-ssm-agent install
   ansible.builtin.stat:
@@ -108,46 +130,6 @@
     create_home: true
     state: present
 
-- name: Create the connector install directory
-  ansible.builtin.file:
-    path: "{{ connector_install_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Install uv for the connector
-  ansible.builtin.shell: |
-    set -euo pipefail
-    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="{{ connector_install_dir }}/uv" sh
-  args:
-    executable: /bin/bash
-    creates: "{{ connector_install_dir }}/uv/uv"
-
-- name: Probe the installed remo version
-  ansible.builtin.command:
-    cmd: "{{ connector_install_dir }}/bin/remo --version"
-  register: ssm_remo_version_probe
-  changed_when: false
-  failed_when: false
-
-- name: Install the pinned remo-cli for the connector
-  ansible.builtin.command:
-    cmd: >-
-      {{ connector_install_dir }}/uv/uv tool install --force
-      "{{ remo_source if (remo_source | default('') | length) > 0 else ('remo-cli==' ~ remo_version) }}"
-  environment:
-    UV_TOOL_DIR: "{{ connector_install_dir }}/tools"
-    UV_TOOL_BIN_DIR: "{{ connector_install_dir }}/bin"
-    UV_PYTHON_INSTALL_DIR: "{{ connector_install_dir }}/python"
-  register: ssm_remo_install
-  changed_when: true
-  # `remo --version` prints `remo X.Y.Z`; compare the whole token so 4.4.0 never
-  # matches 4.4.0rc1 or 14.4.0 by substring.
-  when: >-
-    (remo_source | default('') | length) > 0
-    or (('remo ' ~ (remo_version | default(''))) != (ssm_remo_version_probe.stdout | default('') | trim))
-
 - name: Create the connector state directory
   ansible.builtin.file:
     path: "{{ connector_state_dir }}"
@@ -197,7 +179,7 @@
     group: "{{ connector_run_as_user }}"
     mode: "0600"
 
-- name: Trust every exposed host's key from the connector's own vantage point
+- name: Verify exposed hosts from the connector before recording their keys
   ansible.builtin.include_tasks: scan_and_trust_host_key.yml
   loop: "{{ connector_exposed_hosts }}"
   loop_control:

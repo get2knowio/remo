@@ -231,10 +231,12 @@ if [[ -f "$_hash_file" ]]; then
 fi
 
 # Also check for manual rebuild request
-if [[ -f "$_project_dir/.devcontainer-rebuild" ]]; then
+_manual_rebuild="$_project_dir/.devcontainer-rebuild"
+_manual_rebuild_requested=0
+if [[ -f "$_manual_rebuild" ]]; then
     echo "Manual rebuild requested..."
     _rebuild_flag="--remove-existing-container"
-    rm -f "$_project_dir/.devcontainer-rebuild"
+    _manual_rebuild_requested=1
 fi
 
 # Register this shell, then record whether the project's container was already
@@ -252,7 +254,8 @@ sess_unlock
 
 echo "Starting devcontainer for $ZELLIJ_SESSION_NAME..."
 # shellcheck disable=SC2086  # the extra args and rebuild flag are word lists
-if ! {{ devcontainer_cli_bin }} up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} $_rebuild_flag; then
+if ! remo_prepare_runtime "{{ devcontainer_cli_bin }}" "$_project_dir" ||
+   ! "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} $_rebuild_flag; then
     echo ""
     echo "{{ devcontainer_cli_bin }} up failed. [Press any key to continue]"
     record_exec_status 1
@@ -261,6 +264,9 @@ if ! {{ devcontainer_cli_bin }} up --workspace-folder "$_project_dir" {{ devcont
 fi
 
 # Store current hash after successful start
+if [[ "$_manual_rebuild_requested" == 1 ]]; then
+    rm -f -- "$_manual_rebuild"
+fi
 echo "$_current_hash" > "$_hash_file"
 
 # remo started this container (or recreated one it already owned, on a rebuild):
@@ -289,7 +295,7 @@ fi
 
 # Run devcontainer shell (not exec, so we can stop container after)
 _exec_rc=0
-{{ devcontainer_cli_bin }} exec --workspace-folder "$_project_dir" \
+"${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$_project_dir" \
     env REMO_INSTANCE="${REMO_INSTANCE:-$(hostname)}" \
         REMO_PROJECT="$ZELLIJ_SESSION_NAME" \
     /bin/bash $_bash_flags "$_exec_cmd" || _exec_rc=$?

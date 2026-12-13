@@ -45,8 +45,9 @@ def confirm(prompt: str, default: bool = False) -> bool:
     """Ask the user for yes/no confirmation.
 
     Displays the prompt with ``[Y/n]`` when *default* is ``True`` or
-    ``[y/N]`` when *default* is ``False``.  An empty response returns
-    *default*.  Any affirmative word (yes, y, ye, yeah, yep, yup, sure,
+    ``[y/N]`` when *default* is ``False``.  A submitted blank line returns
+    *default*. End-of-input declines because no response was submitted.
+    Any affirmative word (yes, y, ye, yeah, yep, yup, sure,
     ok — case-insensitive) returns ``True``; anything else returns
     ``False``.
     """
@@ -54,7 +55,7 @@ def confirm(prompt: str, default: bool = False) -> bool:
     try:
         answer = input(f"{prompt} {suffix} ").strip().lower()
     except EOFError:
-        return default
+        return False
 
     if not answer:
         return default

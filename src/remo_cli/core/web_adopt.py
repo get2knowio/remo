@@ -59,6 +59,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -436,6 +437,7 @@ def build_adoption_payload(
     hosts: list[KnownHost],
     host_keys: dict[str, list[str]] | None = None,
     *,
+    ssm_host_keys: dict[str, list[str]] | None = None,
     allow_empty: bool = False,
     version: int = PAYLOAD_VERSION,
     base_generation: int | None = None,
@@ -462,6 +464,8 @@ def build_adoption_payload(
         "registry": [registry.known_host_to_entry(h) for h in hosts],
         "host_keys": filtered_keys,
     }
+    if ssm_host_keys:
+        payload["ssm_host_keys"] = ssm_host_keys
     if base_generation is not None:
         # v3's optimistic-concurrency precondition (023); push (v2) never
         # sends one — its unconditional apply is the force semantics.
@@ -517,14 +521,17 @@ def _parse_known_hosts_pairs(text: str) -> list[tuple[str, str]]:
     (``|1|...``) — it is ignored; only key type + material are compared.
     """
     pairs: list[tuple[str, str]] = []
+    revoked: set[tuple[str, str]] = set()
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         fields = line.split()
-        if len(fields) >= 3:
+        if fields[0] == "@revoked" and len(fields) >= 4:
+            revoked.add((fields[2], fields[3]))
+        elif not fields[0].startswith("@") and len(fields) >= 3:
             pairs.append((fields[1], fields[2]))
-    return pairs
+    return [pair for pair in pairs if pair not in revoked]
 
 
 def known_hosts_lookup_key(hostname: str, port: int = DEFAULT_SSH_PORT) -> str:
@@ -540,7 +547,9 @@ def known_hosts_lookup_key(hostname: str, port: int = DEFAULT_SSH_PORT) -> str:
     return hostname if port == DEFAULT_SSH_PORT else f"[{hostname}]:{port}"
 
 
-def _lookup_trusted_keys(lookup_key: str, known_hosts_file: Path) -> list[tuple[str, str]] | None:
+def _lookup_trusted_keys(
+    lookup_key: str, known_hosts_file: Path, *, allow_empty: bool = False
+) -> list[tuple[str, str]] | None:
     """Return trusted (type, key) pairs for *lookup_key*, or None if no record.
 
     *lookup_key* comes from :func:`known_hosts_lookup_key` — a bare hostname for
@@ -563,7 +572,28 @@ def _lookup_trusted_keys(lookup_key: str, known_hosts_file: Path) -> list[tuple[
     if result.returncode != 0:
         return None
     pairs = _parse_known_hosts_pairs(result.stdout)
-    return pairs or None
+    return pairs if pairs or allow_empty else None
+
+
+def ssm_host_key_id(host: KnownHost) -> str | None:
+    """The SSH target identity for an SSM-routed registry entry."""
+    if host.access_mode == "ssm" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", host.instance_id):
+        return host.instance_id
+    return None
+
+
+def workstation_ssm_host_keys(
+    hosts: list[KnownHost], *, known_hosts_file: Path | None = None
+) -> dict[str, list[str]]:
+    """Copy already-enrolled keys by instance ID without scanning a target."""
+    store = known_hosts_file if known_hosts_file is not None else Path.home() / ".ssh" / "known_hosts"
+    identities = {identity for host in hosts if (identity := ssm_host_key_id(host))}
+    pins = {}
+    for identity in sorted(identities):
+        pairs = _lookup_trusted_keys(identity, store, allow_empty=True)
+        if pairs is not None:
+            pins[identity] = [f"{identity} {key_type} {key}" for key_type, key in pairs]
+    return pins
 
 
 def render_fingerprint_list(lines: list[str]) -> list[str]:
@@ -1309,8 +1339,8 @@ def _process_instance(
             OUTCOME_SKIPPED_BY_DESIGN,
             detail="SSM-routed instance (AWS-managed transport)",
             remediation=(
-                "No action needed: SSM instances are excluded from host-key and "
-                "service-key push by design."
+                "Enroll the verified key under the instance ID in the workstation's "
+                "known_hosts file. Manage the service login key separately."
             ),
         )
 
@@ -2047,7 +2077,10 @@ def _push_flow(
 
     # Step 5: always PUT the full mirror (removals propagate). The workstation
     # label is informational display text for the deployment's flap marker (US5).
-    payload = build_adoption_payload(hosts, host_keys, allow_empty=True)
+    ssm_keys = workstation_ssm_host_keys(hosts)
+    payload = build_adoption_payload(
+        hosts, host_keys, allow_empty=True, ssm_host_keys=ssm_keys
+    )
     payload["workstation"] = _workstation_label()
     applied = client.put_registry(payload, allow_empty=allow_empty)
     print_success(
@@ -2079,7 +2112,9 @@ def _push_flow(
     )
     repair_put_failed = False
     if repaired:
-        payload = build_adoption_payload(hosts, host_keys, allow_empty=True)
+        payload = build_adoption_payload(
+            hosts, host_keys, allow_empty=True, ssm_host_keys=ssm_keys
+        )
         payload["workstation"] = _workstation_label()
         try:
             # `applied` is reassigned ONLY on success: the service bumps the

@@ -80,6 +80,8 @@ Choosing a project lands you in its Zellij session, inside its devcontainer
 when it has one, otherwise in your login shell in the project folder. The
 devcontainer is started by a Zellij session shell (`remo-session-shell`), not by
 a `.bashrc` block, which is why no rc file needs to change.
+Review the checkout and grant any needed [workspace trust](workspace-trust.md)
+before starting a Dev Container project.
 
 When the session ends, remo stops the devcontainer only under the rules in
 [When remo stops a project's devcontainer](../README.md#when-remo-stops-a-projects-devcontainer),

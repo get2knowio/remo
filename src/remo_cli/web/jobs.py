@@ -160,6 +160,9 @@ class CliJobRunner:
                 # service key when the entry stores no identity (core/ssh.py
                 # env seam).
                 child_env["REMO_SSH_IDENTITY_FILE"] = identity
+            known_hosts = self._settings.ssh_known_hosts_file
+            if known_hosts is not None:
+                child_env["REMO_SSH_KNOWN_HOSTS_FILE"] = known_hosts
 
             log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:

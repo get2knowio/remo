@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment
 
+from tests.unit.test_session_shell import approve_reference
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "ansible" / "roles" / "user_setup" / "templates"
 BASH = shutil.which("bash")
@@ -91,12 +93,14 @@ class Host:
             (self.bin / name).write_text(_render(template, self.projects))
             (self.bin / name).chmod(0o755)
 
-    def project(self, name: str, *, devcontainer: bool) -> Path:
+    def project(self, name: str, *, devcontainer: bool, approve: bool = True) -> Path:
         path = self.projects / name
         path.mkdir(parents=True)
         if devcontainer:
             (path / ".devcontainer").mkdir()
             (path / ".devcontainer" / "devcontainer.json").write_text("{}")
+            if approve:
+                approve_reference(self.home, path)
         return path
 
     def env(self, **extra: str) -> dict[str, str]:
@@ -129,6 +133,15 @@ class Host:
 @pytest.fixture
 def host(tmp_path: Path) -> Host:
     return Host(tmp_path)
+
+
+def test_detached_launch_refuses_unapproved_reference_workspace(host: Host) -> None:
+    host.project("alpha", devcontainer=True, approve=False)
+    result = host.launch("--project", "alpha", "--detach", "--exec", "true")
+    assert result.returncode == 1
+    assert "workspace is untrusted" in result.stderr
+    assert not any(call.startswith("devcontainer ") for call in host.calls())
+    assert "Launched detached" not in result.stdout
 
 
 @pytest.mark.parametrize("status", [1, 7, 42])

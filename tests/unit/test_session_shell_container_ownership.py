@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_session_shell import BASH, render, tool_path
+from tests.unit.test_session_shell import BASH, approve_reference, render, tool_path
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
@@ -78,6 +78,7 @@ class Host:
         index = self.home / ".local" / "state" / "remo" / "projects.tsv"
         index.parent.mkdir(parents=True)
         index.write_text(f"demo\t{self.project}\n")
+        approve_reference(self.home, self.project)
         self.state = self.home / ".local" / "state" / "remo"
 
     def _shim(self, name: str, body: str) -> None:

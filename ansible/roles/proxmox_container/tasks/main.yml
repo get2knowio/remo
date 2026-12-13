@@ -317,6 +317,24 @@
         pct exec {{ proxmox_container_vmid }} -- ip addr
   when: ssh_wait_result.failed | default(false)
 
+- name: Read the container SSH public key over the Proxmox management connection
+  ansible.builtin.command:
+    argv:
+      - pct
+      - exec
+      - "{{ proxmox_container_vmid | string }}"
+      - --
+      - cat
+      - /etc/ssh/ssh_host_ed25519_key.pub
+  register: proxmox_verified_ssh_host_key
+  changed_when: false
+
+- name: Enroll the Proxmox container SSH identity before configuring it
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/enroll_verified_ssh_key.yml"
+  vars:
+    remo_verified_ssh_host: "{{ proxmox_container_ip }}"
+    remo_verified_ssh_key: "{{ proxmox_verified_ssh_host_key.stdout | default('') | trim }}"
+
 # ---------------------------------------------------------------------------
 # Register the container in the in-memory inventory for play 2.
 # ---------------------------------------------------------------------------
@@ -326,7 +344,6 @@
     ansible_host: "{{ proxmox_container_ip }}"
     ansible_user: "{{ proxmox_container_ssh_user }}"
     ansible_ssh_private_key_file: "{{ proxmox_container_ssh_private_key | expanduser }}"
-    ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
     ansible_python_interpreter: /usr/bin/python3
     groups:
       - proxmox_containers

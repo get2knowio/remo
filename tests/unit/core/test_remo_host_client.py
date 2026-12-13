@@ -9,6 +9,7 @@ isolation.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 
 import pytest
@@ -1281,18 +1282,20 @@ class TestPreValidation:
             start_project_rebuild(SSH_PREFIX, project)
         mock_run.assert_not_called()
 
-    @pytest.mark.parametrize("project", ["my project", "café", "$(whoami)"])
+    @pytest.mark.parametrize("project", ["my project", "café", "Olivia's project"])
     def test_listable_project_names_accepted_for_delete_and_rebuild(self, mocker, project):
-        """Delete/rebuild targets use the SHARED project-name contract
-        (core/validation.validate_project_name — the checks discovery/attach
-        and the host-side bash validator apply), so any project the console
-        can list is also deletable/rebuildable; the argv is shlex-joined, so
-        spaces/Unicode/metacharacters cost no shell safety. Regression for
-        the stricter charset that 400-rejected real project directories."""
+        """Existing project names survive the transport's shell parsing."""
         mock_run = mocker.patch("remo_cli.core.remo_host_client.subprocess.run")
-        mock_run.return_value = _completed(0, stdout=json.dumps({"protocol_version": 1}).encode())
+        mock_run.return_value = _completed(0, stdout=json.dumps(JOB_REF_JSON).encode())
+
         delete_project(SSH_PREFIX, project)
-        assert mock_run.called
+        start_project_rebuild(SSH_PREFIX, project)
+
+        for call, verb in zip(mock_run.call_args_list, ("delete", "rebuild"), strict=True):
+            remote_words = call.args[0][len(SSH_PREFIX) + 1 :]
+            assert shlex.split(" ".join(remote_words)) == [
+                "remo-host", "projects", verb, "--project", project, "--json",
+            ]
 
     @pytest.mark.parametrize(
         "job_id",

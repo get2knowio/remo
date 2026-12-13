@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import asdict
 
 import remo_cli
 from remo_cli.core.ansible_runner import run_playbook
@@ -29,6 +30,7 @@ from remo_cli.core.connector import (
     DOCUMENT_VERSION,
     LAUNCHER_PATH,
     RUN_AS_USER_DEFAULT,
+    SSH_HOST_KEY_POLICY,
     ConnectorRefusal,
     ErrorCode,
     connector_attach_argv,
@@ -44,6 +46,7 @@ from remo_cli.core.known_hosts import get_known_hosts
 from remo_cli.core.registry import RegistryError, known_host_to_entry
 from remo_cli.core.ssh import build_ssh_base_cmd, build_ssh_opts
 from remo_cli.core.validation import validate_project_name, validate_region
+from remo_cli.core.version import ReleaseLookupError, get_release_cli_wheel
 from remo_cli.models.host import KnownHost
 
 #: The Session-Manager-assigned user a session runs as when the account
@@ -368,6 +371,15 @@ def enroll(
         exposed_hosts.append(entry)
 
     resolved_remo_version = remo_version or (None if remo_source else remo_cli.__version__)
+    release_wheel = None
+    if resolved_remo_version is not None:
+        try:
+            release_wheel = get_release_cli_wheel(resolved_remo_version)
+        except ReleaseLookupError as exc:
+            raise PreconditionError(
+                f"Cannot verify the connector's Remo {resolved_remo_version} release. "
+                f"{exc}. Choose a manifest-backed release or use --remo-source for testing."
+            ) from exc
 
     conn = _connection_vars(connector_host)
     registry_json = build_connector_registry_json(exposed_hosts, name)
@@ -403,10 +415,13 @@ def enroll(
             "connector_exposures": exposures_payload,
             "connector_registry_json": registry_json,
             "connector_exposed_hosts": exposed_hosts_payload,
+            "remo_required_host_key_policy": SSH_HOST_KEY_POLICY,
         }
         payload.update(_connection_extra_vars(conn))
         if remo_source:
             payload["remo_source"] = remo_source
+        elif release_wheel is not None:
+            payload["remo_release_wheel"] = asdict(release_wheel)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh)
 

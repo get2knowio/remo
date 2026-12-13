@@ -44,6 +44,8 @@ def test_ssm_host_gets_the_ec2_proxy_command(ssm_host):
     assert target == "remo@i-0abc123def"
     assert "aws ssm start-session --region us-west-2" in combined
     assert "--document-name AWS-StartSSHSession" in combined
+    assert "StrictHostKeyChecking=yes" in opts
+    assert "UserKnownHostsFile=/dev/null" not in opts
 
 
 def test_aws_profile_in_proxy_command(ssm_host, monkeypatch):

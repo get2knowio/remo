@@ -188,12 +188,12 @@ class TestConfirm:
         monkeypatch.setattr("builtins.input", raise_eof)
         assert confirm("Continue?", default=False) is False
 
-    def test_eoferror_returns_default_true(self, monkeypatch):
+    def test_eoferror_declines_even_when_enter_would_accept(self, monkeypatch):
         def raise_eof(_):
             raise EOFError
 
         monkeypatch.setattr("builtins.input", raise_eof)
-        assert confirm("Continue?", default=True) is True
+        assert confirm("Continue?", default=True) is False
 
     def test_prompt_suffix_default_false(self, monkeypatch):
         prompts_seen = []

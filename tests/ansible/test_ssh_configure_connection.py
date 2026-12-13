@@ -82,6 +82,50 @@ class TestConnectionMapping:
             "the assert in play 1 must fail loudly instead"
         )
 
+    def test_default_port_preserves_open_ssh_alias_settings(
+        self, add_host_args: dict[str, Any]
+    ) -> None:
+        assert "!= 22 else omit" in add_host_args["ansible_port"]
+
+    @pytest.mark.parametrize(("port", "expected"), [(None, "ssh dev@dev-alias"), (2222, "ssh -p 2222 dev@dev-alias")])
+    def test_connection_guidance_renders_alias_or_explicit_port(
+        self, plays: list[dict[str, Any]], port: int | None, expected: str
+    ) -> None:
+        from jinja2 import Environment, StrictUndefined
+        from shlex import quote
+
+        play = plays[1]
+        environment = Environment(undefined=StrictUndefined)
+        environment.filters["quote"] = quote
+        values: dict[str, str | int] = {
+            "ansible_host": "dev-alias",
+            "ansible_user": "dev",
+            "remo_user": "dev",
+            "dev_workspace_dir": "/workspace",
+            "nodejs_version": "22",
+        }
+        if port is not None:
+            values["ansible_port"] = port
+        connect = environment.from_string(play["vars"]["remo_ssh_connect_example"]).render(**values)
+        values["remo_ssh_connect_example"] = connect
+        python_task = next(task for task in play["pre_tasks"] if "host has no Python" in task["name"])
+        reboot_task = next(task for task in play["post_tasks"] if task["name"].startswith("Reboot pending"))
+        completion_task = next(task for task in play["post_tasks"] if task["name"] == "Display completion message")
+        for template in (
+            python_task["ansible.builtin.fail"]["msg"],
+            reboot_task["ansible.builtin.debug"]["msg"],
+            completion_task["ansible.builtin.debug"]["msg"],
+        ):
+            rendered = environment.from_string(template).render(**values)
+            assert expected in " ".join(rendered.split())
+
+    def test_adopted_job_trust_store_is_an_ssh_option(
+        self, add_host_args: dict[str, Any]
+    ) -> None:
+        common_args = add_host_args["ansible_ssh_common_args"]
+        assert "UserKnownHostsFile=" in common_args
+        assert "remo_ssh_known_hosts_file" in common_args
+
     def test_identity_omits_rather_than_guessing_a_key(
         self, add_host_args: dict[str, Any]
     ) -> None:
