@@ -70,6 +70,7 @@ TARGET_MAX_CHARS = 1000
 PROJECT_MAX_BYTES = 255
 LAUNCHER_PATH = "/opt/remo-connector/bin/remo"
 INSTALL_DIR = "/opt/remo-connector"
+SSH_HOST_KEY_POLICY = "verified-ed25519-v1"
 STATE_DIR_DEFAULT = "/var/lib/remo-connector"
 STATE_DIR_ENV = "REMO_CONNECTOR_STATE_DIR"
 RUN_AS_USER_DEFAULT = "remo-connector"

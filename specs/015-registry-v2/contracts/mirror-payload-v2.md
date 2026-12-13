@@ -32,7 +32,11 @@ Response gains one field:
 ```
 
 - `registry` entries use the exact `hostEntry` schema from [registry-file-v2.md](registry-file-v2.md) — no overloaded fields on the wire (FR-020).
-- `host_keys` semantics unchanged: keys must reference registry entries; entries with `access: "ssm"` MUST NOT have host keys (both ends enforce, as today).
+- `host_keys` remains keyed by direct-access registry names. SSM records
+  belong in the optional `ssm_host_keys` map, keyed by SSH instance ID.
+  A pin must name exactly that instance ID. For retained SSM instances,
+  an omitted entry preserves the service's pin and an explicit empty list
+  clears it. Older workstations can push a registry without the new map.
 - Validation is all-or-nothing before any write, as today. The colon/newline field checks that existed to protect the legacy line format are replaced by the v2 validation rules (V2–V6); the newline/control-character ban stays.
 
 ### v1 payload (accepted for backward compatibility, FR-022)

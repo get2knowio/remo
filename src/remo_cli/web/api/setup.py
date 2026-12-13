@@ -53,7 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from remo_cli.core import registry
 from remo_cli.core.config import get_known_hosts_path
-from remo_cli.core.web_adopt import known_hosts_lookup_key
+from remo_cli.core.web_adopt import known_hosts_lookup_key, ssm_host_key_id
 from remo_cli.models.host import KnownHost
 from remo_cli.web import check as web_check
 from remo_cli.web.api.gating import dormant
@@ -202,6 +202,7 @@ class AdoptionPayloadV2In(BaseModel):
     version: int
     registry: list[RegistryEntryV2In]
     host_keys: dict[str, list[str]] = Field(default_factory=dict)
+    ssm_host_keys: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class AdoptionPayloadV3In(AdoptionPayloadV2In):
@@ -396,11 +397,33 @@ def _validate_host_keys(
     return None
 
 
+def _validate_ssm_host_keys(
+    hosts: list[KnownHost], pins: dict[str, list[str]]
+) -> str | None:
+    identities = {ssm_host_key_id(host) for host in hosts}
+    for identity, lines in pins.items():
+        if identity not in identities:
+            return "ssm_host_keys must reference an SSM instance ID in the registry"
+        for line in lines:
+            fields = line.split()
+            if (
+                "\n" in line
+                or "\r" in line
+                or not fields
+                or fields[0] != identity
+                or _known_hosts_line_error(line) is not None
+            ):
+                return "ssm_host_keys must contain a plain known_hosts line for its instance ID"
+    return None
+
+
 def _apply_payload(
     hosts: list[KnownHost],
     host_keys: dict[str, list[str]],
     settings: WebSettings,
     workstation: str,
+    *,
+    ssm_host_keys: dict[str, list[str]],
 ) -> int | None:
     """Ordered, crash-convergent apply (contracts/mirror-payload-v2.md §3):
 
@@ -424,6 +447,22 @@ def _apply_payload(
 
     identity_dir = settings.web_identity_dir
     identity_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    incoming_ids = {identity for host in hosts if (identity := ssm_host_key_id(host))}
+    if incoming_ids.difference(ssm_host_keys):
+        previous_ids = {
+            ssm_host_key_id(host) for host in registry.read_registry(readonly=True).hosts
+        }
+        preserve = incoming_ids.intersection(previous_ids).difference(ssm_host_keys)
+        try:
+            previous_lines = settings.service_known_hosts_path.read_text().splitlines()
+        except FileNotFoundError:
+            previous_lines = []
+        for line in previous_lines:
+            fields = line.split()
+            if fields and fields[0] in preserve and _known_hosts_line_error(line) is None:
+                known_hosts_lines.append(line)
+    for lines in ssm_host_keys.values():
+        known_hosts_lines.extend(line.strip() for line in lines)
     _write_lines_atomically(settings.service_known_hosts_path, known_hosts_lines)
 
     registry.replace_registry(hosts, allow_empty=True)
@@ -583,6 +622,7 @@ def put_registry(
         return _unsupported_payload_version(version)
 
     base_generation: int | None = None
+    ssm_host_keys: dict[str, list[str]] = {}
     try:
         if version == 1:
             payload_v1 = AdoptionPayloadV1In.model_validate(body)
@@ -592,10 +632,12 @@ def put_registry(
             payload_v2 = AdoptionPayloadV2In.model_validate(body)
             hosts, error = _map_v2_entries(payload_v2.registry)
             host_keys = payload_v2.host_keys
+            ssm_host_keys = payload_v2.ssm_host_keys
         else:
             payload_v3 = AdoptionPayloadV3In.model_validate(body)
             hosts, error = _map_v2_entries(payload_v3.registry)
             host_keys = payload_v3.host_keys
+            ssm_host_keys = payload_v3.ssm_host_keys
             base_generation = payload_v3.base_generation
     except ValidationError as exc:
         detail = "; ".join(
@@ -615,7 +657,9 @@ def put_registry(
     except registry.RegistryValidationError as exc:
         return _invalid_payload(str(exc))
 
-    host_keys_error = _validate_host_keys(hosts, host_keys)
+    host_keys_error = _validate_host_keys(hosts, host_keys) or _validate_ssm_host_keys(
+        hosts, ssm_host_keys
+    )
     if host_keys_error is not None:
         return _invalid_payload(host_keys_error)
 
@@ -647,7 +691,9 @@ def put_registry(
                     },
                 )
         try:
-            mirror_generation = _apply_payload(hosts, host_keys, settings, workstation)
+            mirror_generation = _apply_payload(
+                hosts, host_keys, settings, workstation, ssm_host_keys=ssm_host_keys
+            )
         except (OSError, registry.RegistryError) as exc:
             # OSError: a filesystem write failed. RegistryError: a lock timeout
             # (RegistryBusyError) or an unreadable/newer-version registry.json on
@@ -656,16 +702,17 @@ def put_registry(
             logger.error("registry apply failed: %s", exc)
             raise HTTPException(status_code=500, detail="failed to apply registry") from exc
 
+    uploaded_key_count = len(host_keys) + sum(bool(lines) for lines in ssm_host_keys.values())
     logger.info(
         "adoption mirror applied (payload v%d): %d registry entries, %d instances with host keys",
         version,
         len(hosts),
-        len(host_keys),
+        uploaded_key_count,
     )
     return RegistryApplyResponse(
         applied=True,
         registry_instances=len(hosts),
-        host_key_instances=len(host_keys),
+        host_key_instances=uploaded_key_count,
         mirror_generation=mirror_generation,
     )
 

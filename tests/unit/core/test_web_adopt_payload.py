@@ -7,6 +7,7 @@ guarantee (FR-007), and the is_direct_access classification.
 """
 
 import json
+from subprocess import CompletedProcess
 
 import pytest
 
@@ -15,6 +16,7 @@ from remo_cli.core.web_adopt import (
     EmptyRegistryError,
     build_adoption_payload,
     is_direct_access,
+    workstation_ssm_host_keys,
 )
 from remo_cli.models.host import KnownHost
 
@@ -139,6 +141,25 @@ class TestHostKeysFiltering:
         assert payload["host_keys"] == {"node1/dev": [HOST_KEY_LINE]}
         # ...but the SSM entry itself is still mirrored in the registry.
         assert any(e["name"] == "devbox-ssm" for e in payload["registry"])
+
+    @pytest.mark.parametrize("revoked", [False, True])
+    def test_ssm_payload_uses_workstation_pins_by_instance_id(self, monkeypatch, tmp_path, revoked):
+        store = tmp_path / "known_hosts"
+        store.touch()
+        identity = "i-0abc123def"
+        line = f"{identity} " + HOST_KEY_LINE.split(maxsplit=1)[1]
+
+        def lookup(argv, **kwargs):
+            assert argv == ["ssh-keygen", "-F", identity, "-f", str(store)]
+            lines = f"{line}\n@revoked {line}\n" if revoked else line
+            return CompletedProcess(argv, 0, stdout=lines)
+
+        monkeypatch.setattr("remo_cli.core.web_adopt.subprocess.run", lookup)
+        hosts = _sample_hosts()
+        pins = workstation_ssm_host_keys(hosts, known_hosts_file=store)
+        payload = build_adoption_payload(hosts, ssm_host_keys=pins)
+        assert payload["ssm_host_keys"] == {identity: [] if revoked else [line]}
+        assert not payload["host_keys"]
 
     def test_keys_for_names_absent_from_registry_are_dropped(self):
         hosts = _sample_hosts()

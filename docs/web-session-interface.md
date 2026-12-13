@@ -741,7 +741,7 @@ remediation where applicable:
 | `unchanged` | The instance matches the push cache from the last successful push — keyscan/authorization skipped, cached host-key lines reused. (Never appears on the very first push; `--force` bypasses it.) |
 | `repaired` | The instance was skipped as `unchanged`, service-side verification then reported `auth_failed` for it, and the push re-keyscanned and re-authorized it. The service key had gone missing host-side; no action needed. |
 | `skipped_unreachable` | Keyscan failed or timed out — instance down or unreachable from the workstation. Not fatal; re-run push when it's back. |
-| `skipped_by_design` | SSM-routed instance (AWS-managed transport). No action needed — SSM instances are excluded from host-key and service-key push by design; see [Credentials and SSM](#credentials-and-ssm). |
+| `skipped_by_design` | SSM-routed instance. Push can carry its verified workstation host pins. The operator manages the login key separately. See [Credentials and SSM](#credentials-and-ssm). |
 | `skipped_no_trust` | Your workstation has no trusted host-key record and the run was non-interactive (`--yes`), so nothing was pushed. Interactively, you're prompted to confirm the SHA256 fingerprint instead — confirming also records the key in your own `~/.ssh/known_hosts`, which the authorization step immediately needs. |
 | `security_flagged` | **The scanned host key does not match your workstation's trusted record.** Rendered prominently as a potential MITM warning; nothing is pushed for that instance and the rest of the run continues. Investigate before trusting; if the instance was legitimately rebuilt, `ssh-keygen -R <host>`, reconnect once to re-trust it, then re-run the push. |
 
@@ -1014,11 +1014,13 @@ is the authoritative two-sided view.
   example, commented out by default — uncomment it if you have any SSM-routed instances registered).
   Discovery and terminal attachment both follow this same SSM route.
 
-**SSM and adoption**: SSM-routed instances are excluded from adoption's host-key push and service-key
-authorization by design (`skipped_by_design` in the adopt summary) — their transport is AWS-managed,
-not SSH-key-trust-managed. They still appear in the pushed registry mirror, but reaching them from
-the service keeps requiring this same AWS credential-mount path, which is unchanged by the adoption
-feature.
+**SSM and adoption**. Verify the SSH host key through an authenticated AWS
+management channel and enroll it under the instance ID in the workstation's
+`~/.ssh/known_hosts`. A push or sync copies those enrolled pins to the service.
+Later pushes keep the pins for retained instance IDs when the workstation
+has no matching record. An explicit workstation revocation or verified
+replacement updates the service's pins. The operator still supplies the AWS
+credentials and authorizes the login key separately.
 
 `remo web check` (see [Troubleshooting](#troubleshooting)) only requires and checks `aws_cli`/
 `ssm_plugin` executables when at least one registered instance actually uses SSM access — it reads the

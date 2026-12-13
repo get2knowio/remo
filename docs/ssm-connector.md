@@ -192,9 +192,15 @@ connector. If you reach the connector through a NAT or port-forward (say
 itself; register the host with its real local port, or wait for the
 `--self-port` follow-up tracked in the manual-gate issue (#207).
 
-`--remo-version` pins a specific released `remo-cli`; `--remo-source` installs
-from a PEP 508 / git spec instead (Constitution IX Tier 1 testing) and is
-mutually exclusive with `--remo-version`.
+`--remo-version` selects an exact GitHub release. Enrollment checks the
+release manifest, verifies the wheel checksum, and checks the candidate's
+host-key policy before replacing the connector CLI. It checks the installed
+policy again before writing enrollment state. An older installation with
+the same version string still needs to pass these checks.
+
+For an unreleased build, use `--remo-source` with an explicit PEP 508 or Git
+source. It still has to provide the required host-key policy. The options
+are mutually exclusive.
 
 ### Status and revocation
 

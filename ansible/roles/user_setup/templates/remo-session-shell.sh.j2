@@ -231,10 +231,12 @@ if [[ -f "$_hash_file" ]]; then
 fi
 
 # Also check for manual rebuild request
-if [[ -f "$_project_dir/.devcontainer-rebuild" ]]; then
+_manual_rebuild="$_project_dir/.devcontainer-rebuild"
+_manual_rebuild_requested=0
+if [[ -f "$_manual_rebuild" ]]; then
     echo "Manual rebuild requested..."
     _rebuild_flag="--remove-existing-container"
-    rm -f "$_project_dir/.devcontainer-rebuild"
+    _manual_rebuild_requested=1
 fi
 
 # Register this shell, then record whether the project's container was already
@@ -262,6 +264,9 @@ if ! remo_prepare_runtime "{{ devcontainer_cli_bin }}" "$_project_dir" ||
 fi
 
 # Store current hash after successful start
+if [[ "$_manual_rebuild_requested" == 1 ]]; then
+    rm -f -- "$_manual_rebuild"
+fi
 echo "$_current_hash" > "$_hash_file"
 
 # remo started this container (or recreated one it already owned, on a rebuild):

@@ -10,11 +10,41 @@ from unittest.mock import MagicMock
 import pytest
 
 from remo_cli.core.version import (
+    ReleaseLookupError,
     _parse_version,
     check_for_updates_passive,
     get_current_version,
+    get_release_cli_wheel,
     version_is_newer,
 )
+
+
+@pytest.mark.parametrize(
+    ("version", "tag", "channel"),
+    [("5.0.0", "v5.0.0", "stable"), ("5.0.0rc1", "rc-5.0.0rc1", "prerelease")],
+)
+def test_get_release_cli_wheel_requires_the_exact_manifest(monkeypatch, version, tag, channel):
+    filename = f"remo_cli-{version}-py3-none-any.whl"
+    prefix = f"https://github.com/get2knowio/remo/releases/download/{tag}/"
+    component = {
+        "name": "remo-cli", "dist": "remo-cli", "kind": "cli", "version": version,
+        "file": filename, "url": prefix + filename, "sha256": "a" * 64,
+    }
+    manifest = {
+        "format": 1, "repo": "get2knowio/remo", "release": version, "tag": tag,
+        "channel": channel, "components": [component],
+    }
+
+    def get_json(url):
+        assert url == prefix + "manifest.json"
+        return manifest
+
+    monkeypatch.setattr("remo_cli.core.version._github_json", get_json)
+    wheel = get_release_cli_wheel(version)
+    assert (wheel.filename, wheel.url, wheel.sha256) == (filename, prefix + filename, "a" * 64)
+    component["sha256"] = ""
+    with pytest.raises(ReleaseLookupError, match="invalid Remo CLI wheel"):
+        get_release_cli_wheel(version)
 
 
 class TestParseVersion:

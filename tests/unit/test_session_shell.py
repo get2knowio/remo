@@ -277,6 +277,24 @@ def test_manual_rebuild_flag_file_is_consumed(session: Session, tmp_path: Path) 
     assert not (proj / ".devcontainer-rebuild").exists()
 
 
+def test_rebuild_request_survives_a_trust_refusal(session: Session, tmp_path: Path) -> None:
+    proj = tmp_path / "demo"
+    session.project(proj, devcontainer=True, approve=False)
+    marker = proj / ".devcontainer-rebuild"
+    marker.touch()
+
+    refused = session.run("demo")
+    assert refused.returncode == 1
+    assert marker.exists()
+    assert not any(call.startswith("devcontainer up") for call in session.calls())
+
+    approve_reference(session.home, proj)
+    accepted = session.run("demo")
+    assert accepted.returncode == 0, accepted.stderr
+    assert "--remove-existing-container" in _up(session)
+    assert not marker.exists()
+
+
 def test_hash_uses_shasum_when_sha256sum_is_absent(tmp_path: Path) -> None:
     mac = Session(tmp_path, sha="shasum")
     # sha256sum must really be unavailable on this PATH
