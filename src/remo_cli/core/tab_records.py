@@ -9,7 +9,10 @@ so callers can warn and carry on connecting.
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+import re
 import secrets
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -68,6 +71,29 @@ def _lock() -> Iterator[None]:
         except OSError as e:
             raise TabRecordError(f"cannot open the tab record lock: {e}") from e
         yield
+
+
+@contextmanager
+def attachment_lock(key: str) -> Iterator[None]:
+    """One interactive attachment per workstation tab, including receipt reconciliation."""
+    if re.fullmatch(r"[0-9a-f]{32}", key) is None:
+        raise TabRecordError("invalid tab identity")
+    lock_dir = get_remo_home() / "tab-attachments"
+    try:
+        lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(lock_dir / key, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError as error:
+        raise TabRecordError(f"cannot lock this tab's connection: {error}") from error
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise TabRecordError("this tab already has a Remo connection") from error
+        except OSError as error:
+            raise TabRecordError(f"cannot lock this tab's connection: {error}") from error
+        yield
+    finally:
+        os.close(fd)
 
 
 def get_secret() -> bytes:

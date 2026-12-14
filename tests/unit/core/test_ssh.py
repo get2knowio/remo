@@ -575,3 +575,58 @@ class TestShellConnectTabKey:
         assert "-tt" in argv
         assert any("project-launch" in a and "A" in a for a in argv)
         assert run.call_args.kwargs["env"]["REMO_TAB_KEY"] == "f" * 32
+
+    @pytest.mark.parametrize(
+        ("status", "receipt_status", "recorded"), [(255, 0, True), (255, 1, False), (4, 0, False)]
+    )
+    def test_terminal_selection_records_only_confirmed_receipt(
+        self, run, hetzner_host, status, receipt_status, recorded, monkeypatch, tmp_path
+    ):
+        from remo_cli.core.ssh import shell_connect
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        callback = MagicMock()
+        run.side_effect = [MagicMock(returncode=status), MagicMock(returncode=receipt_status)]
+        assert shell_connect(
+            hetzner_host, [], True, project="A", terminal="main",
+            tab_key="f" * 32, on_connect=callback,
+        ) == status
+        assert callback.called is recorded
+        interactive = run.call_args_list[0].args[0][-1]
+        token = interactive.rsplit("--receipt ", 1)[1]
+        if status == 4:
+            assert run.call_count == 1
+        else:
+            control = run.call_args_list[1]
+            assert "--check-receipt " + token in control.args[0][-1]
+            assert "-tt" not in control.args[0]
+            assert control.kwargs["timeout"] == 5
+
+    def test_tab_attachment_lock_remains_held_during_receipt(
+        self, run, hetzner_host, monkeypatch, tmp_path
+    ):
+        from remo_cli.core.ssh import shell_connect
+        from remo_cli.core.tab_records import TabRecordError, attachment_lock
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        key = "a" * 32
+
+        def probe(*args, **kwargs):
+            # A separate file descriptor in the same process, just as an
+            # overlapping CLI process, cannot acquire this tab during proof.
+            with pytest.raises(TabRecordError, match="already has"):
+                with attachment_lock(key):
+                    pytest.fail("overlapping attach acquired the same tab")
+            with attachment_lock("b" * 32):
+                pass  # A distinct tab is independent.
+            return MagicMock(returncode=0 if kwargs.get("timeout") else 255)
+
+        run.side_effect = probe
+        callback = MagicMock()
+        assert shell_connect(
+            hetzner_host, [], True, project="A", terminal="main",
+            tab_key=key, on_connect=callback,
+        ) == 255
+        callback.assert_called_once()
+        with attachment_lock(key):
+            pass

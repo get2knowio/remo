@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
 import sys
 import termios
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +23,7 @@ from remo_cli.core.known_hosts import (
 from remo_cli.core.errors import PreconditionError
 from remo_cli.core.host_access import SSH_MENU_COMMAND, TUNNEL_REFUSAL, get_host_access
 from remo_cli.core.output import print_info
+from remo_cli.core.tab_records import TabRecordError, attachment_lock
 from remo_cli.core.picker import pick_environment
 from remo_cli.core.validation import validate_port, validate_project_name
 from remo_cli.models.host import KnownHost
@@ -541,6 +544,7 @@ def build_project_launch_remote_cmd(
     *,
     new: bool = False,
     terminal: str | None = None,
+    receipt: str | None = None,
 ) -> str:
     """Build the remote command string passed to ``ssh`` for project-launch.
 
@@ -577,6 +581,8 @@ def build_project_launch_remote_cmd(
         parts.append("--new")
     if terminal is not None:
         parts.extend(("--terminal", shlex.quote(terminal)))
+    if receipt is not None:
+        parts.extend(("--receipt", shlex.quote(receipt)))
     return " ".join(parts)
 
 
@@ -707,6 +713,7 @@ def shell_connect(
         # A host without `AcceptEnv REMO_TAB_KEY` drops this silently (FR-005).
         extra_opts += ["-o", "SendEnv=REMO_TAB_KEY"]
 
+    receipt = secrets.token_hex(16) if terminal is not None and on_connect is not None else None
     remote_cmd: str | None = None
     if use_project_launch:
         assert project is not None  # narrowed by use_project_launch
@@ -714,7 +721,7 @@ def shell_connect(
         # (T059) before shlex.quote(), so a malicious/malformed name is
         # rejected here with a clear SystemExit rather than reaching ssh.
         remote_cmd = build_project_launch_remote_cmd(
-            project, detach, exec_cmd, new=new, terminal=terminal
+            project, detach, exec_cmd, new=new, terminal=terminal, receipt=receipt
         )
     explicit_menu = (
         remote_cmd is None and access.remote and menu_command and not use_project_launch
@@ -729,57 +736,82 @@ def shell_connect(
     )
     run_env = access.env(host, tab_key=tab_key)
 
-    # Every refusal above has had its chance; the connection is now being
-    # attempted (issue #248).
-    if on_connect is not None:
-        on_connect()
-
-    # ------------------------------------------------------------------
-    # Auto-open browser for first tunnel
-    # ------------------------------------------------------------------
-    if parsed_tunnels and not no_open:
-        first_local = parsed_tunnels[0][0]
-        opener = shutil.which("xdg-open") or shutil.which("open")
-        if opener:
-            subprocess.Popen(
-                [opener, f"http://localhost:{first_local}"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-    # ------------------------------------------------------------------
-    # Execute SSH session with terminal reset on exit
-    # ------------------------------------------------------------------
-    saved_attrs = None
+    # Serialize the remote and workstation writes for the same real tab.
+    # Distinct tab keys use distinct lock files and do not serialize.
+    guard = attachment_lock(tab_key) if tab_key is not None else nullcontext()
     try:
-        saved_attrs = termios.tcgetattr(sys.stdin.fileno())
-    except termios.error:
-        pass
+        with guard:
+            # Every refusal above has had its chance; the connection is now being
+            # attempted (issue #248).
+            if on_connect is not None and terminal is None:
+                on_connect()
 
-    returncode: int | None = None
-    try:
-        if run_env is None:
-            completed = subprocess.run(ssh_cmd)
-        else:
-            # Per-call env, never a mutation of os.environ.
-            completed = subprocess.run(ssh_cmd, env=run_env)
-        # Returned for every host; the caller (cli/shell.py) acts on it only
-        # for --exec, where it is the command's own status (#279) — over ssh
-        # that is the remote project-launch's exit, or 255 for ssh itself.
-        status = getattr(completed, "returncode", None)
-        if isinstance(status, int):
-            returncode = status
-    except KeyboardInterrupt:
-        pass
-    except FileNotFoundError as e:
-        if access.remote:
-            raise
-        # The bash recorded by `remo local setup` can vanish (uninstalled, a
-        # moved Homebrew prefix): say what to run, never a traceback.
-        raise PreconditionError(
-            f"the bash recorded by remo local setup ({ssh_cmd[0]}) is no longer "
-            "available — re-run: remo local setup"
-        ) from e
-    finally:
-        reset_terminal(saved_attrs)
-    return returncode
+            # ------------------------------------------------------------------
+            # Auto-open browser for first tunnel
+            # ------------------------------------------------------------------
+            if parsed_tunnels and not no_open:
+                first_local = parsed_tunnels[0][0]
+                opener = shutil.which("xdg-open") or shutil.which("open")
+                if opener:
+                    subprocess.Popen(
+                        [opener, f"http://localhost:{first_local}"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+
+            # ------------------------------------------------------------------
+            # Execute SSH session with terminal reset on exit
+            # ------------------------------------------------------------------
+            saved_attrs = None
+            try:
+                saved_attrs = termios.tcgetattr(sys.stdin.fileno())
+            except termios.error:
+                pass
+
+            returncode: int | None = None
+            try:
+                if run_env is None:
+                    completed = subprocess.run(ssh_cmd)
+                else:
+                    # Per-call env, never a mutation of os.environ.
+                    completed = subprocess.run(ssh_cmd, env=run_env)
+                # Returned for every host; the caller (cli/shell.py) acts on it only
+                # for --exec, where it is the command's own status (#279) — over ssh
+                # that is the remote project-launch's exit, or 255 for ssh itself.
+                status = getattr(completed, "returncode", None)
+                if isinstance(status, int):
+                    returncode = status
+            except KeyboardInterrupt:
+                pass
+            except FileNotFoundError as e:
+                if access.remote:
+                    raise
+                # The bash recorded by `remo local setup` can vanish (uninstalled, a
+                # moved Homebrew prefix): say what to run, never a traceback.
+                raise PreconditionError(
+                    f"the bash recorded by remo local setup ({ssh_cmd[0]}) is no longer "
+                    "available — re-run: remo local setup"
+                ) from e
+            finally:
+                reset_terminal(saved_attrs)
+            if receipt is not None and returncode != 4 and on_connect is not None:
+                assert project is not None
+                command = (
+                    f"~/.local/bin/project-launch --project {shlex.quote(project)} "
+                    f"--check-receipt {receipt}"
+                )
+                control_opts = ["-o", "BatchMode=yes", "-o", "SendEnv=REMO_TAB_KEY"] if access.remote else []
+                control = access.interactive_argv(host, command, tty=False, extra_opts=control_opts)
+                try:
+                    proof = subprocess.run(
+                        control, env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=5,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass  # Preserve the preceding confirmed route if the host is unavailable.
+                else:
+                    if proof.returncode == 0:
+                        on_connect()
+            return returncode
+    except TabRecordError as error:
+        raise PreconditionError(str(error)) from error

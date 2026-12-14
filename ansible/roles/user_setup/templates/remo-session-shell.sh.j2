@@ -41,11 +41,15 @@ _project=""
 _exec_cmd=""
 _new=false
 _terminal=""
+_receipt=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --project) _project="${2:-}"; shift 2 ;;
         --exec) _exec_cmd="${2:-}"; shift 2 ;;
         --new) _new=true; shift ;;
+        --receipt)
+            [[ "${2:-}" =~ ^[0-9a-f]{32}$ ]] || exit 2
+            _receipt="$2"; shift 2 ;;
         --terminal)
             [[ -n "${2:-}" ]] || { echo "remo-session-shell: --terminal requires a number or name" >&2; exit 2; }
             _terminal="$2"; shift 2
@@ -85,6 +89,7 @@ _mouse="$(remo_mouse_args)"
 _view+=(view)
 $_new && _view+=(--new)
 [[ -z "$_terminal" ]] || _view+=(--terminal "$_terminal")
+[[ -z "$_receipt" ]] || _view+=(--receipt "$_receipt")
 [[ -z "$_exec_cmd" ]] || _view+=(--exec "$_exec_cmd")
 
 # A project without a devcontainer keeps its terminals on the host.

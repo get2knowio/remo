@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import signal
 import shutil
 import stat
 import subprocess
@@ -784,3 +785,24 @@ def test_a_killed_server_is_reported_and_terminal_1_is_created_again(term: Term)
     assert "ended with their tmux server" in r.stderr
     assert term.lines() == ["1"]
     term.kill()
+
+
+def test_terminal_selection_receipt_proves_live_attach_and_is_single_use() -> None:
+    with short_dir() as root:
+        term = Term(root)
+        assert term.run("new").returncode == 0
+        missing = "a" * 32
+        assert term.run("view", "--terminal", "absent", "--receipt", missing).returncode == 4
+        assert term.run("check-receipt", missing).returncode == 1
+        receipt = "b" * 32
+        viewer = term.viewer("view", "--terminal", "1", "--receipt", receipt)
+        try:
+            wait_for(lambda: bool(list(term.sockdir.glob("*.receipt." + receipt))))
+            # A closed PTY is a dropped transport, not a clean tmux detach.
+            os.kill(viewer.pid, signal.SIGHUP)
+            viewer.wait_exit()
+            assert term.run("check-receipt", receipt).returncode == 0
+            assert term.run("check-receipt", receipt).returncode == 1
+            assert len(term.lines()) == 1
+        finally:
+            viewer.close()

@@ -124,13 +124,9 @@ def shell(
         tab_key=tab_key,
         new=new,
         terminal=terminal,
-        # Written only once ssh is about to run, never before a check or a
-        # prompt that can still stop the connection (issue #248). Selection
-        # records only on success so a missing terminal leaves the tab alone.
-        on_connect=None if terminal is not None else record_tab,
+        # Terminal selections gate this callback on the attachment receipt.
+        on_connect=record_tab,
     )
-    if terminal is not None and returncode == 0 and record_tab is not None:
-        record_tab()
     if (exec_cmd or selecting_terminal) and isinstance(returncode, int) and returncode != 0:
         # Explicit commands report their status. Esc leaving the project
         # menu still ends project-menu with 1 without failing `remo shell`.

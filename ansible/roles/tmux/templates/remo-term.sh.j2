@@ -315,6 +315,7 @@ attach_viewer() {
     show=$1
     bare=$3
     endwin=${4:-}
+    receipt=${5:-}
     # One tmux command line, so the session is made, marked to go away with
     # its client, and shown the right terminal before anything can reap it
     # (a detached session marked destroy-unattached is reaped at once).
@@ -337,6 +338,11 @@ attach_viewer() {
     fi
     # Last: a terminal that has already ended must not stop the rest.
     set -- "$@" ';' select-window -t "$v:$show"
+    if [ -n "$receipt" ]; then
+        # Only executed after the interactive client attaches and selects its window.
+        receipt_file=$(q "$SOCKDIR/$KEY.receipt.$receipt" | sed 's/#/##/g')
+        set -- "$@" ';' run-shell "umask 077; : > $receipt_file"
+    fi
     T "$@"
     st=$?
     if [ "$st" -ne 0 ] && ! T has-session -t "=$v" 2>/dev/null; then
@@ -529,14 +535,22 @@ cmd_busy() {
 cmd_view() {
     mode=default
     arg=
+    selection_receipt=
     while [ "$#" -gt 0 ]; do
         case $1 in
             --new) mode=new; shift ;;
             --terminal) [ "$#" -ge 2 ] || usage; mode=terminal; arg=$2; shift 2 ;;
             --exec) [ "$#" -ge 2 ] || usage; mode="exec"; arg=$2; shift 2 ;;
+            --receipt) [ "$#" -ge 2 ] || usage; selection_receipt=$2; shift 2 ;;
             *) usage ;;
         esac
     done
+    if [ -n "$selection_receipt" ]; then
+        [ "$mode" = terminal ] && valid_receipt "$selection_receipt" || usage
+        if [ -d "$SOCKDIR" ]; then
+            find "$SOCKDIR" -type f -name "$KEY.receipt.*" -mmin +5 -exec rm -f {} + 2>/dev/null || true
+        fi
+    fi
     choose_tmux
     if [ "$mode" != terminal ]; then
         prep_sockdir
@@ -582,7 +596,7 @@ cmd_view() {
         endwin=$(T display-message -p -t "=remo:$target" '#{window_id}' 2>/dev/null)
         printf '%s' "$endwin" | grep -Eq '^@[0-9]+$' || endwin=
     fi
-    attach_viewer "$target" "$viewer" "" "$endwin"
+    attach_viewer "$target" "$viewer" "" "$endwin" "$selection_receipt"
     st=$?
     if [ -n "$status_file" ]; then
         if [ -f "$status_file" ]; then
@@ -650,8 +664,20 @@ cmd_run() {
     exit "$code"
 }
 
+valid_receipt() {
+    case $1 in *[!0123456789abcdef]*) return 1 ;; esac
+    [ "${#1}" -eq 32 ]
+}
+
+cmd_check_receipt() {
+    [ "$#" -eq 1 ] && valid_receipt "$1" || usage
+    receipt_path="$SOCKDIR/$KEY.receipt.$1"
+    [ -f "$receipt_path" ] && [ ! -L "$receipt_path" ] || return 1
+    rm -- "$receipt_path"
+}
+
 case $VERB in
-    list | count | idle | new | attach | end | name | busy | view) check_sockdir ;;
+    list | count | idle | new | attach | end | name | busy | view | check-receipt) check_sockdir ;;
 esac
 
 case $VERB in
@@ -664,6 +690,7 @@ case $VERB in
     name) cmd_name "$@" ;;
     busy) cmd_busy "$@" ;;
     view) cmd_view "$@" ;;
+    check-receipt) cmd_check_receipt "$@" ;;
     shell) cmd_shell ;;
     run) cmd_run "$@" ;;
     *) usage ;;
