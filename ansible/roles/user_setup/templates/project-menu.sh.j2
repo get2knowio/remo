@@ -454,7 +454,7 @@ launch_session() {
 
     # Reset terminal state after the viewer ends - a detached tmux client can
     # leave the tty in raw mode and bracketed paste enabled
-    stty sane 2>/dev/null
+    stty sane 2>/dev/null || true
     printf '\e[?2004l'
 }
 
