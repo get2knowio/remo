@@ -3,7 +3,7 @@ remo session, and nothing else is using it (#297).
 
 The rendered script runs in a temp HOME against stateful stub ``devcontainer`` and
 ``docker`` binaries on an isolated PATH. No real container engine, remo host or
-Zellij is involved: the stubs keep flag files ("running", the start time, the
+multiplexer is involved: the stubs keep flag files ("running", the start time, the
 number of exec sessions, failure switches) and log every call.
 
 Not expressible with the stubs: real engine semantics (that ``.ExecIDs`` drops
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_session_shell import BASH, approve_reference, render, tool_path
+from tests.unit.test_session_shell import BASH, RELEASE, approve_reference, render, tool_path
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
@@ -43,21 +43,43 @@ class Host:
         (self.flags / "started").write_text("T1\n")
         (self.flags / "execcount").write_text("0\n")
         (self.home / ".local" / "bin" / "remo-lib.sh").write_text(render("remo-lib.sh.j2"))
+        share = self.home / ".local" / "share" / "remo" / "container-tools"
+        (share / RELEASE).mkdir(parents=True)
+        (share / "CURRENT").write_text(RELEASE + "\n")
         self.script = self.home / ".local" / "bin" / "remo-session-shell"
         self.script.write_text(render("remo-session-shell.sh.j2"))
+        self.launcher = self.script.with_name("project-launch")
+        self.launcher.write_text(render("project-launch.sh.j2"))
         self.tools = Path(tool_path(root / "tools", extra=("sha256sum", "shasum", "find")))
         self.shims = root / "shims"
         self.shims.mkdir()
         f = self.flags
+        # `exec` has four shapes (spec 033): the tools probe, the tar stream, the
+        # fixed remo-term script (view / idle / count) and nothing else. Only the
+        # viewer is logged as "exec", so the tests' counts keep their meaning.
         self._shim(
             "devcontainer",
             'case "$1" in\n'
             f'  up) echo "up" >>"{self.log}"\n'
             f'      [ -e "{f}/up_delay" ] && sleep 0.5\n'
             f'      touch "{self.running}" ;;\n'
-            f'  exec) echo "exec" >>"{self.log}"\n'
-            '    while [ -n "${GATE:-}" ] && [ -e "$GATE" ]; do sleep 0.05; done\n'
-            '    exit "${EXEC_RC:-0}" ;;\n'
+            '  exec) shift\n'
+            '    case " $* " in\n'
+            '      *" bash -lc "*)\n'
+            f'        echo detached >>"{self.log}";\n'
+            '        while [ -f "$DETACHED_GATE" ]; do sleep 0.05; done; exit 0 ;;\n'
+            '      *" remo-term "*)\n'
+            '        for a in "$@"; do verb=$a; done\n'
+            '        case "$verb" in\n'
+            f'          view) echo "exec" >>"{self.log}"\n'
+            '                while [ -n "${GATE:-}" ] && [ -e "$GATE" ]; do sleep 0.05; done\n'
+            '                exit "${EXEC_RC:-0}" ;;\n'
+            f'          idle) echo "idle" >>"{self.log}"; exit "$(cat "{f}/idle_rc" 2>/dev/null || echo 0)" ;;\n'
+            f'          count) echo "count" >>"{self.log}"; cat "{f}/count" 2>/dev/null || echo 0; exit 0 ;;\n'
+            '        esac; exit 0 ;;\n'
+            f'      *"tar -xf"*) echo "stream" >>"{self.log}"; cat >/dev/null; exit "$(cat "{f}/stream_rc" 2>/dev/null || echo 0)" ;;\n'
+            f'      *) echo "probe" >>"{self.log}"; [ -e "{f}/no_tools" ] && exit 1; exit 0 ;;\n'
+            '    esac ;;\n'
             "esac",
         )
         self._shim(
@@ -65,6 +87,7 @@ class Host:
             'case "$1" in\n'
             "  info) exit 0 ;;\n"
             f'  ps) [ -e "{f}/ps_fail" ] && exit 1\n'
+            f'      case "$*" in *-aq*) [ -e "{f}/exists" ] && echo {SESSION_ID} ;; esac\n'
             f'      [ -e "{self.running}" ] && echo {SESSION_ID}; exit 0 ;;\n'
             f'  inspect) [ -e "{f}/inspect_fail" ] && exit 1\n'
             f'      case "$3" in *StartedAt*) cat "{f}/started" ;; *) cat "{f}/execcount" ;; esac\n'
@@ -93,17 +116,16 @@ class Host:
         else:
             path.write_text(content)
 
-    def start(self, **env: str) -> subprocess.Popen[str]:
+    def start(self, *args: str, **env: str) -> subprocess.Popen[str]:
         full = {
             "PATH": f"{self.shims}:{self.tools}",
             "HOME": str(self.home),
             "SHELL": "/bin/sh",
-            "ZELLIJ_SESSION_NAME": "demo",
             **env,
         }
         assert BASH is not None
         return subprocess.Popen(
-            [BASH, str(self.script)],
+            [BASH, str(self.script), "--project", "demo", *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -111,8 +133,8 @@ class Host:
             env=full,
         )
 
-    def run(self, **env: str) -> subprocess.CompletedProcess[str]:
-        proc = self.start(**env)
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        proc = self.start(*args, **env)
         out, err = proc.communicate("x", timeout=60)
         return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
@@ -234,13 +256,11 @@ def test_exec_failure_follows_the_same_rule(host: Host, already_running: bool) -
 
 
 def test_one_shot_exec_command(host: Host) -> None:
-    status_file = host.root / "status"
-    status_file.touch()
-    result = host.run(REMO_DEVCONTAINER_CMD="true", REMO_EXEC_STATUS_FILE=str(status_file))
+    result = host.run("--exec", "true")
     assert result.returncode == 0, result.stderr
     assert host.stops() == 1
     host.running.touch()  # now a container someone else is using
-    result = host.run(REMO_DEVCONTAINER_CMD="true", REMO_EXEC_STATUS_FILE=str(status_file))
+    result = host.run("--exec", "true")
     assert result.returncode == 0, result.stderr
     assert host.stops() == 1
     assert host.running.exists()
@@ -316,6 +336,49 @@ def test_open_exec_session_keeps_the_container_running(host: Host) -> None:
     assert host.stops() == 0
     assert "another client has a session in it" in out
     assert host.running.exists()
+
+
+def test_detached_worker_is_protected_before_the_engine_sees_its_exec(host: Host) -> None:
+    viewer, viewer_gate = host.gated()
+    job_gate = host.root / "detached-gate"
+    job_gate.touch()
+    assert BASH is not None
+    try:
+        launched = subprocess.run(
+            [BASH, str(host.launcher), "--project", "demo", "--detach", "--exec", "true"],
+            env={
+                "PATH": f"{host.shims}:{host.tools}",
+                "HOME": str(host.home),
+                "DETACHED_GATE": str(job_gate),
+            },
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert launched.returncode == 0, launched.stderr
+        assert "Launched detached" in launched.stdout
+        (host.project / ".devcontainer-rebuild").touch()
+        concurrent = host.run()
+        assert "A rebuild is pending" in concurrent.stdout
+        assert (host.project / ".devcontainer-rebuild").exists()
+        finish(viewer, viewer_gate)
+        assert host.stops() == 0
+        assert host.running.exists()
+    finally:
+        job_gate.unlink()
+        if viewer.poll() is None:
+            finish(viewer, viewer_gate)
+
+
+def test_active_external_exec_keeps_an_automatic_rebuild_pending(host: Host) -> None:
+    host.running.touch()
+    host.flag("execcount", "1\n")
+    marker = host.project / ".devcontainer-rebuild"
+    marker.touch()
+    result = host.run()
+    assert result.returncode == 0, result.stderr
+    assert "A rebuild is pending; an exec session is active" in result.stdout
+    assert marker.exists()
 
 
 def test_no_exec_sessions_means_stopped(host: Host) -> None:

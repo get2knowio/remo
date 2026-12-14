@@ -35,13 +35,13 @@ def test_success_forwards_every_option_and_exits_zero(runner, mocker) -> None:
     prov = mocker.patch("remo_cli.providers.added.configure")
 
     result = runner.invoke(
-        configure, ["mbp", "--skip", "docker", "--skip", "zellij", "--yes", "-v"]
+        configure, ["mbp", "--skip", "docker", "--skip", "tmux", "--yes", "-v"]
     )
 
     assert result.exit_code == 0
     kwargs = prov.call_args.kwargs
     assert kwargs["name"] == "mbp"
-    assert kwargs["tools_skip"] == ("docker", "zellij")
+    assert kwargs["tools_skip"] == ("docker", "tmux")
     assert kwargs["tools_only"] == ()
     assert kwargs["assume_yes"] is True
     assert kwargs["verbose"] is True
@@ -61,9 +61,9 @@ def test_defaults_are_conservative(runner, mocker) -> None:
 def test_only_flag_is_repeatable(runner, mocker) -> None:
     prov = mocker.patch("remo_cli.providers.added.configure")
 
-    runner.invoke(configure, ["mbp", "--only", "zellij", "--only", "fzf"])
+    runner.invoke(configure, ["mbp", "--only", "tmux", "--only", "fzf"])
 
-    assert prov.call_args.kwargs["tools_only"] == ("zellij", "fzf")
+    assert prov.call_args.kwargs["tools_only"] == ("tmux", "fzf")
 
 
 def test_invalid_name_rejected_before_provider(runner, mocker) -> None:
@@ -129,3 +129,17 @@ def test_configure_refuses_the_local_host_without_running_anything(
     assert result.exit_code == 1
     assert "remo local setup" in result.output
     play.assert_not_called()
+
+
+def test_tool_args_for_tmux_and_the_zellij_refusal() -> None:
+    import click
+    import pytest
+
+    from remo_cli.core.validation import build_tool_args
+
+    args = build_tool_args(("tmux",), ())
+    assert "configure_tmux=true" in args and "configure_zellij=false" not in " ".join(args)
+    assert build_tool_args((), ("tmux",)) == ["-e", "configure_tmux=false"]
+    for only, skip in ((("zellij",), ()), ((), ("zellij",))):
+        with pytest.raises(click.BadParameter, match="no longer uses Zellij.*--only tmux"):
+            build_tool_args(only, skip)

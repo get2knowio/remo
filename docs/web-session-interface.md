@@ -24,8 +24,14 @@ your personal private key never leaves the workstation. See
 [Deployment modes](#deployment-modes-mounts-vs-adoption) and
 [CLI-to-web adoption](#cli-to-web-adoption).
 
+> **Spec 033 switches sessions to tmux.** The console attaches through `remo-host sessions attach` as
+> before, which now shows a tmux viewer (one status row with the detach hint, tabs with several
+> terminals). The API field `zellij_state` keeps its name and its values (`active` when the
+> project has at least one terminal, otherwise `absent`) so older clients keep working; the console
+> itself is frozen and gains nothing from the change.
+
 **A project opened in the browser and the same project opened with `remo shell -p <project>` attach
-to the same remote Zellij session and the same devcontainer.** The web service does not implement a
+to the same remote tmux session (the same terminals `remo shell` shows) and the same devcontainer.** The web service does not implement a
 second launcher; it reuses the same host-side scripts (`project-launch`) that the CLI does.
 Projects that need host-side hook approval use the same [workspace trust](workspace-trust.md)
 rules as SSH launches. Have the operator review and approve the workspace on the host.
@@ -69,7 +75,7 @@ rules as SSH launches. Have the operator review and approve the workspace on the
   ssh -tt <instance>  "remo-host sessions attach --project <name>"  ── terminal (US2)
         │
         ▼
-  remote Zellij session / devcontainer (unchanged from `remo shell`)
+  remote tmux session / devcontainer (unchanged from `remo shell`)
         │
         ▼
   server-side PTY  ⇄  WebSocket (binary PTY bytes + JSON control frames)  ⇄  browser (xterm.js)
@@ -120,7 +126,7 @@ The SPA is a two-pane **web console**:
 
 - **Session rail** (left, resizable/collapsible; auto-hidden on narrow viewports). Groups every
   registered instance with a provider-colored dot, name, region, and typed status. Each project is a
-  row showing its name, git glyphs, and a Zellij-active bolt. A search box, provider-color filter
+  row showing its name, git glyphs, and a bolt when the session has terminals. A search box, provider-color filter
   chips, and an "⚡ Active only" toggle narrow the list; "⊞ Open all · N" opens every available
   target as a grid.
 - **Terminal headers** can be hidden wholesale from the **▤/▭** toggle in the app header, which buys
@@ -174,7 +180,7 @@ SIGINT. **Paste** with ⌘V / Ctrl+V.
 
 **http(s) URLs are clickable** and open in a new tab. Remote apps that
 emit **OSC 52** (e.g. Claude Code's copy-on-select) can write to the browser clipboard — best-effort: it
-must traverse Zellij and the browser must permit a gesture-less clipboard write. OSC 52 *reads* are denied
+must traverse tmux (its `set-clipboard` is on) and the browser must permit a gesture-less clipboard write. OSC 52 *reads* are denied
 (a remote app can never read your clipboard). Clipboard access needs a secure context (HTTPS or localhost).
 
 **Session-row glyphs** (also shown in the rail legend):
@@ -184,7 +190,7 @@ must traverse Zellij and the browser must permit a gesture-less clipboard write.
 | ● | Uncommitted changes in the project's git work tree |
 | ⇡ | Local commits ahead of upstream (to push) |
 | ⇣ | Upstream commits behind (to pull) |
-| ⚡ | Active Zellij session |
+| ⚡ | Session with at least one terminal (`zellij_state` is `active`) |
 
 Git ahead/behind reflect the **last-known** upstream — discovery never runs `git fetch` (FR-010), so
 they can be stale until something else fetches. Git glyphs only appear on instances running a
@@ -220,7 +226,7 @@ header, and clearing that override back to "Default" makes it follow the global 
 changes apply live — the terminal is recolored in place, keeping the connection and scrollback. Because a browser can't read fonts installed on the
 instance, uploading a patched Nerd Font once registers it via the `FontFace` API (persisted in
 IndexedDB) and offers it as a terminal font — that's how Powerline/Git/devicon glyphs in a prompt or
-Zellij status bar render. Font changes apply live to every open terminal. The top bar shows the
+tmux status row render. Font changes apply live to every open terminal. The top bar shows the
 **WebSocket round-trip latency** (median across open terminals, with the dot green/yellow/red by
 latency), falling back to the service health status when no terminal is connected; an offline overlay
 appears if the service becomes unreachable (terminals reattach automatically when it returns). Press
@@ -285,7 +291,7 @@ The gated routes (all under `/api/v1`, all answering the standard error envelope
 | Route | Does |
 |---|---|
 | `POST /hosts/{instance_id}/projects` | Clone a repository (`{repo, name?}` — `owner/repo` or a `https://github.com/...` URL) into the host's projects root. Returns `202` with a job reference. |
-| `DELETE /hosts/{instance_id}/projects/{project}` | Delete a project — synchronous on the host: the Zellij session is killed, the project's devcontainers are removed (images stay, as build cache), the directory is deleted. |
+| `DELETE /hosts/{instance_id}/projects/{project}` | Delete a project — synchronous on the host: the project's terminals are ended, the project's devcontainers are removed (images stay, as build cache), the directory is deleted. |
 | `POST /hosts/{instance_id}/projects/{project}/rebuild` | Rebuild the project's devcontainer (`{no_cache}` optional). Returns `202` with a job reference. |
 | `GET /hosts/{instance_id}/jobs/{job_id}` | Poll a detached job: `state` (`running`/`succeeded`/`failed`), exit code, timestamps, and a log tail the console renders while it polls (every 2s). |
 
@@ -297,7 +303,7 @@ verbs, and exit codes are specified in the
 
 **Host shell.** `POST /api/v1/terminals` accepts **exactly one** of `session_target_id` (a project
 session, unchanged) or `instance_id` (a plain interactive login shell on the host itself —
-`ssh -tt` with no remote command, so it needs no `remo-host` or Zellij on the instance); sending
+`ssh -tt` with no remote command, so it needs no `remo-host` or tmux on the instance); sending
 both or neither is a `400`. The host-shell variant is gated exactly like the routes above, but on a
 route that legitimately exists the dormant answer is **the same `unknown_target` `404` a stale
 session id gets** — gate-off, operator-auth-refused, and a genuinely unknown `instance_id` are
@@ -313,9 +319,9 @@ update nudge. An unknown project or job id is a `404`; transport failures are `5
 
 **What to know before using it:**
 
-- **Delete and successful Rebuild retire the project's attached sessions.** Anyone attached to
-  that Zellij session in the browser or over SSH is disconnected. A runtime trust refusal leaves
-  the existing session in place. Delete also removes uncommitted and unpushed work in the project
+- **Delete and successful Rebuild end the project's tmux terminals.** Anyone attached
+  through a browser or over SSH is disconnected. A runtime trust refusal leaves the existing
+  terminals in place. Delete also removes uncommitted and unpushed work in the project
   directory.
 - **Private-repo clones need a prior `gh auth login` on the host.** The service pushes no GitHub
   credentials: `remo-host` uses `gh repo clone` when `gh` is authenticated on the instance and
@@ -358,7 +364,7 @@ its own `web-identity/` keypair, which the new host has never seen):
    existing record is a hard stop (possible machine-in-the-middle).
 3. **Verify** — a bare `ssh … true` with the service key proves authorization before any host
    tools exist; `auth_failed` loops with guidance until the one-liner has been run.
-4. **Configure** (optional) — the detached `remo configure` job installs remo-host, zellij,
+4. **Configure** (optional) — the detached `remo configure` job installs remo-host, tmux,
    Docker and the dev toolchain, streaming the ansible log into the console.
 
 **Removal** is registry-only and says so in the confirm dialog: the remote machine, its projects

@@ -54,10 +54,12 @@ OS_RELEASE_PATH = Path("/etc/os-release")
 
 DOCKER_INFO_TIMEOUT_S = 10
 BASH_PROBE_TIMEOUT_S = 5
-SESSION_LIST_TIMEOUT_S = 5
 MIN_BASH_MAJOR = 4
 
-ZELLIJ_URL = "https://zellij.dev/documentation/installation"
+TMUX_URL = "https://github.com/tmux/tmux/wiki/Installing"
+#: remo's tmux configuration and the terminal features it relies on need 3.4 (spec 033, FR-062).
+MIN_TMUX = (3, 4)
+TMUX_PROBE_TIMEOUT_S = 5
 DEVCONTAINER_URL = "https://containers.dev/supporting#devcontainer-cli"
 DEACON_URL = "https://github.com/get2knowio/deacon"
 ENGINE_START_HINT = (
@@ -69,7 +71,7 @@ _PACKAGES: dict[str, tuple[str | None, str | None, str | None, str | None]] = {
     "bash": ("bash", "bash", "bash", "bash"),
     "git": ("git", "git", "git", "git"),
     "fzf": ("fzf", "fzf", "fzf", "fzf"),
-    "zellij": ("zellij", None, "zellij", "zellij"),
+    "tmux": ("tmux", "tmux", "tmux", "tmux"),
     "gh": ("gh", "gh", "gh", "github-cli"),
 }
 
@@ -185,6 +187,53 @@ def _which_prereq(tool: str, *, required: bool, url: str) -> Prerequisite:
     return Prerequisite(tool, required, "missing", "not found on PATH", _install_hint(tool, url))
 
 
+def tmux_version(path: str) -> tuple[int, int] | None:
+    """``(major, minor)`` of the tmux at *path* (``tmux 3.4``, ``tmux next-3.5``,
+    ``tmux 3.3a``), or ``None`` when it is not a tmux or does not answer."""
+    try:
+        out = subprocess.run(
+            [path, "-V"], capture_output=True, text=True, timeout=TMUX_PROBE_TIMEOUT_S
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.match(r"tmux\s+[^0-9]*(\d+)\.(\d+)", out.stdout.strip())
+    if out.returncode != 0 or match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def detect_tmux() -> tuple[str, str] | None:
+    """``(path, version)`` of the tmux on PATH when it is 3.4 or later."""
+    found = shutil.which("tmux")
+    if not found:
+        return None
+    version = tmux_version(found)
+    if version is None or version < MIN_TMUX:
+        return None
+    return found, f"{version[0]}.{version[1]}"
+
+
+def _tmux_prereq() -> Prerequisite:
+    """tmux >= 3.4 for projects without a dev container (spec 033, FR-062).
+
+    Never installed by remo: the hint says how. Dev containers get remo's own
+    build, so this is only the host-side tmux."""
+    found = shutil.which("tmux")
+    hint = _install_hint("tmux", TMUX_URL)
+    if not found:
+        return Prerequisite("tmux >= 3.4", True, "missing", "not found on PATH", hint)
+    version = tmux_version(found)
+    if version is None:
+        return Prerequisite("tmux >= 3.4", True, "missing", f"{found} did not report a version", hint)
+    if version < MIN_TMUX:
+        older = (
+            f"{found} is tmux {version[0]}.{version[1]}; 3.4 or later is needed "
+            "(Debian 12 and Ubuntu 22.04 ship older: install a newer build)"
+        )
+        return Prerequisite("tmux >= 3.4", True, "missing", older, hint)
+    return Prerequisite("tmux >= 3.4", True, "present", f"{found} ({version[0]}.{version[1]})", "")
+
+
 def detect_devcontainer_runtime() -> tuple[str, str] | None:
     """``(runtime, path)`` with the same precedence as
     ``ansible/tasks/resolve_devcontainer_runtime.yml``: deacon, then the
@@ -241,7 +290,7 @@ def check_prerequisites() -> list[Prerequisite]:
         )
 
     results.append(_which_prereq("git", required=True, url="https://git-scm.com/downloads"))
-    results.append(_which_prereq("zellij", required=True, url=ZELLIJ_URL))
+    results.append(_tmux_prereq())
     results.append(_which_prereq("fzf", required=True, url="https://github.com/junegunn/fzf#installation"))
 
     runtime = detect_devcontainer_runtime()
@@ -417,12 +466,12 @@ def _state_signature() -> str:
 def _tool_path_dirs(runtime: tuple[str, str] | None) -> str:
     """Colon-joined directories the host scripts need on PATH under ``ssh host <cmd>``.
 
-    The directories of the detected zellij, fzf, git, devcontainer runtime and
+    The directories of the detected tmux, fzf, git, devcontainer runtime and
     container-engine CLI, plus the usual Homebrew prefixes when present. A
     non-interactive ssh shell on macOS starts with a bare system PATH
     (spec 030 FR-008a); ``remo-lib.sh`` re-adds these. De-duplicated, in order.
     """
-    found = [shutil.which(tool) for tool in ("zellij", "fzf", "git", "docker")]
+    found = [shutil.which(tool) for tool in ("tmux", "fzf", "git", "docker")]
     if runtime:
         found.append(runtime[1])
     dirs = [os.path.dirname(p) for p in found if p]
@@ -434,40 +483,29 @@ def _tool_path_dirs(runtime: tuple[str, str] | None) -> str:
     return ":".join(ordered)
 
 
-def _note_sessions_outside_session_dir() -> None:
-    """macOS only: say so when zellij sessions predate the pinned directory (FR-008).
+def _note_switch_to_tmux() -> None:
+    """Say whether this machine now runs tmux or still waits for Zellij sessions.
 
-    Best-effort and silent on any failure: zellij missing, erroring or slow.
+    The play defers the switch while a Zellij session of one of this machine's
+    projects is live (spec 033, FR-080) and says so itself; this is the one line
+    that tells the person what state they are in afterwards. A person's own
+    Zellij sessions never defer anything.
     """
-    if platform.system() != "Darwin":
-        return
-    env = {k: v for k, v in os.environ.items() if k != "ZELLIJ_SOCKET_DIR"}
-    # Not --short: that also prints EXITED (resurrectable) sessions, whose
-    # records live in zellij's cache dir whatever the socket dir is — so even a
-    # session started under the pin and since ended would be counted as
-    # "still running outside" on every run.
     try:
-        out = subprocess.run(
-            ["zellij", "list-sessions", "--no-formatting"],
-            capture_output=True,
-            text=True,
-            timeout=SESSION_LIST_TIMEOUT_S,
-            env=env,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        text = (local_state_dir() / "host-info").read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    if "multiplexer=tmux" in text.splitlines():
+        if shutil.which("zellij"):
+            print_info(
+                "remo no longer uses Zellij here. Your own Zellij sessions are untouched, "
+                "and the zellij binary is left in place (remove it when you like)."
+            )
         return
-    if out.returncode != 0:
-        return
-    count = len([ln for ln in out.stdout.splitlines() if ln.strip() and "EXITED" not in ln])
-    if count:
-        plural = "s" if count != 1 else ""
-        print_info(
-            f"{count} session{plural} started before this upgrade "
-            f"{'are' if count != 1 else 'is'} still running outside remo's session "
-            "directory; reach "
-            f"{'them' if count != 1 else 'it'} with `zellij attach NAME` (outside remo) "
-            "until they end."
-        )
+    print_warning(
+        "The switch to tmux is pending: live Zellij sessions of your projects must be "
+        "ended first (zellij kill-session NAME), then re-run: remo local setup"
+    )
 
 
 def setup(
@@ -531,6 +569,9 @@ def setup(
         "remo_local_projects_dir": effective_projects,
         "remo_local_path": _tool_path_dirs(runtime),
     }
+    host_tmux = detect_tmux()
+    if host_tmux:
+        play_vars["remo_local_tmux"] = host_tmux[0]
     if runtime:
         play_vars["devcontainer_runtime"] = runtime[0]
     version = get_current_version()
@@ -559,7 +600,7 @@ def setup(
         )
 
     scripts_changed = _state_signature() != before
-    _note_sessions_outside_session_dir()
+    _note_switch_to_tmux()
     entry_changed = _register(effective_name, effective_projects)
     if ssh_resume is not None:
         configure_ssh_resume(ssh_resume, assume_yes=assume_yes)

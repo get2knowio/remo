@@ -1,0 +1,51 @@
+---
+# remo's tmux (spec 033): the host-side build (hosts remo configures), the
+# container tools every host type needs, and the pruning of unused releases.
+#
+# Principle V: every registered variable below is read with | default().
+
+- name: Work out the build architecture
+  vars:
+    machine: "{{ ansible_architecture | default(ansible_facts.architecture | default('')) | lower }}"
+  ansible.builtin.set_fact:
+    tmux_arch: "{{ {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(machine, machine) }}"
+
+- name: Require a supported build architecture
+  ansible.builtin.assert:
+    that:
+      - tmux_arch in ['x86_64', 'aarch64']
+    fail_msg: >-
+      Unsupported tmux architecture {{ tmux_arch | default('unknown', true) }}.
+      Use a host with x86_64 or aarch64 and gather its architecture facts.
+    quiet: true
+
+- name: Refuse a release this remo does not know
+  ansible.builtin.assert:
+    that:
+      - tmux_release in tmux_releases
+    fail_msg: "tmux release {{ tmux_release }} is not one of the releases this remo can install ({{ tmux_releases | join(', ') }})"
+    quiet: true
+
+- name: Refuse a release without both pinned digests
+  vars:
+    release_pins: "{{ (tmux_sha256 | default({})).get(tmux_release, {}) }}"
+  ansible.builtin.assert:
+    that:
+      - release_pins.get('x86_64', '') is match('^[0-9a-f]{64}$')
+      - release_pins.get('aarch64', '') is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      remo's tmux build digests are not set; see specs/033-tmux-terminals/tasks.md T054.
+      Release {{ tmux_release }} requires SHA-256 pins for both x86_64 and aarch64.
+    quiet: true
+
+# The host build runs on hosts remo configures. A local machine uses the tmux
+# it detected (remo local check); it only gets the container tools.
+- name: Install remo's tmux on the host
+  ansible.builtin.include_tasks: host_build.yml
+  when: not (remo_local_install | default(false) | bool)
+
+- name: Install the tools dev containers use
+  ansible.builtin.include_tasks: container_tools.yml
+
+- name: Remove tmux releases nothing uses any more
+  ansible.builtin.include_tasks: prune.yml

@@ -1,7 +1,7 @@
 ---
 # Install deacon (experimental devcontainer runtime) from its pinned GitHub
 # release. Single static Rust binary — no Node.js runtime required. Mirrors the
-# binary-download pattern in roles/zellij.
+# binary-download pattern in roles/tmux (a pinned, digest-checked release).
 
 - name: Check if deacon is already installed
   ansible.builtin.command: deacon --version

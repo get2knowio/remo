@@ -11,7 +11,7 @@
 #   configure_devcontainers: false
 #   configure_github_cli: false
 #   configure_fzf: false
-#   configure_zellij: false
+#   configure_tmux: false
 
 # Decide the devcontainer runtime BEFORE anything that renders it (user_setup
 # bakes it into the launcher scripts) — spec 026, contracts/runtime-resolution.md.
@@ -137,10 +137,14 @@
     name: fzf
   when: configure_fzf | default(true) | bool
 
-- name: Install Zellij
+# remo's tmux (spec 033). When user_setup ran it already did this, before it
+# rendered the host scripts; this include is for `--only tmux`.
+- name: Install remo's tmux
   ansible.builtin.include_role:
-    name: zellij
-  when: configure_zellij | default(true) | bool
+    name: tmux
+  when:
+    - configure_tmux | default(true) | bool
+    - not (configure_user_setup | default(true) | bool)
 
 - name: Write remo version marker
   ansible.builtin.copy:

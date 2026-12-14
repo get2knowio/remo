@@ -55,7 +55,7 @@ A tmux client on a grouped session.
 | `ToolFolder.host_build` | `.local/share/remo/tmux/<release>/{bin/tmux,terminfo/,licenses/}`; hosts remo configures only. |
 | `ToolFolder.container_tools` | `.local/share/remo/container-tools/<release>/{tmux,terminfo/,tmux.conf,remo-term,VERSION}`; every host type. Mounted read-only at `/opt/remo` (parent folder), or streamed to `/tmp/remo-tools/<release>/` (R4). |
 | `ToolFolder.sha256` | `ansible/roles/tmux/defaults/main.yml` `tmux_sha256["<release>"]["x86_64"|"aarch64"]`, 64 lowercase hex; both architectures required for every release in `tmux_releases`; unit-tested (FR-061). |
-| `ToolFolder.removal` | A release folder is removed only when no `*.tmux` record on the host names a path inside it (FR-063). |
+| `ToolFolder.removal` | A release folder is removed only when no `*.tmux` record on the host names a path inside it (FR-063). *(Amended 2026-12-06, slice 1 review:* this applies to `ToolFolder.host_build` only. `container_tools` folders are never removed automatically: a dev container's server records its tmux inside the container, where the host cannot see it, and a host-side server's key bindings run its release's `remo-term`.) |
 
 ## HostInfo (additive)
 

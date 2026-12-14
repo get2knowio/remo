@@ -10,6 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 HOST_KINDS = frozenset({"local", "remote"})
+#: The session tool a host runs. Only a switched host writes ``multiplexer=tmux``;
+#: an absent key, or any other value, is a host still on Zellij (spec 033).
+MULTIPLEXERS = frozenset({"tmux", "zellij"})
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,7 @@ class HostInfo:
     host_kind: str | None = None
     menu_command: bool = False
     installed_by: str | None = None
+    multiplexer: str = "zellij"
 
     @property
     def is_local_managed(self) -> bool:
@@ -27,6 +31,7 @@ class HostInfo:
         host_kind: str | None = None
         menu_command = False
         installed_by: str | None = None
+        multiplexer = "zellij"
         for raw in (text or "").splitlines():
             key, sep, value = raw.strip().partition("=")
             if not sep:
@@ -39,4 +44,6 @@ class HostInfo:
                 menu_command = value == "1"
             elif key == "installed_by":
                 installed_by = value or None
-        return cls(host_kind, menu_command, installed_by)
+            elif key == "multiplexer" and value == "tmux":
+                multiplexer = "tmux"
+        return cls(host_kind, menu_command, installed_by, multiplexer)

@@ -1,0 +1,46 @@
+---
+# Download remo's tmux tarball for tmux_arch and unpack it into a scratch
+# folder, verifying the pinned SHA-256 first (FR-061). Sets tmux_unpacked to
+# the folder that holds bin/tmux, terminfo/ and licenses/. A digest mismatch
+# fails the play with both digests (get_url's own message names them).
+#
+# Included by host_build.yml and container_tools.yml only when the target
+# folder does not already carry this release.
+
+- name: Create a scratch folder for the download
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: remo-tmux-
+  register: tmux_scratch
+
+# A failed download or digest check removes the scratch folder before failing
+# with the same message, so a refused build leaves nothing behind in /tmp.
+- name: Download, verify and unpack remo's tmux build
+  block:
+    - name: Download remo's tmux build and check its pinned digest
+      ansible.builtin.get_url:
+        url: "{{ tmux_download_base }}/tmux-{{ tmux_release }}/tmux-{{ tmux_release }}-linux-{{ tmux_arch }}.tar.gz"
+        dest: "{{ tmux_scratch.path | default('') }}/tmux.tar.gz"
+        checksum: "sha256:{{ tmux_sha256[tmux_release][tmux_arch] }}"
+        mode: '0600'
+      register: tmux_download
+
+    - name: Unpack the verified build
+      ansible.builtin.unarchive:
+        src: "{{ tmux_scratch.path | default('') }}/tmux.tar.gz"
+        dest: "{{ tmux_scratch.path | default('') }}"
+        remote_src: true
+  rescue:
+    - name: Remove the scratch folder of the failed download
+      ansible.builtin.file:
+        path: "{{ tmux_scratch.path }}"
+        state: absent
+      when: tmux_scratch.path is defined
+
+    - name: Fail with the download's own error
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_result.msg | default('the tmux download failed') }}"
+
+- name: Remember where the build was unpacked
+  ansible.builtin.set_fact:
+    tmux_unpacked: "{{ tmux_scratch.path | default('') }}"

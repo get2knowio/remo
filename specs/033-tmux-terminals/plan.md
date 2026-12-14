@@ -1,6 +1,6 @@
 # Implementation Plan: tmux Sessions With Several Terminals
 
-**Branch**: `033-tmux-terminals` | **Date**: 2026-12-06 | **Spec**: [spec.md](spec.md)
+**Branch**: `033-tmux-switch` | **Date**: 2026-12-06 | **Spec**: [spec.md](spec.md)
 
 **Input**: Feature specification from `specs/033-tmux-terminals/spec.md`
 
@@ -14,8 +14,9 @@ remo-owned POSIX helper, `remo-term`, and fixed arguments. For a project
 without one, a per-project tmux server runs on the host as the remo user.
 remo ships its own static tmux 3.8 (built by remo's CI, published as a
 non-latest GitHub release, digest-pinned in the repo) into a per-version tool
-folder in the remo user's home, mounted read-only into containers at
-`/opt/remo` (or streamed into an already-running container). One status row
+folder in the remo user's home. Deacon can mount it read-only at
+`/opt/remo`. Existing containers without the mount and reference CLI
+containers receive the tools through a tar stream. One status row
 shows a clickable detach hint (`Ctrl ]` then `d`) and, with two or more
 terminals, the tabs. The stop rule of #303 gains "no terminal exists"
 (`remo-term idle`). Hosts with live Zellij sessions are not switched until
@@ -26,8 +27,15 @@ those end. Decisions R1-R16 are in [research.md](research.md).
 | Slice | Pull request | Covers | Commit type | Merge constraint |
 | --- | --- | --- | --- | --- |
 | 0 | tmux build pipeline | FR-060, FR-064, the source digests of FR-061; contract [tmux-release.md](contracts/tmux-release.md) | `build(tmux): …` | any time (no product change) |
-| 1 | the switch (this run's main deliverable) | US1, US2, US3, US4, US5, US8, US9, US10, US11; FR-001 to FR-026, FR-030 to FR-033, FR-040 to FR-044, FR-050, FR-061 to FR-065, FR-070, FR-072, FR-074, FR-075, FR-080 to FR-083, FR-090, FR-091, FR-092 (ending terminals), FR-100, FR-101, FR-110, FR-120 to FR-123 | `feat(sessions)!: …` + `BREAKING CHANGE:` footer | after #256 (5.0.0) merges; after slice 0's release exists and its digests are committed (T054); after the owner's real-host trial (quickstart B1, B2) |
-| 2 | terminals from the command line, and counts | US6, US7; FR-071, FR-073 (menu count, `remo projects list` column), FR-092 (count in confirmations), SC-008 | `feat(sessions): …` | after slice 1; before the 6.0.0 release pull request is merged |
+| 1 | the switch (this run's main deliverable) | US1, US2, US3, US4, US5, US8, US9, US10, US11; FR-001 to FR-026, FR-030 to FR-033, FR-040 to FR-044, FR-050, FR-061 to FR-065, FR-070, FR-072, FR-074, FR-075, FR-080 to FR-083, FR-090, FR-091, FR-092 (ending terminals), FR-100, FR-101, FR-110, FR-120 to FR-123 | `feat(sessions)!: …` + `BREAKING CHANGE:` footer | after slice 0's helper and committed digests (T054) and the owner trial, including direct upgrade and rollback from 4.4.2 (quickstart B1 and B2) |
+| 2 | terminals from the command line, and counts | US6, US7; FR-071, FR-073 (menu count, `remo projects list` column), FR-092 (count in confirmations), SC-008 | `feat(sessions): …` | after slice 1 and the owner checks for slice 2 |
+
+Keep [#256](https://github.com/get2knowio/remo/pull/256) open while
+[#315](https://github.com/get2knowio/remo/pull/315) and
+[#321](https://github.com/get2knowio/remo/pull/321) are qualified and merged.
+Release-please then refreshes #256 for one stable release with the installer,
+host trust and both tmux slices. Choose the version at promotion and obtain
+separate approval to publish.
 
 Why this split (R1): the digests slice 1 commits can only come from a
 workflow run on the default branch; the shared host scripts make a
@@ -247,8 +255,6 @@ tests/ansible/ new: test_tmux_role.py, test_multiplexer_switch.py;
 - deacon 0.5.0 `exec` after a configuration change: the fix (deacon pull
   request #802) is unreleased; `--mount` does not change the configuration
   file, so it is not expected to trigger it (**Inferred**; B1 item 2).
-- The reference devcontainer CLI is installed unpinned from npm; its
-  `--mount` readonly support is unverified (B1 item 2). Pinning it is outside
-  this feature (issue filed by T070).
-- deacon's own download stays unverified until issue #306's deacon half is
-  done; the spec asks for it in the same release (issue stays open).
+- Spec 035 pins the reference CLI at 0.92.0 and Deacon at 0.5.0. The
+  reference CLI rejects `--mount …,readonly`; use the tar stream through
+  the runtime's exec (B1 item 2).

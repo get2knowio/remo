@@ -119,7 +119,7 @@
           - fzf (fuzzy finder for TUI menu)
           - @devcontainers/cli
           - GitHub CLI (gh)
-          - Zellij terminal multiplexer
+          - tmux terminals (remo's own static build, several per project)
 
           Connect with:
             ssh remo@{{ ansible_host }}

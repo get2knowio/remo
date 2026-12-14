@@ -168,3 +168,40 @@ def test_menu_keeps_a_known_term_and_the_desk_term(tmp_path):
     assert known.stdout == "xterm"
     desk = _source_menu_header(tmp_path, {"TERM": "xterm-remo-test-unknown"})
     assert desk.stdout == "xterm-remo-test-unknown"
+
+
+def test_hook_does_not_fire_inside_a_remo_terminal(tmp_path):
+    """Spec 033: a terminal's own shell (REMO_TERMINAL) never starts the menu,
+    whatever the session's other variables say."""
+    marker = _stub_menu(tmp_path)
+    r = _run_hook(
+        tmp_path, interactive=True, env_extra={"SSH_CONNECTION": "a b c d", "REMO_TERMINAL": "2"}
+    )
+    assert not marker.exists()
+    assert "survived" in r.stdout
+
+
+def test_hook_ignores_a_stale_zellij_variable(tmp_path):
+    """The guard is REMO_TERMINAL now: ZELLIJ no longer suppresses the menu."""
+    marker = _stub_menu(tmp_path, exit_code=0)
+    _run_hook(tmp_path, interactive=True, env_extra={"SSH_CONNECTION": "a b c d", "ZELLIJ": "0"})
+    assert marker.exists()
+
+
+def test_the_zellij_era_hand_over_block_is_removed_and_the_edits_wait_for_a_deferred_switch():
+    import yaml
+
+    tasks = yaml.safe_load(MAIN_YML.read_text())
+
+    def blocks(suffix):
+        return [
+            t
+            for t in tasks
+            if t.get("ansible.builtin.blockinfile", {}).get("marker", "").endswith(suffix)
+        ]
+
+    removal = blocks("DEVCONTAINER AUTO-START")
+    assert len(removal) == 1 and removal[0]["ansible.builtin.blockinfile"]["state"] == "absent"
+    # Both .bashrc edits wait while live Zellij sessions defer the switch (FR-080).
+    for task in (*blocks("PROJECT MENU"), *removal):
+        assert "remo_switch_deferred" in str(task["when"])

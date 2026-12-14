@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROLES = Path(__file__).resolve().parents[2] / "ansible/roles"
@@ -19,26 +18,23 @@ def _role(name: str) -> tuple[dict, list[dict]]:
     )
 
 
-@pytest.mark.parametrize(("name", "version"), [("deacon", "0.5.0"), ("zellij", "0.46.1")])
-def test_binary_tool_requires_a_pinned_version_and_architecture(name: str, version: str) -> None:
-    defaults, tasks = _role(name)
-    assert defaults[f"{name}_version"] == version
-    hashes = defaults[f"{name}_sha256"][version]
+def test_deacon_requires_a_pinned_version_and_architecture() -> None:
+    defaults, tasks = _role("deacon")
+    assert defaults["deacon_version"] == "0.5.0"
+    hashes = defaults["deacon_sha256"][defaults["deacon_version"]]
     assert set(hashes) == {"x86_64", "aarch64"}
     assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in hashes.values())
 
-    binary = next(task for task in tasks if task["name"] == f"Install {name} from binary release")
-    if name == "zellij":
-        binary = next(task for task in binary["block"] if task["name"] == "Download zellij binary")
+    binary = next(task for task in tasks if task["name"] == "Install deacon from binary release")
     block = binary["block"]
     assertion = next(i for i, task in enumerate(block) if "ansible.builtin.assert" in task)
     download = next(i for i, task in enumerate(block) if "ansible.builtin.get_url" in task)
     extract = next(i for i, task in enumerate(block) if "ansible.builtin.unarchive" in task)
     copy = next(i for i, task in enumerate(block) if "ansible.builtin.copy" in task)
     assert assertion < download < extract < copy
-    assert f"{name}_arch in" in " ".join(block[assertion]["ansible.builtin.assert"]["that"])
+    assert "deacon_arch in" in " ".join(block[assertion]["ansible.builtin.assert"]["that"])
     assert block[download]["ansible.builtin.get_url"]["checksum"] == (
-        f"sha256:{{{{ {name}_release_checksums[{name}_arch] }}}}"
+        "sha256:{{ deacon_release_checksums[deacon_arch] }}"
     )
     assert any(task["ansible.builtin.file"]["state"] == "absent" for task in binary["always"])
 

@@ -19,6 +19,20 @@ Used by every remo tmux server with `-f`. Requires tmux ≥ 3.4 (FR-062).
   (validation item 4 confirms it does not reach the program).
 - `escape-time 10` (FR-014).
 
+*Amendment (2026-12-06, slice 1 review; the code is right):*
+- `copy-mode` and `copy-mode-vi` keep tmux's defaults (arrows, PageUp,
+  search, `q`/`Esc` to leave): FR-012 governs only the keys after `Ctrl ]`, and
+  a copy mode reduced to `q`/`Esc` could not scroll.
+- The root table is not cleared: tmux's pane mouse defaults stay (select,
+  wheel into copy mode, middle-click paste); the right-button menus, the
+  border drag and the status-line wheel are unbound, and `MouseDown1Status` is
+  remo's.
+- Names are filtered by an `after-rename-window` hook whatever sets them (the
+  hook's `rename-window` takes no `-t`: tmux does not expand a format in a
+  target).
+- A `session-window-changed` hook records the terminal a viewer last showed in
+  `@remo_last` (viewer sessions only), which `view` shows next (FR-070).
+
 ## Terminal features (FR-015)
 
 `default-terminal tmux-256color`; `terminal-features` adds `RGB`,
@@ -44,6 +58,9 @@ optional name only); `remain-on-exit off`; `history-limit 50000`.
   `C-] d` when `#{client_width}` is below the full row's width, then tab
   names dropped, then tabs truncated around the current one with `<`/`>`
   markers; the key stays visible down to 20 columns (FR-121).
+- *(Amended 2026-12-06:* the narrowing is by fixed widths, in FR-121's order:
+  with two or more terminals the hint shortens below 60 columns, then the tab
+  names go below 44; with one terminal the hint shortens below 44.)
 - `pane-border-status off`; no borders (one pane per window).
 - `--bare` viewers set `status off` on their own session (spec 032).
 

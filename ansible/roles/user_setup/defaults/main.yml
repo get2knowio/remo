@@ -16,9 +16,6 @@ remo_version: ""
 # Development workspace directory (parent folder for all projects)
 dev_workspace_dir: "/home/{{ remo_user }}/projects"
 
-# Zellij session name for SSH auto-attach
-zellij_session_name: "main"
-
 # Volume device for persistent home directory (set by hetzner_server role)
 remo_volume_device: ""
 

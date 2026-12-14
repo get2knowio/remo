@@ -143,7 +143,7 @@ def serve(bind_host: str | None, bind_port: int | None) -> None:
     # uvicorn stops accepting new connections and runs the FastAPI lifespan
     # shutdown phase (web/app.py's _lifespan sets app.state.shutting_down
     # before reaping every TerminalRegistry attachment -- local ssh/PTY
-    # processes only; remote Zellij sessions are left running), bounded by
+    # processes only; remote tmux sessions are left running), bounded by
     # this timeout (NFR-007/SC-014).
     config = uvicorn.Config(
         app,

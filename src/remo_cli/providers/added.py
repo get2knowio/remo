@@ -412,7 +412,7 @@ def configure(
 
     if not assume_yes and not confirm(
         f"Configure {target}? remo will apt-upgrade the system, install Docker, "
-        f"Node.js, zellij and its host tools, and give '{entry.user}' "
+        f"Node.js, tmux and its host tools, and give '{entry.user}' "
         f"passwordless sudo.",
         default=False,
     ):

@@ -11,7 +11,7 @@ ALL_TOOLS: tuple[str, ...] = (
     "devcontainers",
     "github_cli",
     "fzf",
-    "zellij",
+    "tmux",
 )
 
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$")
@@ -118,6 +118,12 @@ def validate_project_name(name: str) -> None:
 
 
 def validate_tool_name(tool: str, flag: str = "--tools") -> None:
+    if tool == "zellij":
+        # remo's sessions are tmux's now (spec 033, FR-083): say what replaced it.
+        raise click.BadParameter(
+            "remo no longer uses Zellij; the session tool is now `tmux` (use --only tmux)",
+            param_hint=flag,
+        )
     if tool not in ALL_TOOLS:
         valid = ", ".join(ALL_TOOLS)
         raise click.BadParameter(

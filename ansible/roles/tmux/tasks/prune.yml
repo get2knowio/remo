@@ -1,0 +1,57 @@
+---
+# Remove host builds nothing uses (FR-063, data-model ToolFolder.removal): a
+# ~/.local/share/remo/tmux/<release> folder other than the current release is
+# removed only when no `*.tmux` record (the tmux binary a live host-side server
+# was started with) names a path inside it. Records live beside the sockets
+# under ~/.local/state/remo/tmux/.
+#
+# container-tools/<release> folders are never removed here: a dev container's
+# server records its tmux (/opt/remo/<release>/tmux, the read-only mount of that
+# folder) INSIDE the container, where the host cannot see it, and a host-side
+# server's key bindings run that release's remo-term. Removing one could strand
+# running terminals behind a client that no longer exists (FR-063).
+
+- name: Find the tmux records of running servers
+  ansible.builtin.find:
+    paths: "{{ tmux_home }}/.local/state/remo/tmux"
+    patterns: "*.tmux"
+    file_type: file
+  register: tmux_records
+  failed_when: false
+
+- name: Read the records
+  ansible.builtin.slurp:
+    src: "{{ item.path }}"
+  loop: "{{ tmux_records.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  register: tmux_record_contents
+  failed_when: false
+
+- name: Collect the paths in use
+  ansible.builtin.set_fact:
+    tmux_paths_in_use: >-
+      {{ tmux_record_contents.results | default([])
+         | selectattr('content', 'defined')
+         | map(attribute='content') | map('b64decode') | list }}
+
+- name: Find the host build release folders
+  ansible.builtin.find:
+    paths:
+      - "{{ tmux_home }}/.local/share/remo/tmux"
+    file_type: directory
+    recurse: false
+  register: tmux_release_dirs
+  failed_when: false
+
+- name: Remove folders of other releases no record names
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ tmux_release_dirs.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when:
+    - item.path | basename != tmux_release
+    - item.path | basename is match('^[0-9]+\.[0-9]+[a-z]?-r[0-9]+$')
+    - (tmux_paths_in_use | default([]) | select('search', item.path ~ '/') | list | length) == 0

@@ -502,7 +502,7 @@ class TestConfigure:
                 client,
                 "POST",
                 f"/api/v1/registry/hosts/{_SSH_ID}/configure",
-                json={"only": ["docker"], "skip": ["zellij"]},
+                json={"only": ["docker"], "skip": ["tmux"]},
             )
         assert resp.status_code == 202
         assert resp.json() == {
@@ -512,7 +512,7 @@ class TestConfigure:
         }
         assert stub_runner.started[0]["argv"] == [
             "remo", "configure", "--yes", "-v",
-            "--only", "docker", "--skip", "zellij", "--", "mbp",
+            "--only", "docker", "--skip", "tmux", "--", "mbp",
         ]
 
     def test_duplicate_job_is_409_with_existing_id(self, adopted, stub_runner):

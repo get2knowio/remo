@@ -88,7 +88,7 @@ class TestCheckCommand:
     def _results(self, *, missing: bool):
         rows = [provider.Prerequisite("git", True, "present", "/usr/bin/git", "")]
         if missing:
-            rows.append(provider.Prerequisite("zellij", True, "missing", "no", "brew install zellij"))
+            rows.append(provider.Prerequisite("tmux >= 3.4", True, "missing", "no", "brew install tmux"))
         else:
             rows.append(
                 provider.Prerequisite("container engine", True, "not_running", "stopped", "")
@@ -105,7 +105,7 @@ class TestCheckCommand:
         mocker.patch.object(provider, "check_prerequisites", return_value=self._results(missing=True))
         result = runner.invoke(local, ["check"])
         assert result.exit_code == 1
-        assert "brew install zellij" in result.output
+        assert "brew install tmux" in result.output
 
     def test_never_writes(self, runner, mocker, tmp_config_dir):
         mocker.patch.object(provider, "check_prerequisites", return_value=self._results(missing=False))
