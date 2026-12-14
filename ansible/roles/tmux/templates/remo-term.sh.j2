@@ -278,7 +278,7 @@ start_server() {
     # $1 = number of the first terminal, $2 = its program, $3 = extra env (optional)
     prep_sockdir
     server_certainly_gone || return 1
-    rec_tmp=$RECORD.$
+    rec_tmp=$RECORD.$$
     (umask 077 && printf '%s\n' "$TMUX_BIN" >"$rec_tmp") && mv -f "$rec_tmp" "$RECORD"
     TERMINFO_DIRS=$TOOLS/terminfo${TERMINFO_DIRS:+:$TERMINFO_DIRS} \
         T new-session -d -s remo -x 200 -y 50 -n '' -c "$START_DIR" \
