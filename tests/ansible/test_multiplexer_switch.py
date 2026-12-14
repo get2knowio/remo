@@ -200,6 +200,17 @@ def test_the_macos_session_folder_goes_only_when_empty(tmp_path: Path) -> None:
         shutil.rmtree(box.root, ignore_errors=True)
 
 
+def test_the_macos_session_folder_symlink_is_left_in_place(box: Box) -> None:
+    box.fake_zellij("")
+    target = box.root / "keep-zellij"
+    target.mkdir()
+    folder = box.home / ".local" / "state" / "remo" / "zellij"
+    folder.symlink_to(target, target_is_directory=True)
+    assert box.run().returncode == 0
+    assert folder.is_symlink()
+    assert target.is_dir()
+
+
 def test_the_probe_filters_session_names_to_the_hosts_projects() -> None:
     text = (ANSIBLE_DIR / "tasks" / "multiplexer_switch_probe.yml").read_text()
     assert "failed_when: false" in text

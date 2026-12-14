@@ -188,6 +188,20 @@ server_up() {
     T has-session -t =remo 2>/dev/null
 }
 
+server_certainly_gone() {
+    # An existing socket is not ours to remove. A successful probe, a missing
+    # base session on a live server, or any ambiguous error leaves it alone.
+    if [ ! -e "$SOCK" ] && [ ! -L "$SOCK" ]; then
+        return 0
+    fi
+    have_socket || return 1
+    server_probe=$(LC_ALL=C T list-windows -a -F '#{window_index}' 2>&1) && return 1
+    case $server_probe in
+        "no server running on $SOCK") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 terminals() {
     # numbers, ascending
     T list-windows -t =remo -F '#{window_index}' 2>/dev/null | sort -n
@@ -263,7 +277,8 @@ self_command() {
 start_server() {
     # $1 = number of the first terminal, $2 = its program, $3 = extra env (optional)
     prep_sockdir
-    rec_tmp=$RECORD.$$
+    server_certainly_gone || return 1
+    rec_tmp=$RECORD.$
     (umask 077 && printf '%s\n' "$TMUX_BIN" >"$rec_tmp") && mv -f "$rec_tmp" "$RECORD"
     TERMINFO_DIRS=$TOOLS/terminfo${TERMINFO_DIRS:+:$TERMINFO_DIRS} \
         T new-session -d -s remo -x 200 -y 50 -n '' -c "$START_DIR" \
@@ -524,8 +539,11 @@ cmd_view() {
     choose_tmux
     prep_sockdir
     if [ -f "$RECORD" ] && ! server_up; then
-        printf "remo-term: this project's terminals ended with their tmux server; starting a new terminal 1\n" >&2
-        rm -f "$RECORD" "$SOCK"
+        server_certainly_gone || die 7 "could not confirm the tmux server is gone; leaving its socket and record intact"
+        if [ "$mode" != terminal ]; then
+            printf "remo-term: this project's terminals ended with their tmux server; starting a new terminal 1\n" >&2
+        fi
+        # Let tmux handle its own stale socket when starting a server.
     fi
     viewer=v-$(rand8)
     status_file=

@@ -764,6 +764,38 @@ def test_the_record_goes_with_the_last_terminal(term: Term) -> None:
         viewer.close()
 
 
+def test_view_preserves_live_socket_and_record_when_probes_fail(term: Term) -> None:
+    import shlex
+
+    shim = term.root / "tmux-probe-fail"
+    fail = term.root / "fail-probe"
+    shim.write_text(
+        '#!/bin/sh\n'
+        f'if [ -f {shlex.quote(str(fail))} ]; then\n'
+        '  for arg in "$@"; do\n'
+        '    case "$arg" in has-session|list-windows) echo "tmux probe failed" >&2; exit 1;; esac\n'
+        '  done\n'
+        'fi\n'
+        f'exec {shlex.quote(term.tmux)} "$@"\n'
+    )
+    shim.chmod(0o755)
+    assert term.run("new", extra=["--tmux", str(shim)]).returncode == 0
+    sock = term.sock()
+    inode = sock.stat().st_ino
+    record = next(term.sockdir.glob("*.tmux"))
+    original_record = record.read_bytes()
+    fail.touch()
+
+    result = term.run("view", "--new")
+    assert result.returncode == 7
+    assert "could not confirm" in result.stderr
+    assert sock.stat().st_ino == inode
+    assert record.read_bytes() == original_record
+
+    fail.unlink()
+    assert term.lines() == ["1"]
+
+
 def test_a_killed_server_is_reported_and_terminal_1_is_created_again(term: Term) -> None:
     term.run("new")
     term.run("new")
