@@ -1,8 +1,7 @@
-# Upgrading to remo 6.0.0
+# Upgrading from Zellij to tmux
 
-6.0.0 replaces Zellij with tmux everywhere remo keeps a project's session, and
-lets a session hold several terminals (spec 033). It is a breaking release for
-anyone with muscle memory in the old keys.
+Spec 033 replaces Zellij with tmux for project sessions and lets a session
+hold several terminals. The detach key changes with the switch.
 
 ## What changes for you
 
@@ -50,11 +49,16 @@ files it wrote itself, and only if you have not edited them.
 
 ## Downgrading
 
-Going back to a 5.x remo on a switched host is not automatic. End every
-terminal first (`Ctrl ]` then `x` in each, or `exit` in its shell: detaching
-ends nothing), then run the 5.x version's own host upgrade
-(`remo <type> upgrade NAME`, `remo configure NAME` or `remo local setup`). 5.x
-does not know tmux terminals and would leave them running unseen.
+Before switching, back up the host and Remo configuration and retain the
+installer or package for the version you use. To go back, save work and end
+every tmux terminal (`Ctrl ]` then `x`, or `exit` in the shell). Reinstall the
+old CLI, restore its saved registry if needed, and run that version's host
+upgrade or configure command. Check that Zellij sessions attach and project
+data is present.
+
+For 4.4.2, use a retained copy of the verified legacy package. The current
+GitHub Releases installer cannot fetch 4.4.2 because that release has no
+manifest or wheels. [Owner rollback check](../specs/033-tmux-terminals/quickstart.md#b2-combined-candidate-on-a-real-host-before-merging-slice-1)
 
 ## Compatibility
 

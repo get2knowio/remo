@@ -27,8 +27,15 @@ those end. Decisions R1-R16 are in [research.md](research.md).
 | Slice | Pull request | Covers | Commit type | Merge constraint |
 | --- | --- | --- | --- | --- |
 | 0 | tmux build pipeline | FR-060, FR-064, the source digests of FR-061; contract [tmux-release.md](contracts/tmux-release.md) | `build(tmux): …` | any time (no product change) |
-| 1 | the switch (this run's main deliverable) | US1, US2, US3, US4, US5, US8, US9, US10, US11; FR-001 to FR-026, FR-030 to FR-033, FR-040 to FR-044, FR-050, FR-061 to FR-065, FR-070, FR-072, FR-074, FR-075, FR-080 to FR-083, FR-090, FR-091, FR-092 (ending terminals), FR-100, FR-101, FR-110, FR-120 to FR-123 | `feat(sessions)!: …` + `BREAKING CHANGE:` footer | after #256 (5.0.0) merges; after slice 0's release exists and its digests are committed (T054); after the owner's real-host trial (quickstart B1, B2) |
-| 2 | terminals from the command line, and counts | US6, US7; FR-071, FR-073 (menu count, `remo projects list` column), FR-092 (count in confirmations), SC-008 | `feat(sessions): …` | after slice 1; before the 6.0.0 release pull request is merged |
+| 1 | the switch (this run's main deliverable) | US1, US2, US3, US4, US5, US8, US9, US10, US11; FR-001 to FR-026, FR-030 to FR-033, FR-040 to FR-044, FR-050, FR-061 to FR-065, FR-070, FR-072, FR-074, FR-075, FR-080 to FR-083, FR-090, FR-091, FR-092 (ending terminals), FR-100, FR-101, FR-110, FR-120 to FR-123 | `feat(sessions)!: …` + `BREAKING CHANGE:` footer | after slice 0's helper and committed digests (T054) and the owner trial, including direct upgrade and rollback from 4.4.2 (quickstart B1 and B2) |
+| 2 | terminals from the command line, and counts | US6, US7; FR-071, FR-073 (menu count, `remo projects list` column), FR-092 (count in confirmations), SC-008 | `feat(sessions): …` | after slice 1 and the owner checks for slice 2 |
+
+Keep [#256](https://github.com/get2knowio/remo/pull/256) open while
+[#315](https://github.com/get2knowio/remo/pull/315) and
+[#321](https://github.com/get2knowio/remo/pull/321) are qualified and merged.
+Release-please then refreshes #256 for one stable release with the installer,
+host trust and both tmux slices. Choose the version at promotion and obtain
+separate approval to publish.
 
 Why this split (R1): the digests slice 1 commits can only come from a
 workflow run on the default branch; the shared host scripts make a

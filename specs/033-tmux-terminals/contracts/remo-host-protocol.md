@@ -68,8 +68,8 @@ as `zellij`.
 
 ## CLI reading (`core/ssh.probe_host_tools`)
 
-No new round trip. When the local remo is ≥ 6.0.0 and the host reports no
-`multiplexer=tmux`, `remo shell` prints one line, "This host still uses
+No new round trip. When the probe finds a configured host with a version
+marker and no `multiplexer=tmux`, `remo shell` prints one line, "This host still uses
 Zellij: its switch to tmux is pending (live sessions: run `<upgrade
 command>` after ending them)", and connects as before (FR-082). Slice 2's
 `--new`/`--terminal` require both `multiplexer=tmux` and

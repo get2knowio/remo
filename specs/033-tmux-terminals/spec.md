@@ -292,8 +292,9 @@ Settled by the owner (requirements, not questions):
   pinned tmux supports it.
 - **Detach key** (decided 2026-12-05): `Ctrl ]` then `d`; `Ctrl d` now reaches
   the program.
-- **Release** (decided 2026-12-05): 5.0.0 ships as it is; this switch ships as
-  6.0.0.
+- **Release** (updated 2026-12-14): the installer, host trust, and both tmux
+  slices ship together in the next stable release. Choose the version at
+  promotion.
 - **A terminal lives until someone ends it.** The dev container stays up while
   any terminal exists. Ending a terminal from any surface ends it everywhere,
   with a confirmation when something other than the shell is running in it (in
@@ -329,8 +330,8 @@ Settled by the owner (requirements, not questions):
   pipeline; slice 1 the switch on every host type (User Stories 1-5, 8-11);
   slice 2 User Stories 6 and 7 (`--new`, `--terminal`, counts in the menu
   and `remo projects list`). Until slice 2 the menu keeps its live mark, set
-  from the terminal count. Every requirement keeps its force; 6.0.0 is
-  released only after slice 2 has merged.
+  from the terminal count. Both tmux slices must merge before the combined
+  stable release (release sequencing updated 2026-12-14).
 
 **Reconciliation (pipeline Step 1.5)**: not needed. The spec was drafted on
 2026-12-05; no spec's `plan.md` landed after that date (the newest are 030
@@ -481,8 +482,10 @@ The spec is written with each recommendation in place, so it reads as a whole;
   to detach will now end the shell, and so the terminal; the status row's
   detach hint (FR-120) and the release notes (FR-016) are how people find the
   new key.
-- **OQ-5 (decided 2026-12-05): the release.** remo 5.0.0 (release pull request
-  #256) ships as it is; this switch ships as 6.0.0, a major release.
+- **OQ-5 (updated 2026-12-14): the release.** The next stable release
+  combines the installer, host trust, and both tmux slices. Release PR
+  #256 stays open through the merges of #315 and #321. Choose the version
+  and approve publication after release-please refreshes the proposal.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -1009,7 +1012,7 @@ in terminal 2; confirm; check that every surface drops terminal 2.
   program (OSC 52, `set-clipboard`), and bracketed paste. Passthrough of other
   escape sequences (`allow-passthrough`) MUST stay off unless validation shows
   a program the owner uses needs it.
-- **FR-016**: The 6.0.0 release notes MUST say that detach is now `Ctrl ]` then
+- **FR-016**: The combined release notes MUST say that detach is now `Ctrl ]` then
   `d`, that `Ctrl d` now reaches the program (so pressing it at a prompt ends
   the terminal), and that the status row shows the detach key.
 
@@ -1411,9 +1414,10 @@ component. Everything below is **future and untested**.
 
 ## Migration
 
-This is a breaking change: the multiplexer, the detach key and the meaning of
-`Ctrl d` change on every host, and the stop rule gains a condition. It belongs
-in a major release: 6.0.0, after 5.0.0 ships as it is (decided 2026-12-05).
+The multiplexer, detach key, and meaning of `Ctrl d` change on every host.
+The stop rule gains a condition. These changes ship with the installer and
+host trust in one major release. Qualify direct upgrade and rollback from
+4.4.2 on a scratch host before merging slice 1.
 
 1. **What happens to live sessions on upgrade.** Nothing, until they end. The
    host upgrade probes for live Zellij sessions exactly as today's guard does,
@@ -1436,9 +1440,11 @@ in a major release: 6.0.0, after 5.0.0 ships as it is (decided 2026-12-05).
    (`zellij_min_version`, the apt-or-binary choice, the latest-release lookup
    and fallback), the per-version session-folder concern, the macOS socket-dir
    pin.
-6. **Downgrade.** Going back to an older remo on a switched host is not
-   supported automatically; the release notes say to end all terminals first
-   and re-run the old version's host upgrade.
+6. **Downgrade.** End all tmux terminals after saving work. Restore the
+   previously installed CLI from its original verified distribution, then
+   run that CLI's host upgrade or configure command. For 4.4.2, use a
+   retained legacy package because the GitHub release lacks install assets.
+   Verify the old session path and preserved project data.
 
 ## Success Criteria *(mandatory)*
 

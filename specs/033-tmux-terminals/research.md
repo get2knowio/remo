@@ -12,7 +12,7 @@ confirms or overturns the decisions marked *gated*.
 
 - **Decision**: Slice 0, the tmux build pipeline, is its own small pull
   request. Slice 1, the switch itself (every host type, User Stories 1-5, 8,
-  9, 10, 11, and `--exec` through a terminal), is the 6.0.0 feature pull
+  9, 10, 11, and `--exec` through a terminal), is the breaking feature pull
   request. Slice 2 (User Stories 6 and 7: `--new`, `--terminal`, terminal
   counts in the menu and `remo projects list`, counts in delete
   confirmations) follows. This run's `tasks.md` covers slices 0 and 1;
@@ -25,8 +25,8 @@ confirms or overturns the decisions marked *gated*.
     byte-reproducible (**Inferred**), so the digests cannot be produced
     inside slice 1's own pull request. Slice 0 merging first breaks the
     cycle.
-  - Slice 0 changes no product behaviour (commit type `build:`), so it may
-    merge before the 5.0.0 release pull request #256. Its x86_64 build also
+  - Slice 0 changes no product behaviour (commit type `build:`), so it can
+    merge independently of the product release. Its x86_64 build also
     feeds the owner's real-host trial (validation item 1 needs an x86_64
     static tmux that does not exist yet).
   - The host scripts are shared by every host type (`host_scripts.yml`
@@ -41,9 +41,11 @@ confirms or overturns the decisions marked *gated*.
   five slices as listed in the run brief (the stop-rule condition cannot be
   separated from the first terminal: a detached viewer would otherwise stop
   the container and kill the terminal; see R7).
-- **Release**: 6.0.0 is released only after slices 1 and 2 have merged
-  (release-please accumulates them in one release pull request). Slice 1
-  must not merge before #256.
+- **Release** (updated 2026-12-14): the installer, host trust, and both
+  tmux slices ship in one stable release. Keep #256 open until both slices
+  merge and release-please refreshes the proposal. The version is chosen
+  at promotion.
+
 - **Slice 2 confirmation coverage**: The terminal menu shows the count and
   its existing delete confirmation names the count. FR-092 also names
   rebuild. There is no interactive rebuild command in the host menu, and
@@ -303,14 +305,15 @@ confirms or overturns the decisions marked *gated*.
 
 ## R16. Release mechanics
 
-- **Decision**: slice 1's squash commit is `feat(sessions)!: tmux replaces
-  Zellij; several terminals per session (spec 033)` with a `BREAKING
-  CHANGE:` footer stating the detach key change; release-please (`simple`,
-  conventional commits, current manifest 4.4.2 with 5.0.0 pending in #256)
-  then proposes 6.0.0 after 5.0.0 is released. Slice 0 uses
-  `build(tmux): …` (no release entry). Slice 2 uses `feat(sessions): …`.
-- **Rationale**: `feat!`/`BREAKING CHANGE` drives a major bump (CONTRIBUTING
-  "Stable Release"); merging slice 1 before #256 would fold it into 5.0.0.
+- **Decision** (updated 2026-12-14): slice 1's squash commit uses
+  `feat(sessions)!` with a `BREAKING CHANGE:` footer linking the tmux
+  upgrade guide and stating the detach key change. Slice 0 uses
+  `build(tmux): …` and slice 2 uses `feat(sessions): …`. Release-please
+  collects both slices in #256. The published baseline is 4.4.2. Choose
+  the version and approve publication after verifying the combined candidate.
+- **Rationale**: `feat!`/`BREAKING CHANGE` signals the major bump. The
+  direct upgrade and rollback trial covers the version transition users
+  will take. See [quickstart B2](quickstart.md#b2-combined-candidate-on-a-real-host-before-merging-slice-1).
 
 ## Validation results — 2026-12-13
 
@@ -323,5 +326,5 @@ commit `75c160cb233fb3c69b2c9b2e887537639281af6c` and main commit
 | [tmux release](https://github.com/get2knowio/remo/releases/tag/tmux-3.8-r1) | GitHub metadata reports x86_64 SHA-256 `2482d900cc8ce05b1fed05de3ad2c9d34b39a232c33867c1ba61f9217724d027` and aarch64 SHA-256 `d000625b516c0334817e151daa570e8c067eb928792848a439e07f550154af23`. Both match the role pins. GitHub's attestation API returns one bundle for each digest. The release download returned HTTP 618 in the test environment. Byte rehash and cryptographic attestation verification of the downloaded archives are pending. |
 | Deacon 0.5.0 | Both published archive digests match the role pins. On x86_64 Linux with Docker 29.9.2, `up --mount …,readonly` produced `Mounts[].RW == false`, a write failed inside the container, and `exec --workspace-folder` accepted a tar archive on stdin. Used a disposable Alpine container. |
 | Reference CLI 0.92.0 | The npm archive matches the role's SHA-512 pin. The runtime rejected the read-only mount argument and passed a separate disposable container check without a tools mount, using `exec --workspace-folder` to unpack a tar stream. |
-| Owner Part B (T055–T058) | NOT RUN. The full trial requires real Remo hosts, the one-hour agent run, a live 5.x Zellij migration, nested container engines, the desktop and remote terminal matrix, and the decisions in [#311](https://github.com/get2knowio/remo/issues/311). |
-| Release order | `v4.4.2` remains the latest stable release. [#256](https://github.com/get2knowio/remo/pull/256) stays a merge gate for slice 1. |
+| Owner Part B (T055–T058) | NOT RUN. The full trial requires real Remo hosts, the one-hour agent run, a live 4.4.2 Zellij migration and rollback, nested container engines, the desktop and remote terminal matrix, and the decisions in [#311](https://github.com/get2knowio/remo/issues/311). |
+| Release order (updated 2026-12-14) | `v4.4.2` is the stable baseline. Keep [#256](https://github.com/get2knowio/remo/pull/256) open while both slices qualify and merge. |

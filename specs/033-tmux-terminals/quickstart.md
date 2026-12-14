@@ -95,24 +95,41 @@ Record in `research.md` (a "Validation results" section), item by item:
 Clean up: `deacon exec … /opt/remo-trial/bin/tmux -S /tmp/trial.sock
 kill-server`; recreate the container without the trial mount; `rm -rf ~/rt`.
 
-### B2. Slice 1 on a real host (before merging slice 1)
+### B2. Combined candidate on a real host (before merging slice 1)
 
-    uv tool install --force "git+https://github.com/get2knowio/remo@033-tmux-switch"
-    remo <type> upgrade <scratch-host>          # or: remo configure <name> / remo local setup
+Use a scratch host and an isolated workstation environment. Record the
+full commit SHA of a candidate that includes the installer, host trust and
+both tmux slices. Before merge, the stacked slice 2 branch supplies this
+candidate. Build its wheels off-index and install them in the isolated
+environment with the plugins needed for the host. Record the wheel digests.
 
-Then, on the scratch host:
+Run the following on scratch systems:
 
 - User Stories 1-5, 8-11 acceptance scenarios with `term-scratch` and
   `term-plain`; SC-001 (one hour, three counters), SC-002, SC-003, SC-005,
   SC-006, SC-007 (`ps -ef | grep tmux` on the host shows no client for
   `term-scratch`; `docker inspect` shows only the read-only `/opt/remo`
   mount; `ss -ltn` unchanged), SC-010 (`ps -o rss` of the server).
-- **Upgrade from Zellij (US8)**: on a host still on remo 5.x with a live
-  Zellij session in `term-scratch`, install the branch and run the upgrade:
-  the run names the session and changes no script; `remo shell` says the
-  switch is pending. `zellij kill-session term-scratch`, upgrade again:
-  switched; a third run reports `changed=0`. First attach to the old
-  container brings tmux in without recreating it.
+- **Upgrade from Zellij (US8)**: configure the host with the legacy 4.4.2
+  CLI. Save a pre-upgrade backup of the scratch host and workstation state
+  and retain a verified 4.4.2 wheel from the legacy package index. Start a
+  live Zellij session in `term-scratch` and record its container identity and
+  a marker in the persistent project data. Run the pinned candidate's
+  `remo <type> upgrade <scratch-host>` or `remo configure <scratch-host>`.
+  Verify the run names the session, leaves the session scripts, host-info
+  and login hooks in place, and lets the candidate's `remo shell` report
+  the pending switch and reattach to the same session with work intact.
+  End the Zellij session, rerun the upgrade, and confirm the switch. Verify
+  a third run reports `changed=0` and the first tmux attach uses the
+  existing container and preserves the marker.
+- **Rollback to 4.4.2**: save work and end all test tmux terminals. Reinstall
+  the saved legacy wheel in the isolated workstation environment. Restore
+  the backed-up 4.4.2 registry if it was migrated, then run the legacy CLI's
+  host upgrade or configure command. Verify the 4.4.2 CLI and host tools,
+  Zellij attach and detach, and preserved project data. If the in-place
+  attempt fails, restore the scratch host backup and record the in-place
+  result separately. The stable installer cannot fetch 4.4.2 because that
+  GitHub release has no manifest or wheels.
 - **Each host type**: once on Hetzner or EC2, once on Incus or Proxmox, once
   on a local macOS host (`remo local setup`, then the same from another
   workstation over ssh), once on local Linux.
@@ -120,10 +137,13 @@ Then, on the scratch host:
   `ansible/roles/tmux/defaults/main.yml` and run the upgrade against the
   scratch host: the run fails naming both digests. Revert.
 
-Record results in the pull request description (Constitution VI asks which
-conditional paths were exercised).
+Record the baseline, candidate SHA, wheel digests, and the upgrade and rollback
+results in the pull request description (Constitution VI asks which conditional
+paths were exercised). After both slices merge, repeat the installer and
+upgrade checks against the exact combined release-please candidate before
+approving publication.
 
-### B3. Slice 2 on a real host (before 6.0.0)
+### B3. Slice 2 on a real host (before merging slice 2)
 
 Use the slice 2 client and upgrade a scratch host to the matching host scripts.
 With an active program in the first terminal, run `remo shell HOST -p
