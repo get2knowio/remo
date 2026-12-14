@@ -399,35 +399,30 @@ remo_detach() {
 # Run a command with a time limit: `timeout`, `gtimeout` (Homebrew coreutils),
 # else a watchdog that kills it, so a hung `git fetch` never blocks a menu.
 remo_timeout() (
-    local secs="$1" signal=TERM opts=()
+    local secs="$1" signal=TERM
     shift
-    # Read-only count probes have a hard deadline, even for clients that
-    # catch TERM and wait for the engine to finish. Keep normal shutdown
-    # semantics for other callers such as git fetch.
+    # Use the same process-group watchdog for hard read-only probes on both
+    # Linux and macOS. Ordinary commands retain their TERM-based timeout.
     if [[ "${1:-}" == --hard ]]; then
         shift
         signal=KILL
-        opts=(-s KILL)
-    fi
-    if command -v timeout >/dev/null 2>&1; then
-        timeout "${opts[@]}" "$secs" "$@"
+    elif command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@"
         return $?
-    fi
-    if command -v gtimeout >/dev/null 2>&1; then
-        gtimeout "${opts[@]}" "$secs" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$secs" "$@"
         return $?
     fi
     # Give the command its own process group. Killing only the wrapper can
     # leave a child holding the capture pipe open (e.g. a hung Docker query).
     set -m
     "$@" &
-    local pid=$! rc watchdog
+    local pid=$! rc=0 watchdog
     ( sleep "$secs"; kill -s "$signal" -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
     watchdog=$!
-    wait "$pid" 2>/dev/null
-    rc=$?
-    kill -TERM -- "-$watchdog" 2>/dev/null
-    wait "$watchdog" 2>/dev/null
+    wait "$pid" 2>/dev/null || rc=$?
+    kill -TERM -- "-$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
     return "$rc"
 )
 
@@ -614,17 +609,22 @@ remo_container_tools_stream() {
 # Bound the whole reply before loading it into Bash. A valid one is at most
 # "running\n999\n". Replace NUL (which Bash discards) with an invalid byte,
 # and preserve extra blank lines through command substitution with a sentinel.
-# Time-bound the readers as well as the runtime. A runtime child can keep an
-# inherited output pipe open after the runtime itself has been stopped.
-_remo_count_query() {
+# Capture at most 17 bytes in a file. Once the watchdog returns, reading
+# the file cannot wait for a descendant that still has a write descriptor.
+_remo_count_query() (
+    local output rc=0
+    output="$(mktemp)" || return 1
+    trap 'rm -f -- "$output"' EXIT
     remo_timeout 2 --hard bash -c '
         set -o pipefail
         rc=0
         "$@" | head -c 16 | LC_ALL=C tr "\000" "?" || rc=$?
         printf "."
         exit "$rc"
-    ' remo-count-query "$@" 2>/dev/null
-}
+    ' remo-count-query "$@" </dev/null >"$output" 2>/dev/null || rc=$?
+    cat "$output"
+    return "$rc"
+)
 
 # Print the terminal count and container state for a project. The container
 # lookup and runtime exec share the same 2 s deadline (FR-073). No container
