@@ -188,6 +188,20 @@ server_up() {
     T has-session -t =remo 2>/dev/null
 }
 
+server_certainly_gone() {
+    # An existing socket is not ours to remove. A successful probe, a missing
+    # base session on a live server, or any ambiguous error leaves it alone.
+    if [ ! -e "$SOCK" ] && [ ! -L "$SOCK" ]; then
+        return 0
+    fi
+    have_socket || return 1
+    server_probe=$(LC_ALL=C T list-windows -a -F '#{window_index}' 2>&1) && return 1
+    case $server_probe in
+        "no server running on $SOCK") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 terminals() {
     # numbers, ascending
     T list-windows -t =remo -F '#{window_index}' 2>/dev/null | sort -n
@@ -263,6 +277,7 @@ self_command() {
 start_server() {
     # $1 = number of the first terminal, $2 = its program, $3 = extra env (optional)
     prep_sockdir
+    server_certainly_gone || return 1
     rec_tmp=$RECORD.$$
     (umask 077 && printf '%s\n' "$TMUX_BIN" >"$rec_tmp") && mv -f "$rec_tmp" "$RECORD"
     TERMINFO_DIRS=$TOOLS/terminfo${TERMINFO_DIRS:+:$TERMINFO_DIRS} \
@@ -339,9 +354,9 @@ attach_viewer() {
     # Last: a terminal that has already ended must not stop the rest.
     set -- "$@" ';' select-window -t "$v:$show"
     if [ -n "$receipt" ]; then
-        # Only executed after the interactive client attaches and selects its window.
-        receipt_file=$(q "$SOCKDIR/$KEY.receipt.$receipt" | sed 's/#/##/g')
-        set -- "$@" ';' run-shell "umask 077; : > $receipt_file"
+        # Scoped to this tmux server, not the viewer. It survives detach
+        # without a time-based cleanup that can race a different tab.
+        set -- "$@" ';' set-option -g "@remo_receipt_$receipt" 1
     fi
     T "$@"
     st=$?
@@ -547,16 +562,15 @@ cmd_view() {
     done
     if [ -n "$selection_receipt" ]; then
         [ "$mode" = terminal ] && valid_receipt "$selection_receipt" || usage
-        if [ -d "$SOCKDIR" ]; then
-            find "$SOCKDIR" -type f -name "$KEY.receipt.*" -mmin +5 -exec rm -f {} + 2>/dev/null || true
-        fi
     fi
     choose_tmux
+    # Selecting a terminal is read-only until the requested viewer exists.
     if [ "$mode" != terminal ]; then
         prep_sockdir
         if [ -f "$RECORD" ] && ! server_up; then
+            server_certainly_gone || die 7 "could not confirm the tmux server is gone; leaving its socket and record intact"
             printf "remo-term: this project's terminals ended with their tmux server; starting a new terminal 1\n" >&2
-            rm -f "$RECORD" "$SOCK"
+            # Let tmux handle its own stale socket when starting a server.
         fi
     fi
     viewer=v-$(rand8)
@@ -671,9 +685,11 @@ valid_receipt() {
 
 cmd_check_receipt() {
     [ "$#" -eq 1 ] && valid_receipt "$1" || usage
-    receipt_path="$SOCKDIR/$KEY.receipt.$1"
-    [ -f "$receipt_path" ] && [ ! -L "$receipt_path" ] || return 1
-    rm -- "$receipt_path"
+    have_socket || return 1
+    choose_tmux
+    receipt_option="@remo_receipt_$1"
+    [ "$(T show-options -gv "$receipt_option" 2>/dev/null)" = 1 ] || return 1
+    T set-option -gu "$receipt_option"
 }
 
 case $VERB in

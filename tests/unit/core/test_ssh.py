@@ -630,3 +630,44 @@ class TestShellConnectTabKey:
         callback.assert_called_once()
         with attachment_lock(key):
             pass
+
+    @pytest.mark.parametrize("terminal", [None, "main"])
+    def test_attachment_lock_io_failure_connects_without_resume(
+        self, run, hetzner_host, mocker, monkeypatch, tmp_path, terminal
+    ):
+        from remo_cli.core.ssh import shell_connect
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        monkeypatch.setenv("REMO_TAB_KEY", "b" * 32)
+        (tmp_path / "tab-attachments").write_text("not a directory")
+        warning = mocker.patch("remo_cli.core.ssh.print_warning")
+        callback = MagicMock()
+        run.return_value = MagicMock(returncode=0)
+        assert shell_connect(
+            hetzner_host, [], True, project="A", terminal=terminal,
+            tab_key="a" * 32, on_connect=callback,
+        ) == 0
+        callback.assert_not_called()
+        warning.assert_called_once()
+        run.assert_called_once()
+        argv = run.call_args.args[0]
+        assert "SendEnv=REMO_TAB_KEY" not in argv
+        assert "REMO_TAB_KEY" not in run.call_args.kwargs["env"]
+        assert "--receipt" not in argv[-1]
+
+    def test_busy_tab_does_not_launch_second_connection(
+        self, run, hetzner_host, monkeypatch, tmp_path
+    ):
+        from remo_cli.core.errors import PreconditionError
+        from remo_cli.core.ssh import shell_connect
+        from remo_cli.core.tab_records import attachment_lock
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        callback = MagicMock()
+        key = "a" * 32
+        with attachment_lock(key), pytest.raises(PreconditionError, match="already has"):
+            shell_connect(
+                hetzner_host, [], True, project="A", terminal="main", tab_key=key, on_connect=callback
+            )
+        run.assert_not_called()
+        callback.assert_not_called()

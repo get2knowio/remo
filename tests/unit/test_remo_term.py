@@ -770,6 +770,38 @@ def test_the_record_goes_with_the_last_terminal(term: Term) -> None:
         viewer.close()
 
 
+def test_view_preserves_live_socket_and_record_when_probes_fail(term: Term) -> None:
+    import shlex
+
+    shim = term.root / "tmux-probe-fail"
+    fail = term.root / "fail-probe"
+    shim.write_text(
+        '#!/bin/sh\n'
+        f'if [ -f {shlex.quote(str(fail))} ]; then\n'
+        '  for arg in "$@"; do\n'
+        '    case "$arg" in has-session|list-windows) echo "tmux probe failed" >&2; exit 1;; esac\n'
+        '  done\n'
+        'fi\n'
+        f'exec {shlex.quote(term.tmux)} "$@"\n'
+    )
+    shim.chmod(0o755)
+    assert term.run("new", extra=["--tmux", str(shim)]).returncode == 0
+    sock = term.sock()
+    inode = sock.stat().st_ino
+    record = next(term.sockdir.glob("*.tmux"))
+    original_record = record.read_bytes()
+    fail.touch()
+
+    result = term.run("view", "--new")
+    assert result.returncode == 7
+    assert "could not confirm" in result.stderr
+    assert sock.stat().st_ino == inode
+    assert record.read_bytes() == original_record
+
+    fail.unlink()
+    assert term.lines() == ["1"]
+
+
 def test_a_killed_server_is_reported_and_terminal_1_is_created_again(term: Term) -> None:
     term.run("new")
     term.run("new")
@@ -797,11 +829,22 @@ def test_terminal_selection_receipt_proves_live_attach_and_is_single_use() -> No
         receipt = "b" * 32
         viewer = term.viewer("view", "--terminal", "1", "--receipt", receipt)
         try:
-            wait_for(lambda: bool(list(term.sockdir.glob("*.receipt." + receipt))))
-            # A closed PTY is a dropped transport, not a clean tmux detach.
-            os.kill(viewer.pid, signal.SIGHUP)
-            viewer.wait_exit()
-            assert term.run("check-receipt", receipt).returncode == 0
+            option = "@remo_receipt_" + receipt
+            wait_for(lambda: term.tmuxcmd("show-options", "-gv", option).strip() == "1")
+            # No age check: even an old server and an overlapping second tab
+            # must preserve the first receipt until its own control lookup.
+            os.utime(term.sock(), (1, 1))
+            second_nonce = "c" * 32
+            second = term.viewer("view", "--terminal", "1", "--receipt", second_nonce)
+            try:
+                wait_for(lambda: term.tmuxcmd("show-options", "-gv", "@remo_receipt_" + second_nonce).strip() == "1")
+                assert term.run("check-receipt", second_nonce).returncode == 0
+                # A closed PTY is a lost transport, not a clean detach.
+                os.kill(viewer.pid, signal.SIGHUP)
+                viewer.wait_exit()
+                assert term.run("check-receipt", receipt).returncode == 0
+            finally:
+                second.close()
             assert term.run("check-receipt", receipt).returncode == 1
             assert len(term.lines()) == 1
         finally:

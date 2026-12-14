@@ -46,21 +46,17 @@
     - (item.stat.checksum | default('')) not in remo_zellij_legacy_digests
 
 # The macOS session directory remo once pinned: removed only when empty.
-- name: Look at the session folder remo once pinned on macOS
-  ansible.builtin.find:
-    paths: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.local/state/remo/zellij"
-    file_type: any
-    hidden: true
-  register: remo_zellij_state_dir
+- name: Remove the pinned session folder atomically when empty
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - -c
+      - '[ ! -L "$1" ] && [ -r "$1" ] && [ -x "$1" ] && exec rmdir -- "$1"'
+      - remo-zellij-cleanup
+      - "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.local/state/remo/zellij"
+  register: remo_zellij_state_cleanup
+  changed_when: (remo_zellij_state_cleanup.rc | default(1)) == 0
   failed_when: false
-
-- name: Remove the pinned session folder when it holds nothing
-  ansible.builtin.file:
-    path: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.local/state/remo/zellij"
-    state: absent
-  when:
-    - remo_zellij_state_dir.matched is defined
-    - remo_zellij_state_dir.matched | default(1) == 0
 
 - name: Find the Zellij binary
   ansible.builtin.shell: |

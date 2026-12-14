@@ -81,8 +81,10 @@ folder unsafe (wrong owner or mode).
 
 For a tab with resume enabled, `view --terminal N_OR_NAME --receipt NONCE`
 uses a fresh 32-character lowercase hexadecimal nonce. The selected viewer
-queues a private, one-time receipt after attachment and successful window
-selection. A separate noninteractive `check-receipt NONCE` consumes it; the
+queues a one-time receipt scoped to its tmux server after attachment and
+successful window selection. Another tab cannot expire it while that server
+is alive; if the server itself ends before lookup, confirmation is unavailable.
+A separate noninteractive `check-receipt NONCE` consumes it; the
 CLI uses the authenticated host control path (or the local host adapter),
 not terminal output or the interactive process's exit code, to update the
 host and local project's resume route.
@@ -93,4 +95,6 @@ a failed receipt check leaves the former route intact. A complete network
 outage can prevent confirmation even when the viewer did attach: the client
 makes one bounded, five-second check, then preserves the previous route
 rather than guessing. The route records host and project, not a terminal
-number. No keys, endpoints or behavior are added to the web console.
+number. If the local resume lock cannot be created, the connection proceeds
+with neither resume write; genuine contention for the same tab is refused.
+No keys, endpoints or behavior are added to the web console.

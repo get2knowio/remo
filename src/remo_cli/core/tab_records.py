@@ -33,6 +33,10 @@ class TabRecordError(Exception):
     """The tab store could not be read-modify-written (never an OSError)."""
 
 
+class TabAttachmentBusyError(TabRecordError):
+    """This tab already has a live process holding its attachment lock."""
+
+
 @dataclass(frozen=True)
 class TabRecord:
     host: str
@@ -78,8 +82,8 @@ def attachment_lock(key: str) -> Iterator[None]:
     """One interactive attachment per workstation tab, including receipt reconciliation."""
     if re.fullmatch(r"[0-9a-f]{32}", key) is None:
         raise TabRecordError("invalid tab identity")
-    lock_dir = get_remo_home() / "tab-attachments"
     try:
+        lock_dir = get_remo_home() / "tab-attachments"
         lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(lock_dir / key, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     except OSError as error:
@@ -88,7 +92,7 @@ def attachment_lock(key: str) -> Iterator[None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise TabRecordError("this tab already has a Remo connection") from error
+            raise TabAttachmentBusyError("this tab already has a Remo connection") from error
         except OSError as error:
             raise TabRecordError(f"cannot lock this tab's connection: {error}") from error
         yield
