@@ -162,7 +162,7 @@ def test_local_setup_installs_then_second_run_changes_nothing(tmp_path: Path) ->
         if p.is_file() and not rel.startswith(".ansible") and rel not in RC_FILES:
             assert rel.startswith(allowed), rel
     assert (state / "host-info").read_text() == (
-        "host_kind=local\nmenu_command=1\ninstalled_by=9.9.9\nmultiplexer=tmux\n"
+        "host_kind=local\nmenu_command=1\ninstalled_by=9.9.9\nmultiplexer=tmux\nterminal_selection=1\n"
     )
     assert stat.S_IMODE((state / "host-info").stat().st_mode) == 0o644
 
@@ -231,10 +231,10 @@ def _render_host_info(**variables: object) -> str:
 
 def test_host_info_template_remote_and_local() -> None:
     assert _render_host_info(remo_version="1.2.3") == (
-        "host_kind=remote\nmenu_command=1\ninstalled_by=1.2.3\nmultiplexer=tmux\n"
+        "host_kind=remote\nmenu_command=1\ninstalled_by=1.2.3\nmultiplexer=tmux\nterminal_selection=1\n"
     )
     assert _render_host_info(remo_local_install=True) == (
-        "host_kind=local\nmenu_command=1\ninstalled_by=\nmultiplexer=tmux\n"
+        "host_kind=local\nmenu_command=1\ninstalled_by=\nmultiplexer=tmux\nterminal_selection=1\n"
     )
     assert _render_host_info(remo_local_install=False).startswith("host_kind=remote\n")
 

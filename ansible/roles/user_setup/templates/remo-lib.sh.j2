@@ -614,13 +614,17 @@ remo_container_tools_stream() {
 # Bound the whole reply before loading it into Bash. A valid one is at most
 # "running\n999\n". Replace NUL (which Bash discards) with an invalid byte,
 # and preserve extra blank lines through command substitution with a sentinel.
-_remo_count_query() (
-    set -o pipefail
-    local rc=0
-    remo_timeout 2 --hard "$@" 2>/dev/null | head -c 16 | LC_ALL=C tr '\000' '?' || rc=$?
-    printf '.'
-    return "$rc"
-)
+# Time-bound the readers as well as the runtime. A runtime child can keep an
+# inherited output pipe open after the runtime itself has been stopped.
+_remo_count_query() {
+    remo_timeout 2 --hard bash -c '
+        set -o pipefail
+        rc=0
+        "$@" | head -c 16 | LC_ALL=C tr "\000" "?" || rc=$?
+        printf "."
+        exit "$rc"
+    ' remo-count-query "$@" 2>/dev/null
+}
 
 # Print the terminal count and container state for a project. The container
 # lookup and runtime exec share the same 2 s deadline (FR-073). No container

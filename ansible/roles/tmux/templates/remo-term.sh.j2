@@ -561,7 +561,8 @@ cmd_view() {
         esac
     done
     if [ -n "$selection_receipt" ]; then
-        [ "$mode" = terminal ] && valid_receipt "$selection_receipt" || usage
+        [ "$mode" = terminal ] || usage
+        valid_receipt "$selection_receipt" || usage
     fi
     choose_tmux
     # Selecting a terminal is read-only until the requested viewer exists.
@@ -684,7 +685,8 @@ valid_receipt() {
 }
 
 cmd_check_receipt() {
-    [ "$#" -eq 1 ] && valid_receipt "$1" || usage
+    [ "$#" -eq 1 ] || usage
+    valid_receipt "$1" || usage
     have_socket || return 1
     choose_tmux
     receipt_option="@remo_receipt_$1"

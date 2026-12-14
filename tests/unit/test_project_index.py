@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment
 
-from tests.unit.test_session_shell import approve_reference
+from tests.unit.test_session_shell import approve_reference, tool_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "ansible" / "roles" / "user_setup" / "templates"
@@ -378,12 +378,19 @@ def test_ten_terminal_counts_run_in_parallel(tmp_path: Path, verb: str) -> None:
     assert duration < 2, f"ten project counts took {duration:.2f}s"
 
 
-def test_terminal_counts_share_a_timeout_across_container_lookup_and_exec(tmp_path: Path) -> None:
+@pytest.mark.parametrize("portable_timeout", [False, True], ids=["system", "watchdog"])
+def test_terminal_counts_share_a_timeout_across_container_lookup_and_exec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, portable_timeout: bool,
+) -> None:
     root = tmp_path / "projects"
     dirs = [root / name for name in ("slow-ps", "slow-both", "slow-exec", "running", "stopped")]
     for path in dirs:
         (path / ".devcontainer").mkdir(parents=True)
     host = Host(tmp_path, root)
+    if portable_timeout:
+        tools = tool_path(tmp_path / "tools")
+        env = {**host.env(), "PATH": f"{host.shims}:{tools}"}
+        monkeypatch.setattr(host, "env", lambda: env)
     _install_count_shims(host, dirs)
     host._shim("docker", '''case "$4" in
         *=*/slow-ps) sleep 5 ;;
@@ -394,7 +401,7 @@ def test_terminal_counts_share_a_timeout_across_container_lookup_and_exec(tmp_pa
     host._shim("devcontainer", '''[ "$1" = exec ] || exit 1
     case "$3" in
         */slow-both) sleep 1.2 ;;
-        */slow-exec) trap "" TERM; sleep 4 ;;
+        */slow-exec) bash -c 'set -m; sleep 4 & wait' ;;
     esac
     echo 03''')
     start = time.monotonic()
@@ -603,7 +610,6 @@ def _menu(host: Host, selections: list[tuple[str, str]], stdin: str = "") -> sub
     shell = host.bin / "remo-session-shell"
     shell.write_text(f'#!/bin/sh\necho "remo-session-shell $*" >>"{host.root}/zellij.log"\nexit 0\n')
     shell.chmod(0o755)
-    host._shim("sleep", "exit 0")
     assert BASH is not None
     return subprocess.run(
         [BASH, str(menu)], capture_output=True, text=True, env=host.env(), input=stdin, timeout=60
@@ -651,11 +657,18 @@ def test_menu_names_terminal_counts_without_changing_the_selected_name(host: Hos
     ]
 
 
-def test_menu_delete_confirmation_names_the_count(host: Host) -> None:
+@pytest.mark.parametrize("portable_timeout", [False, True], ids=["system", "watchdog"])
+def test_menu_delete_confirmation_names_the_count(
+    host: Host, monkeypatch: pytest.MonkeyPatch, portable_timeout: bool,
+) -> None:
     assert host.projects_dir is not None
     path = host.projects_dir / "c"
     (path / ".devcontainer").mkdir()
     _install_count_shims(host, [path])
+    if portable_timeout:
+        tools = tool_path(host.root / "tools")
+        env = {**host.env(), "PATH": f"{host.shims}:{tools}"}
+        monkeypatch.setattr(host, "env", lambda: env)
     host._shim("docker", '[ "$1" = ps ] && echo running')
     host._shim("devcontainer", "echo 3")
     result = _menu(host, [("d", "c [3 terminals]")], stdin="no\n")
