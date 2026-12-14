@@ -24,7 +24,7 @@ your personal private key never leaves the workstation. See
 [Deployment modes](#deployment-modes-mounts-vs-adoption) and
 [CLI-to-web adoption](#cli-to-web-adoption).
 
-> **Sessions are tmux since 6.0.0.** The console attaches through `remo-host sessions attach` as
+> **Spec 033 switches sessions to tmux.** The console attaches through `remo-host sessions attach` as
 > before, which now shows a tmux viewer (one status row with the detach hint, tabs with several
 > terminals). The API field `zellij_state` keeps its name and its values (`active` when the
 > project has at least one terminal, otherwise `absent`) so older clients keep working; the console

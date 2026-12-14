@@ -317,9 +317,9 @@ laptop can share one (the other viewer shows a cropped picture with filler).
 - **Detach**: `Ctrl ]` then `d` returns to the project menu
 - **Reconnect**: SSH back in, select the same project to resume exactly where you left off
 
-> **6.0.0 changes the keys.** Detach is `Ctrl ]` then `d` (it used to be
+> **The tmux migration changes the keys.** Detach is `Ctrl ]` then `d` (it used to be
 > `Ctrl d`), and `Ctrl d` now reaches your program, so pressing it at a prompt
-> ends that terminal. See [Upgrading to 6.0.0](docs/upgrading-to-6.md).
+> ends that terminal. See [Upgrading to tmux](docs/upgrading-to-tmux.md).
 
 ### Project Menu
 

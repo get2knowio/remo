@@ -27,8 +27,10 @@ never run Ansible against a host; no commit or push).
 
 **Pull requests**: Phase 1 can be opened as its own pull request
 (`build(tmux): …`) as soon as it is done. Phases 2-10 form the slice 1 pull
-request (`feat(sessions)!: …`), which stays a draft until T054 (digests),
-T055-T058 (owner trial) and the merge of #256.
+request (`feat(sessions)!: …`), which stays a draft until T054 (digests)
+and T055–T058 (owner trial, including direct 4.4.2 upgrade and rollback).
+Keep the release PR #256 open through the merges of #315 and #321. Confirm
+the combined release version and publication approval after it refreshes.
 
 ## Phase 1: Setup — slice 0, the tmux build pipeline
 
@@ -166,8 +168,8 @@ and switch task files twice against a temp HOME with a fake `zellij`.
 
 - [X] T054 Replace the placeholder digests in ansible/roles/tmux/defaults/main.yml with the two values from the published `SHA256SUMS` (T007), and set `tmux_release`/`tmux_releases` to the published release; run tests/unit/test_tmux_pins.py and tests/ansible/test_tmux_role.py (this task needs only the two hex values from the owner; it does not download anything)
 - [ ] T055 [OWNER] quickstart.md B1 items 1-7 on one Linux host over real ssh (no remo code), including **Claude Code running in a terminal for an hour** (item 3); record results in a "Validation results" section of research.md; any failure goes back to the owner before slice 1 merges
-- [ ] T056 [OWNER] quickstart.md B2 on that host with the slice 1 branch (`uv tool install --force "git+https://github.com/get2knowio/remo@033-tmux-switch"`, then `remo <type> upgrade <scratch-host>`): User Stories 1-5 and 9-11, SC-001, SC-002, SC-003, SC-005, SC-006, SC-007, SC-010
-- [ ] T057 [OWNER] quickstart.md B2 "Upgrade from Zellij": a host on remo 5.x with a live Zellij session in `term-scratch`; deferred run, pending notice from `remo shell`, `zellij kill-session term-scratch`, switched run, third run `changed=0`, first attach to the pre-switch container (stream path, no recreation) (US8, SC-009); SC-011 tampered digest
+- [ ] T056 [OWNER] quickstart.md B2 on that host with a pinned combined candidate that includes both tmux slices. Record the candidate SHA and run User Stories 1-5 and 9-11, SC-001, SC-002, SC-003, SC-005, SC-006, SC-007, SC-010.
+- [ ] T057 [OWNER] quickstart.md B2 "Upgrade from Zellij" and "Rollback to 4.4.2": start at 4.4.2 with a live Zellij project session, verify deferral and continued attachment, end the session, rerun the upgrade, verify idempotency and first attach to the existing container (US8, SC-009), then restore the legacy CLI and host path and verify project data and attachment. Also run SC-011 tampered digest.
 - [ ] T058 [OWNER] quickstart.md B1 item 8 and B2 "Each host type": Incus or Proxmox (nested Docker), rootless Podman, a local macOS host (`remo local setup`, desk and over ssh from another workstation), local Linux; B1 item 9 (status row and mouse in macOS Terminal, iTerm2, a Linux terminal, Windows Terminal, a phone ssh app; mouse off)
 
 ---
@@ -179,7 +181,7 @@ and switch task files twice against a temp HOME with a fake `zellij`.
 - [X] T061 [P] docs/ec2.md, docs/hetzner.md, docs/incus.md, docs/proxmox.md, docs/ssm-connector.md, docs/provider-plugins.md: replace Zellij wording; `--only tmux`; suggest `init: true` for images without an init process (Edge Cases)
 - [X] T062 [P] docs/web-session-interface.md (frozen console: attaches through tmux now; `zellij_state` kept for compatibility), docs/remo-web-speckit-input.md, docs/remo-web.html and docs/examples/orbstack-cloud-init.yaml: correct or mark historical the Zellij references
 - [X] T063 [P] ansible/README.md: the tmux role, the container tools folder, the switch probe and deferral, removal of the zellij role
-- [X] T064 [P] CONTRIBUTING.md (zellij references) and the release-notes text: add a "Breaking changes in 6.0.0" note under docs/ (e.g. docs/upgrading-to-6.md) saying detach is now `Ctrl ]` then `d`, `Ctrl d` reaches the program (ends a shell at a prompt), the status row shows the detach key, live Zellij sessions defer the switch, downgrade needs all terminals ended (FR-016, Migration 6); the squash commit's `BREAKING CHANGE:` footer links it so release-please carries it into CHANGELOG.md
+- [X] T064 [P] CONTRIBUTING.md and [the tmux upgrade guide](../../docs/upgrading-to-tmux.md) describe the detach key change, the status row, live Zellij deferral and the rollback procedure (FR-016, Migration 6). Link the guide from the squash commit's `BREAKING CHANGE:` footer so release-please carries it into CHANGELOG.md.
 - [X] T065 CLAUDE.md and AGENTS.md: structure diagram (roles/tmux, removed roles/zellij, templates comments, scripts/tmux, new workflow), the "Host scripts (macOS)" gate row (Homebrew bash + tmux + fzf), Active Technologies line for 033, Recent Changes entry for 033 with the displaced oldest entry moved to docs/feature-history.md (do not run update-agent-context.sh blindly: it drops entries); `uv run --no-sync pytest tests/unit/test_docs_structure.py tests/unit/test_docs_examples.py tests/unit/test_docs_runtime_claims.py`
 - [X] T066 [P] .github/workflows/ci.yml: install tmux (`sudo apt-get install -y tmux`) in every job that runs the core pytest suite; `host-scripts-macos`: `brew install bash tmux fzf`, and its test list swaps the removed Zellij modules for test_remo_term.py, test_tmux_config.py and test_session_shell_terminals.py
 - [X] T067 [P] .github/workflows/smoke-test.yml: print the remo tmux version (`~/.local/share/remo/tmux/*/bin/tmux -V`) instead of `zellij --version`; drive `--exec` through a terminal (keep the `script -qec` wrapper and marker file); tests/unit/test_smoke_test_scope.py stays green
@@ -190,7 +192,7 @@ and switch task files twice against a temp HOME with a fake `zellij`.
 - [X] T071 File the slice 2 issue (`gh issue create --repo get2knowio/remo`, title "spec 033 slice 2: `remo shell --new/--terminal` and terminal counts"), body listing Phases 11-12 below; comment on issue #306 that the Zellij half is done by this feature and the deacon half remains; record the numbers here
   - **Filed**: slice 2 issue get2knowio/remo#314; comment on #306 posted (the Zellij half is done by this feature, the deacon half remains).
 
-**Pull request text (parent)**: closes #298 and #307 (`Closes #298`, `Closes #307`); refs #306 (Zellij half only), #303, #256 (must merge first), and the slice 0 pull request; names the tiers that validated packaging (Tier 2) and the owner-run results.
+**Pull request text (parent)**: closes #298 and #307 (`Closes #298`, `Closes #307`), links #306 (Zellij half), #303, #256 (combined release) and the slice 0 pull request, and records Tier 2 and owner-run evidence.
 
 ---
 
