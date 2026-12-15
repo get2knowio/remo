@@ -471,3 +471,107 @@ class TestTeardown:
 
         with pytest.raises(OperationFailedError, match="rc=1"):
             providers_aws.teardown(entry)
+
+
+# ---------------------------------------------------------------------------
+# Name lookup skips terminated instances. A terminated instance keeps its Name
+# tag and stays visible to describe_instances for about an hour, so a reused
+# name used to resolve to the dead instance first (smoke re-run of #324:
+# "Could not locate root volume for instance i-<the terminated one>").
+# ---------------------------------------------------------------------------
+
+
+def _terminated_twin_then(live: dict) -> dict:
+    """A describe response listing a terminated, volume-less instance with the
+    same name BEFORE *live*'s instance, as AWS can."""
+    terminated = {
+        "InstanceId": "i-dead",
+        "RootDeviceName": "/dev/sda1",
+        "Placement": {"AvailabilityZone": "us-east-1a"},
+        "State": {"Name": "terminated"},
+        "BlockDeviceMappings": [],
+    }
+    return {"Reservations": [{"Instances": [terminated]}, *live["Reservations"]]}
+
+
+def _describe_by_name_or_id(ec2, live: dict) -> None:
+    """Name lookups see the terminated twin first; an id lookup sees only the
+    instance it names, as AWS answers them."""
+
+    def describe(InstanceIds=None, Filters=None):
+        everything = _terminated_twin_then(live)
+        if Filters:
+            return everything
+        return {
+            "Reservations": [
+                {"Instances": [i]}
+                for r in everything["Reservations"]
+                for i in r["Instances"]
+                if i["InstanceId"] in InstanceIds
+            ]
+        }
+
+    ec2.describe_instances.side_effect = describe
+
+
+class TestNameLookupSkipsTerminatedInstances:
+    def test_lookup_asks_aws_for_live_states_only(self, ec2):
+        ec2.describe_instances.return_value = _instance_describe_response()
+        providers_aws._live_instances_named(ec2, "dev1")
+        filters = ec2.describe_instances.call_args.kwargs["Filters"]
+        states = next(f["Values"] for f in filters if f["Name"] == "instance-state-name")
+        assert set(states) == {"pending", "running", "stopping", "stopped"}
+
+    @pytest.mark.parametrize("dead_state", ["terminated", "shutting-down"])
+    def test_lookup_drops_dead_instances_even_if_aws_returns_them(self, ec2, dead_state):
+        response = _terminated_twin_then(_instance_describe_response(instance_id="i-live"))
+        response["Reservations"][0]["Instances"][0]["State"]["Name"] = dead_state
+        ec2.describe_instances.return_value = response
+        found = providers_aws._live_instances_named(ec2, "dev1")
+        assert [i["InstanceId"] for i in found] == ["i-live"]
+
+    def test_lookup_keeps_a_stopped_instance_for_restore(self, ec2):
+        ec2.describe_instances.return_value = _instance_describe_response(
+            instance_id="i-stopped", state="stopped"
+        )
+        found = providers_aws._live_instances_named(ec2, "dev1")
+        assert [i["InstanceId"] for i in found] == ["i-stopped"]
+
+    def test_list_uses_the_live_instance(self, ec2):
+        _describe_by_name_or_id(
+            ec2, _instance_describe_response(instance_id="i-live", volume_id="vol-live")
+        )
+        ec2.describe_volumes.return_value = _volume_describe_response(volume_id="vol-live")
+        ec2.describe_snapshots.return_value = _snapshot_describe_response()
+        snaps = providers_aws.snapshot_list_legacy("dev1")
+        assert [s.name for s in snaps] == ["pre-x"]
+        ec2.describe_volumes.assert_called_with(VolumeIds=["vol-live"])
+
+    def test_delete_uses_the_live_instance(self, ec2):
+        _describe_by_name_or_id(
+            ec2, _instance_describe_response(instance_id="i-live", volume_id="vol-live")
+        )
+        ec2.describe_volumes.return_value = _volume_describe_response(volume_id="vol-live")
+        ec2.describe_snapshots.return_value = _snapshot_describe_response(snap_id="snap-1")
+        rc = providers_aws.snapshot_delete_legacy(
+            instance_name="dev1", snap_name="pre-x", auto_confirm=True
+        )
+        assert rc == 0
+        ec2.delete_snapshot.assert_called_once_with(SnapshotId="snap-1")
+
+    def test_restore_swaps_the_live_instances_volume(self, ec2, mocker):
+        _setup_restore_mocks(ec2, mocker)
+        polling = ec2.describe_instances.side_effect
+
+        def describe(InstanceIds=None, Filters=None):
+            if Filters:
+                return _terminated_twin_then(_instance_describe_response())
+            return polling(InstanceIds=InstanceIds, Filters=Filters)
+
+        ec2.describe_instances.side_effect = describe
+        rc = providers_aws.snapshot_restore_legacy(
+            instance_name="dev1", snap_name="pre-x", auto_confirm=True
+        )
+        assert rc == 0
+        ec2.stop_instances.assert_called_once_with(InstanceIds=["i-abc"])
+        ec2.detach_volume.assert_called_once_with(VolumeId="vol-old")
