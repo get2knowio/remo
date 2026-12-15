@@ -60,9 +60,7 @@ LIFECYCLE_OPS = [
     ("hetzner.tag", lambda: providers_hetzner.tag(name=ADDED_NAME)),
     (
         "hetzner.snapshot_create",
-        lambda: providers_hetzner.snapshot_create_legacy(
-            server_name=ADDED_NAME, snap_name="snap1"
-        ),
+        lambda: providers_hetzner.snapshot_create_legacy(server_name=ADDED_NAME, snap_name="snap1"),
     ),
     (
         "hetzner.snapshot_restore",
@@ -79,9 +77,7 @@ LIFECYCLE_OPS = [
 ]
 
 
-@pytest.mark.parametrize(
-    "op", [op for _, op in LIFECYCLE_OPS], ids=[i for i, _ in LIFECYCLE_OPS]
-)
+@pytest.mark.parametrize("op", [op for _, op in LIFECYCLE_OPS], ids=[i for i, _ in LIFECYCLE_OPS])
 def test_lifecycle_op_rejects_added_ssh_host(added_ssh_host, op):
     with pytest.raises(PreconditionError) as exc:
         op()

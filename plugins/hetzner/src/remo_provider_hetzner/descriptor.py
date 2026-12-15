@@ -48,9 +48,7 @@ DESCRIPTOR = ProviderDescriptor(
     upgrade_options=(),
     resize_dimensions=(VOLUME_SIZE,),
     tag_options=(),
-    destroy_options=(
-        _REMOVE_VOLUME,
-    ),
+    destroy_options=(_REMOVE_VOLUME,),
     sync_options=(),
     info_options=(),
     extra_commands=(),

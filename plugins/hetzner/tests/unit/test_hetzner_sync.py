@@ -46,14 +46,10 @@ def _page(servers: list[dict], next_page: int | None) -> dict:
 
 
 class TestProbePagination:
-    def test_two_page_walk_to_exhaustion_returns_all_servers_and_complete(
-        self, scope, mocker
-    ):
+    def test_two_page_walk_to_exhaustion_returns_all_servers_and_complete(self, scope, mocker):
         page1 = _page([_server("dev1"), _server("dev2")], next_page=2)
         page2 = _page([_server("dev3")], next_page=None)
-        patched = mocker.patch.object(
-            providers_hetzner, "_hetzner_api", side_effect=[page1, page2]
-        )
+        patched = mocker.patch.object(providers_hetzner, "_hetzner_api", side_effect=[page1, page2])
 
         result = providers_hetzner._probe(scope, include_all=False)
 
@@ -70,9 +66,7 @@ class TestProbePagination:
         with pytest.raises(ProbeError):
             providers_hetzner._probe(scope, include_all=False)
 
-    def test_second_page_failure_yields_complete_false_without_probe_error(
-        self, scope, mocker
-    ):
+    def test_second_page_failure_yields_complete_false_without_probe_error(self, scope, mocker):
         page1 = _page([_server("dev1"), _server("dev2")], next_page=2)
         mocker.patch.object(
             providers_hetzner,
@@ -91,9 +85,7 @@ class TestProbePagination:
 
     def test_query_never_includes_label_selector(self, scope, mocker):
         page1 = _page([_server("dev1")], next_page=None)
-        patched = mocker.patch.object(
-            providers_hetzner, "_hetzner_api", side_effect=[page1]
-        )
+        patched = mocker.patch.object(providers_hetzner, "_hetzner_api", side_effect=[page1])
 
         providers_hetzner._probe(scope, include_all=False)
 
@@ -184,9 +176,7 @@ class TestProbeClassification:
         without_all = providers_hetzner._probe(scope, include_all=False)
         with_all = providers_hetzner._probe(scope, include_all=True)
 
-        assert {h.entry.name for h in without_all.hosts} == {
-            h.entry.name for h in with_all.hosts
-        }
+        assert {h.entry.name for h in without_all.hosts} == {h.entry.name for h in with_all.hosts}
 
 
 # ---------------------------------------------------------------------------
@@ -242,9 +232,7 @@ class TestMarkerIndependenceRegression:
 
         removed_names = {h.name for h in plan.removed}
         assert "legacy" not in removed_names
-        retained_or_unchanged = set(plan.retained_unmarked) | {
-            h.name for h in plan.unchanged
-        }
+        retained_or_unchanged = set(plan.retained_unmarked) | {h.name for h in plan.unchanged}
         assert "legacy" in retained_or_unchanged
 
     def test_a_plain_sync_no_longer_wipes_the_registry(self, scope, mocker):

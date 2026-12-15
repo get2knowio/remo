@@ -83,11 +83,7 @@ def get_aws_region(name: str) -> str:
         if host.name == name and host.region:
             return host.region
 
-    return (
-        os.environ.get("AWS_REGION")
-        or os.environ.get("AWS_DEFAULT_REGION")
-        or "us-west-2"
-    )
+    return os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-west-2"
 
 
 def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
@@ -169,9 +165,7 @@ def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
                 break
             time.sleep(2)
         else:
-            print_warning(
-                "SSM agent did not come online within 60s. It may need more time."
-            )
+            print_warning("SSM agent did not come online within 60s. It may need more time.")
 
         # Re-describe to get new public IP
         response = ec2.describe_instances(InstanceIds=[host.instance_id])
@@ -205,8 +199,7 @@ def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
 
     elif inst_state == "stopping":
         raise PreconditionError(
-            f"Instance {host.instance_id} is currently stopping. "
-            "Please wait and try again."
+            f"Instance {host.instance_id} is currently stopping. Please wait and try again."
         )
 
     # running or any other state: return unchanged
@@ -304,9 +297,7 @@ def select_ssm_instance_profile(
     # Discover roles with SSM policy
     roles: list[str] = []
     try:
-        resp = iam.list_entities_for_policy(
-            PolicyArn=SSM_POLICY_ARN, EntityFilter="Role"
-        )
+        resp = iam.list_entities_for_policy(PolicyArn=SSM_POLICY_ARN, EntityFilter="Role")
         roles = [r["RoleName"] for r in resp.get("PolicyRoles", [])]
     except Exception as exc:
         print_warning(f"Could not list SSM IAM roles: {exc}")
@@ -476,8 +467,10 @@ def create(
         iam_created = True  # May or may not have been created; safe default
 
     extra_vars: list[str] = [
-        "-e", f"aws_iam_instance_profile={selected_profile}",
-        "-e", f"aws_iam_created={'true' if iam_created else 'false'}",
+        "-e",
+        f"aws_iam_instance_profile={selected_profile}",
+        "-e",
+        f"aws_iam_created={'true' if iam_created else 'false'}",
     ]
 
     if name:
@@ -493,14 +486,10 @@ def create(
 
     extra_vars.extend(build_configure_extra_vars(tools_only, tools_skip))
 
-    rc = run_playbook(
-        "aws_site.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR
-    )
+    rc = run_playbook("aws_site.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR)
 
     if rc != 0:
-        raise OperationFailedError(
-            f"AWS instance creation failed (ansible-playbook rc={rc})."
-        )
+        raise OperationFailedError(f"AWS instance creation failed (ansible-playbook rc={rc}).")
 
     # Save to known_hosts on success -- get the instance IP and ID.
     instance = _get_running_instance(resource_name, effective_region)
@@ -522,17 +511,11 @@ def create(
                 )
             )
     else:
-        print_warning(
-            "Could not detect instance IP. Run 'remo ec2 info' to register the host."
-        )
+        print_warning("Could not detect instance IP. Run 'remo ec2 info' to register the host.")
 
     # Print post-create summary.
-    instance_id_str = (
-        instance.get("InstanceId", "") if instance else ""
-    )
-    instance_ip_str = (
-        instance.get("PublicIpAddress", "N/A") if instance else "N/A"
-    )
+    instance_id_str = instance.get("InstanceId", "") if instance else ""
+    instance_ip_str = instance.get("PublicIpAddress", "N/A") if instance else "N/A"
 
     print("")
     print_success("==================================================")
@@ -606,24 +589,21 @@ def teardown(
     region = entry.region or get_aws_region(resource_name)
 
     if remove_storage:
-        print_warning(
-            "WARNING: --remove-storage will destroy all data on the storage volume!"
-        )
+        print_warning("WARNING: --remove-storage will destroy all data on the storage volume!")
 
     extra_vars: list[str] = [
-        "-e", f"aws_resource_name={resource_name}",
-        "-e", f"remove_storage={'true' if remove_storage else 'false'}",
-        "-e", f"aws_region={region}",
+        "-e",
+        f"aws_resource_name={resource_name}",
+        "-e",
+        f"remove_storage={'true' if remove_storage else 'false'}",
+        "-e",
+        f"aws_region={region}",
     ]
 
-    rc = run_playbook(
-        "aws_teardown.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR
-    )
+    rc = run_playbook("aws_teardown.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR)
 
     if rc != 0:
-        raise OperationFailedError(
-            f"AWS instance teardown failed (ansible-playbook rc={rc})."
-        )
+        raise OperationFailedError(f"AWS instance teardown failed (ansible-playbook rc={rc}).")
 
 
 def _refresh_registered_instance(name: str) -> tuple[str, str, str]:
@@ -685,22 +665,21 @@ def upgrade(
     _resource_name, _region, instance_id = _refresh_registered_instance(name)
 
     extra_vars: list[str] = [
-        "-e", "aws_access_mode=ssm",
-        "-e", f"aws_instance_id={instance_id}",
-        "-e", f"instance_ip={instance_id}",
+        "-e",
+        "aws_access_mode=ssm",
+        "-e",
+        f"aws_instance_id={instance_id}",
+        "-e",
+        f"instance_ip={instance_id}",
     ]
 
     extra_vars.extend(build_configure_extra_vars(tools_only, tools_skip))
 
     print_info(f"Updating AWS instance {instance_id} via SSM...")
 
-    rc = run_playbook(
-        "aws_configure.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR
-    )
+    rc = run_playbook("aws_configure.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR)
     if rc != 0:
-        raise OperationFailedError(
-            f"AWS instance update failed (ansible-playbook rc={rc})."
-        )
+        raise OperationFailedError(f"AWS instance update failed (ansible-playbook rc={rc}).")
 
 
 def resize(
@@ -718,18 +697,18 @@ def resize(
 
     print_info(f"Resizing EBS volume for {instance_id} to {volume_size}GB...")
     resize_vars: list[str] = [
-        "-e", f"aws_resource_name={resource_name}",
-        "-e", f"aws_instance_id={instance_id}",
-        "-e", f"aws_region={region}",
-        "-e", f"volume_size={volume_size}",
+        "-e",
+        f"aws_resource_name={resource_name}",
+        "-e",
+        f"aws_instance_id={instance_id}",
+        "-e",
+        f"aws_region={region}",
+        "-e",
+        f"volume_size={volume_size}",
     ]
-    rc = run_playbook(
-        "aws_resize.yml", resize_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR
-    )
+    rc = run_playbook("aws_resize.yml", resize_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR)
     if rc != 0:
-        raise OperationFailedError(
-            f"AWS EBS volume resize failed (ansible-playbook rc={rc})."
-        )
+        raise OperationFailedError(f"AWS EBS volume resize failed (ansible-playbook rc={rc}).")
 
 
 def update_entry(entry: KnownHost, *, verbose: bool = False) -> None:
@@ -953,7 +932,8 @@ def stop(name: str = "", auto_confirm: bool = False) -> None:
     region = get_aws_region(resource_name)
 
     instance = _find_remo_instance(
-        resource_name, region,
+        resource_name,
+        region,
         states=["pending", "running", "stopping", "stopped"],
     )
 
@@ -1004,7 +984,8 @@ def start(name: str = "") -> None:
     region = get_aws_region(resource_name)
 
     instance = _find_remo_instance(
-        resource_name, region,
+        resource_name,
+        region,
         states=["pending", "running", "stopping", "stopped"],
     )
 
@@ -1046,9 +1027,7 @@ def start(name: str = "") -> None:
             break
         time.sleep(2)
     else:
-        print_warning(
-            "SSM agent did not come online within 60s. It may need more time."
-        )
+        print_warning("SSM agent did not come online within 60s. It may need more time.")
 
     # Re-describe to get new public IP.
     response = ec2.describe_instances(InstanceIds=[instance_id])
@@ -1093,7 +1072,8 @@ def reboot(name: str = "", auto_confirm: bool = False) -> None:
     region = get_aws_region(resource_name)
 
     instance = _find_remo_instance(
-        resource_name, region,
+        resource_name,
+        region,
         states=["pending", "running", "stopping", "stopped"],
     )
 
@@ -1139,7 +1119,8 @@ def info(name: str = "") -> None:
     region = get_aws_region(resource_name)
 
     instance = _find_remo_instance(
-        resource_name, region,
+        resource_name,
+        region,
         states=["pending", "running", "stopping", "stopped"],
     )
 
@@ -1160,9 +1141,7 @@ def info(name: str = "") -> None:
     memory_mib: str = "?"
     try:
         session = _boto3_session(region)
-        type_resp = session.client("ec2").describe_instance_types(
-            InstanceTypes=[instance_type]
-        )
+        type_resp = session.client("ec2").describe_instance_types(InstanceTypes=[instance_type])
         type_info = (type_resp.get("InstanceTypes") or [{}])[0]
         vcpu_info = type_info.get("VCpuInfo") or {}
         memory_info = type_info.get("MemoryInfo") or {}
@@ -1230,20 +1209,14 @@ def info(name: str = "") -> None:
 # ---------------------------------------------------------------------------
 
 
-def _get_root_volume_info(
-    ec2, instance_id: str
-) -> tuple[str, int, str, str, str]:
+def _get_root_volume_info(ec2, instance_id: str) -> tuple[str, int, str, str, str]:
     """Return ``(volume_id, size_gib, az, device_name, volume_type)`` for the
     instance's root EBS volume.
 
     Raises :class:`RuntimeError` if the lookup fails.
     """
     resp = ec2.describe_instances(InstanceIds=[instance_id])
-    instances = [
-        inst
-        for r in resp.get("Reservations", [])
-        for inst in r.get("Instances", [])
-    ]
+    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
     if not instances:
         raise RuntimeError(f"No EC2 instance found for id {instance_id}")
     inst = instances[0]
@@ -1255,9 +1228,7 @@ def _get_root_volume_info(
             volume_id = mapping.get("Ebs", {}).get("VolumeId", "")
             break
     if not volume_id:
-        raise RuntimeError(
-            f"Could not locate root volume for instance {instance_id}"
-        )
+        raise RuntimeError(f"Could not locate root volume for instance {instance_id}")
     vol_resp = ec2.describe_volumes(VolumeIds=[volume_id])
     volumes = vol_resp.get("Volumes", [])
     if not volumes:
@@ -1284,9 +1255,7 @@ def _aws_state_to_status(state: str) -> SnapshotStatus:
     return SnapshotStatus.FAILED
 
 
-def _list_snapshots_for_volume(
-    ec2, volume_id: str, instance_name: str
-) -> list[Snapshot]:
+def _list_snapshots_for_volume(ec2, volume_id: str, instance_name: str) -> list[Snapshot]:
     """Return remo-managed snapshots whose source is *volume_id*.
 
     Scoping by volume-id satisfies FR-027 (provider-side identity scope);
@@ -1344,9 +1313,7 @@ def snapshot_create_legacy(
     region = get_aws_region(instance_name) if not region else region
     instance = _get_running_instance(instance_name, region)
     if instance is None:
-        print_error(
-            f"No running AWS EC2 instance found for '{instance_name}' in {region}."
-        )
+        print_error(f"No running AWS EC2 instance found for '{instance_name}' in {region}.")
         return 1
     instance_id = instance.get("InstanceId", "")
     if not instance_id:
@@ -1364,9 +1331,7 @@ def snapshot_create_legacy(
 
     existing = _list_snapshots_for_volume(ec2, volume_id, instance_name)
     if any(s.name == snap_name for s in existing):
-        print_error(
-            f"Snapshot '{snap_name}' already exists for aws instance '{instance_name}'."
-        )
+        print_error(f"Snapshot '{snap_name}' already exists for aws instance '{instance_name}'.")
         return 1
 
     try:
@@ -1397,9 +1362,7 @@ def snapshot_create_legacy(
     return 0
 
 
-def _wait_for_instance_state(
-    ec2, instance_id: str, target: str, timeout: int = 600
-) -> bool:
+def _wait_for_instance_state(ec2, instance_id: str, target: str, timeout: int = 600) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
         r = ec2.describe_instances(InstanceIds=[instance_id])
@@ -1412,9 +1375,7 @@ def _wait_for_instance_state(
     return False
 
 
-def _wait_for_volume_state(
-    ec2, volume_id: str, target: str, timeout: int = 600
-) -> bool:
+def _wait_for_volume_state(ec2, volume_id: str, target: str, timeout: int = 600) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
         r = ec2.describe_volumes(VolumeIds=[volume_id])
@@ -1457,11 +1418,7 @@ def snapshot_restore_legacy(
             {"Name": "tag:remo", "Values": ["true"]},
         ]
     )
-    instances = [
-        inst
-        for r in resp.get("Reservations", [])
-        for inst in r.get("Instances", [])
-    ]
+    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
     if not instances:
         print_error(f"No AWS EC2 instance found for '{instance_name}' in {region}.")
         return 1
@@ -1469,9 +1426,7 @@ def snapshot_restore_legacy(
     instance_id = inst.get("InstanceId", "")
 
     try:
-        old_vol_id, cur_size, az, device, vol_type = _get_root_volume_info(
-            ec2, instance_id
-        )
+        old_vol_id, cur_size, az, device, vol_type = _get_root_volume_info(ec2, instance_id)
     except RuntimeError as e:
         print_error(str(e))
         return 1
@@ -1479,9 +1434,7 @@ def snapshot_restore_legacy(
     existing = _list_snapshots_for_volume(ec2, old_vol_id, instance_name)
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for aws instance '{instance_name}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for aws instance '{instance_name}'.")
         return 1
     if target.status is SnapshotStatus.PENDING:
         print_error(
@@ -1490,9 +1443,7 @@ def snapshot_restore_legacy(
         )
         return 1
     if target.status is not SnapshotStatus.AVAILABLE:
-        print_error(
-            f"Snapshot '{snap_name}' is {target.status.value}; cannot restore."
-        )
+        print_error(f"Snapshot '{snap_name}' is {target.status.value}; cannot restore.")
         return 1
 
     snap_id = target.backend_id
@@ -1520,14 +1471,10 @@ def snapshot_restore_legacy(
         print_info(f"Detaching root volume {old_vol_id}...")
         ec2.detach_volume(VolumeId=old_vol_id)
         if not _wait_for_volume_state(ec2, old_vol_id, "available"):
-            raise RuntimeError(
-                f"timed out waiting for {old_vol_id} to detach"
-            )
+            raise RuntimeError(f"timed out waiting for {old_vol_id} to detach")
 
         # 6. Create new volume from snapshot
-        print_info(
-            f"Creating new volume from {snap_id} at {new_size} GiB in {az}..."
-        )
+        print_info(f"Creating new volume from {snap_id} at {new_size} GiB in {az}...")
         cv = ec2.create_volume(
             SnapshotId=snap_id,
             AvailabilityZone=az,
@@ -1545,19 +1492,13 @@ def snapshot_restore_legacy(
         )
         new_vol_id = cv.get("VolumeId", "")
         if not _wait_for_volume_state(ec2, new_vol_id, "available"):
-            raise RuntimeError(
-                f"timed out waiting for new volume {new_vol_id} to become available"
-            )
+            raise RuntimeError(f"timed out waiting for new volume {new_vol_id} to become available")
 
         # 7. Attach new volume
         print_info(f"Attaching {new_vol_id} as {device}...")
-        ec2.attach_volume(
-            VolumeId=new_vol_id, InstanceId=instance_id, Device=device
-        )
+        ec2.attach_volume(VolumeId=new_vol_id, InstanceId=instance_id, Device=device)
         if not _wait_for_volume_state(ec2, new_vol_id, "in-use"):
-            raise RuntimeError(
-                f"timed out waiting for {new_vol_id} to attach"
-            )
+            raise RuntimeError(f"timed out waiting for {new_vol_id} to attach")
 
         # 8. Start
         print_info(f"Starting instance {instance_id}...")
@@ -1619,15 +1560,9 @@ def snapshot_list_legacy(instance_name: str, region: str = "") -> list[Snapshot]
             {"Name": "tag:remo", "Values": ["true"]},
         ]
     )
-    instances = [
-        inst
-        for r in resp.get("Reservations", [])
-        for inst in r.get("Instances", [])
-    ]
+    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
     if not instances:
-        raise RuntimeError(
-            f"No AWS EC2 instance found for '{instance_name}' in {region}."
-        )
+        raise RuntimeError(f"No AWS EC2 instance found for '{instance_name}' in {region}.")
     instance_id = instances[0].get("InstanceId", "")
     volume_id, _, _, _, _ = _get_root_volume_info(ec2, instance_id)
     return _list_snapshots_for_volume(ec2, volume_id, instance_name)
@@ -1652,15 +1587,9 @@ def snapshot_delete_legacy(
             {"Name": "tag:remo", "Values": ["true"]},
         ]
     )
-    instances = [
-        inst
-        for r in resp.get("Reservations", [])
-        for inst in r.get("Instances", [])
-    ]
+    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
     if not instances:
-        print_error(
-            f"No AWS EC2 instance found for '{instance_name}' in {region}."
-        )
+        print_error(f"No AWS EC2 instance found for '{instance_name}' in {region}.")
         return 1
     instance_id = instances[0].get("InstanceId", "")
     try:
@@ -1672,9 +1601,7 @@ def snapshot_delete_legacy(
     existing = _list_snapshots_for_volume(ec2, old_vol_id, instance_name)
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for aws instance '{instance_name}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for aws instance '{instance_name}'.")
         return 1
     if target.status is SnapshotStatus.PENDING:
         print_error(
@@ -1712,9 +1639,7 @@ def snapshot_delete_legacy(
 # raised OperationFailedError per R-A1.
 
 
-def snapshot_create(
-    entry: KnownHost, snapshot_name: str, *, description: str = ""
-) -> None:
+def snapshot_create(entry: KnownHost, snapshot_name: str, *, description: str = "") -> None:
     """Create an EBS snapshot of *entry*'s root volume (Protocol Part A)."""
     rc = snapshot_create_legacy(
         instance_name=entry.name,

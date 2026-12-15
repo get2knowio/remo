@@ -34,15 +34,11 @@ def _no_network(mocker, tmp_config_dir):
 
 
 def test_upgrade_runs_configure_play_only(mocker):
-    mocker.patch(
-        "remo_provider_ec2.provider._get_running_instance", return_value=RUNNING_INSTANCE
-    )
+    mocker.patch("remo_provider_ec2.provider._get_running_instance", return_value=RUNNING_INSTANCE)
     mocker.patch("remo_provider_ec2.provider.get_aws_region", return_value="us-west-2")
     save_known_host_spy = mocker.patch("remo_provider_ec2.provider.save_known_host")
     run_playbook = mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)
-    mocker.patch(
-        "remo_provider_ec2.provider.build_configure_extra_vars", return_value=[]
-    )
+    mocker.patch("remo_provider_ec2.provider.build_configure_extra_vars", return_value=[])
 
     providers_aws.upgrade(name="dev1")
 
@@ -53,9 +49,7 @@ def test_upgrade_runs_configure_play_only(mocker):
 
 
 def test_resize_runs_resize_play_only(mocker):
-    mocker.patch(
-        "remo_provider_ec2.provider._get_running_instance", return_value=RUNNING_INSTANCE
-    )
+    mocker.patch("remo_provider_ec2.provider._get_running_instance", return_value=RUNNING_INSTANCE)
     mocker.patch("remo_provider_ec2.provider.get_aws_region", return_value="us-west-2")
     save_known_host_spy = mocker.patch("remo_provider_ec2.provider.save_known_host")
     run_playbook = mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)

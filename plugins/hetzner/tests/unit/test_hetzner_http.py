@@ -110,9 +110,7 @@ class TestQueryHetznerServerIp:
         resp.__enter__.return_value = resp
         resp.__exit__.return_value = False
         resp.read.return_value = b"<html>502 Bad Gateway</html>"
-        mocker.patch(
-            "remo_provider_hetzner.provider.urllib.request.urlopen", return_value=resp
-        )
+        mocker.patch("remo_provider_hetzner.provider.urllib.request.urlopen", return_value=resp)
 
         assert providers_hetzner._query_hetzner_server_ip("dev1") == ""
 
@@ -175,9 +173,7 @@ class TestInfoServerLookup:
 
         assert str(exc_info.value) == "No Hetzner server found with name 'remo'."
 
-    def test_transport_error_message_uses_canonical_helper_prefix(
-        self, monkeypatch, mocker
-    ):
+    def test_transport_error_message_uses_canonical_helper_prefix(self, monkeypatch, mocker):
         """info()'s server lookup funnels through the canonical
         `_hetzner_api()` and surfaces its message unchanged. It used to
         re-wrap with its own "Hetzner API request failed: " prefix, which

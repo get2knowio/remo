@@ -24,8 +24,16 @@ class TestEc2Group:
         """All EC2 subcommands must appear in ``remo ec2 --help``."""
         result = _invoke("ec2", "--help")
         expected = [
-            "create", "destroy", "upgrade", "resize", "list", "sync",
-            "stop", "start", "reboot", "info",
+            "create",
+            "destroy",
+            "upgrade",
+            "resize",
+            "list",
+            "sync",
+            "stop",
+            "start",
+            "reboot",
+            "info",
         ]
         for name in expected:
             assert name in result.output, f"EC2 subcommand '{name}' missing from help output"

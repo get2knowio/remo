@@ -51,9 +51,7 @@ class TestHetznerOutOfDateNudge:
         assert _NUDGE in result.output
 
     @pytest.mark.parametrize("verb", ["create", "destroy"])
-    def test_provider_create_destroy_absent_without_cache(
-        self, tmp_config_dir, mocker, verb
-    ):
+    def test_provider_create_destroy_absent_without_cache(self, tmp_config_dir, mocker, verb):
         _mock_success(mocker, verb)
         result = CliRunner().invoke(_command(verb), [])
         assert result.exit_code == 0, result.output

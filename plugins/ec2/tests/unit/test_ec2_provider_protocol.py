@@ -66,12 +66,8 @@ class TestUpdateEntry:
 
 class TestSnapshotCreateEntry:
     def test_success_returns_none(self, mocker):
-        spy = mocker.patch(
-            "remo_provider_ec2.provider.snapshot_create_legacy", return_value=0
-        )
-        result = providers_aws.snapshot_create(
-            _entry(), "snap1", description="before x"
-        )
+        spy = mocker.patch("remo_provider_ec2.provider.snapshot_create_legacy", return_value=0)
+        result = providers_aws.snapshot_create(_entry(), "snap1", description="before x")
         assert result is None
         spy.assert_called_once_with(
             instance_name="dev1",
@@ -81,18 +77,14 @@ class TestSnapshotCreateEntry:
         )
 
     def test_failure_raises_operation_failed_error(self, mocker):
-        mocker.patch(
-            "remo_provider_ec2.provider.snapshot_create_legacy", return_value=1
-        )
+        mocker.patch("remo_provider_ec2.provider.snapshot_create_legacy", return_value=1)
         with pytest.raises(OperationFailedError):
             providers_aws.snapshot_create(_entry(), "snap1")
 
 
 class TestSnapshotRestoreEntry:
     def test_success_returns_none_and_auto_confirms(self, mocker):
-        spy = mocker.patch(
-            "remo_provider_ec2.provider.snapshot_restore_legacy", return_value=0
-        )
+        spy = mocker.patch("remo_provider_ec2.provider.snapshot_restore_legacy", return_value=0)
         result = providers_aws.snapshot_restore(_entry(), "snap1")
         assert result is None
         spy.assert_called_once_with(
@@ -103,18 +95,14 @@ class TestSnapshotRestoreEntry:
         )
 
     def test_failure_raises_operation_failed_error(self, mocker):
-        mocker.patch(
-            "remo_provider_ec2.provider.snapshot_restore_legacy", return_value=1
-        )
+        mocker.patch("remo_provider_ec2.provider.snapshot_restore_legacy", return_value=1)
         with pytest.raises(OperationFailedError):
             providers_aws.snapshot_restore(_entry(), "snap1")
 
 
 class TestSnapshotDeleteEntry:
     def test_success_returns_none_and_auto_confirms(self, mocker):
-        spy = mocker.patch(
-            "remo_provider_ec2.provider.snapshot_delete_legacy", return_value=0
-        )
+        spy = mocker.patch("remo_provider_ec2.provider.snapshot_delete_legacy", return_value=0)
         result = providers_aws.snapshot_delete(_entry(), "snap1")
         assert result is None
         spy.assert_called_once_with(
@@ -125,9 +113,7 @@ class TestSnapshotDeleteEntry:
         )
 
     def test_failure_raises_operation_failed_error(self, mocker):
-        mocker.patch(
-            "remo_provider_ec2.provider.snapshot_delete_legacy", return_value=1
-        )
+        mocker.patch("remo_provider_ec2.provider.snapshot_delete_legacy", return_value=1)
         with pytest.raises(OperationFailedError):
             providers_aws.snapshot_delete(_entry(), "snap1")
 
@@ -135,9 +121,7 @@ class TestSnapshotDeleteEntry:
 class TestSnapshotListEntry:
     def test_success_returns_list(self, mocker):
         snaps = [_snap("a"), _snap("b")]
-        spy = mocker.patch(
-            "remo_provider_ec2.provider.snapshot_list_legacy", return_value=snaps
-        )
+        spy = mocker.patch("remo_provider_ec2.provider.snapshot_list_legacy", return_value=snaps)
         result = providers_aws.snapshot_list(_entry())
         assert result == snaps
         spy.assert_called_once_with(instance_name="dev1", region="us-west-2")

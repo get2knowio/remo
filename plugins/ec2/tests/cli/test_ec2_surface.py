@@ -66,7 +66,6 @@ def _resolve(group: click.Group, command_path: str) -> click.Command:
     return obj
 
 
-
 def _groups() -> dict[str, click.Group]:
     from remo_cli.cli.main import cli
 

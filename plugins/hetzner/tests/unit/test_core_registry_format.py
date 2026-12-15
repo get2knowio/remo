@@ -14,7 +14,9 @@ from remo_cli.models.host import KnownHost
 
 class TestHetznerRoundTrip:
     def test_round_trips_exactly_with_no_nested_object(self, tmp_config_dir):
-        host = KnownHost(type="hetzner", name="dev1", host="198.51.100.9", user="remo", access_mode="direct")
+        host = KnownHost(
+            type="hetzner", name="dev1", host="198.51.100.9", user="remo", access_mode="direct"
+        )
         replace_registry([host], allow_empty=True)
         first = get_registry_path().read_text()
 
@@ -22,14 +24,22 @@ class TestHetznerRoundTrip:
         assert view.hosts == [host]
         assert view.warnings == []
         assert json.loads(first)["hosts"] == [
-            {"type": "hetzner", "name": "dev1", "host": "198.51.100.9", "user": "remo", "access": "direct"}
+            {
+                "type": "hetzner",
+                "name": "dev1",
+                "host": "198.51.100.9",
+                "user": "remo",
+                "access": "direct",
+            }
         ]
 
         replace_registry(view.hosts, allow_empty=True)
         assert get_registry_path().read_text() == first
 
     def test_ipv6_host_round_trips(self, tmp_config_dir):
-        host = KnownHost(type="hetzner", name="v6box", host="2001:db8::7", user="remo", access_mode="direct")
+        host = KnownHost(
+            type="hetzner", name="v6box", host="2001:db8::7", user="remo", access_mode="direct"
+        )
         replace_registry([host], allow_empty=True)
 
         assert read_registry().hosts[0].host == "2001:db8::7"

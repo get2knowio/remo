@@ -88,9 +88,7 @@ class TestProbePagination:
         with pytest.raises(ProbeError):
             providers_aws._probe(scope, include_all=False)
 
-    def test_second_page_failure_yields_complete_false_without_probe_error(
-        self, ec2, scope
-    ):
+    def test_second_page_failure_yields_complete_false_without_probe_error(self, ec2, scope):
         page1 = _page([_instance("i-1", tags={"remo_resource_name": "dev1"})])
 
         def _pages():
@@ -133,9 +131,7 @@ class TestProbePagination:
 
 class TestProbeClassification:
     def test_marked_true_when_tag_remo_true(self, ec2, scope):
-        page = _page(
-            [_instance("i-1", tags={"remo": "true", "remo_resource_name": "dev1"})]
-        )
+        page = _page([_instance("i-1", tags={"remo": "true", "remo_resource_name": "dev1"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
         result = providers_aws._probe(scope, include_all=False)
         assert result.hosts[0].marked is True
@@ -147,9 +143,7 @@ class TestProbeClassification:
         assert result.hosts[0].marked is False
 
     def test_marked_false_when_tag_remo_other_value(self, ec2, scope):
-        page = _page(
-            [_instance("i-1", tags={"remo": "false", "remo_resource_name": "dev1"})]
-        )
+        page = _page([_instance("i-1", tags={"remo": "false", "remo_resource_name": "dev1"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
         result = providers_aws._probe(scope, include_all=False)
         assert result.hosts[0].marked is False
@@ -195,9 +189,7 @@ class TestProbeClassification:
     def test_adopted_true_for_remo_dash_prefixed_name_tag(self, ec2, scope):
         # Widens under --all (R7) -- but only for instances actually named
         # by the remo convention, not any untagged instance in the region.
-        page = _page(
-            [_instance("i-1", tags={"remo_resource_name": "dev1", "Name": "remo-dev1"})]
-        )
+        page = _page([_instance("i-1", tags={"remo_resource_name": "dev1", "Name": "remo-dev1"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
         result = providers_aws._probe(scope, include_all=True)
         assert result.hosts[0].adopted is True
@@ -217,9 +209,7 @@ class TestProbeClassification:
         page = _page(
             [
                 _instance("i-1", tags={"remo_resource_name": "dev1", "Name": "remo-dev1"}),
-                _instance(
-                    "i-2", tags={"remo_resource_name": "prodbox", "Name": "some-other-box"}
-                ),
+                _instance("i-2", tags={"remo_resource_name": "prodbox", "Name": "some-other-box"}),
             ]
         )
         ec2.get_paginator.return_value.paginate.return_value = [page]
@@ -237,22 +227,16 @@ class TestProbeClassification:
         ec2.get_paginator.return_value.paginate.return_value = [page]
         with_all = providers_aws._probe(scope, include_all=True)
 
-        assert {h.entry.name for h in without_all.hosts} == {
-            h.entry.name for h in with_all.hosts
-        }
+        assert {h.entry.name for h in without_all.hosts} == {h.entry.name for h in with_all.hosts}
 
     def test_running_state_is_not_annotated(self, ec2, scope):
-        page = _page(
-            [_instance("i-1", state="running", tags={"remo_resource_name": "dev1"})]
-        )
+        page = _page([_instance("i-1", state="running", tags={"remo_resource_name": "dev1"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
         result = providers_aws._probe(scope, include_all=False)
         assert result.hosts[0].state == ""
 
     def test_non_running_state_is_populated(self, ec2, scope):
-        page = _page(
-            [_instance("i-1", state="pending", tags={"remo_resource_name": "dev1"})]
-        )
+        page = _page([_instance("i-1", state="pending", tags={"remo_resource_name": "dev1"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
         result = providers_aws._probe(scope, include_all=False)
         assert result.hosts[0].state == "pending"
@@ -391,18 +375,14 @@ class TestMarkerIndependenceRegression:
         )
         # No tag:remo=true -- the old server-side filter would have made
         # this instance invisible and proposed it for deletion.
-        page = _page(
-            [_instance("i-legacy", ip="9.9.9.9", tags={"remo_resource_name": "legacy"})]
-        )
+        page = _page([_instance("i-legacy", ip="9.9.9.9", tags={"remo_resource_name": "legacy"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
 
         probe = providers_aws._probe(scope, include_all=False)
         plan = build_plan([existing], probe, scope, include_all=False)
 
         assert "legacy" not in {h.name for h in plan.removed}
-        retained_or_unchanged = set(plan.retained_unmarked) | {
-            h.name for h in plan.unchanged
-        }
+        retained_or_unchanged = set(plan.retained_unmarked) | {h.name for h in plan.unchanged}
         assert "legacy" in retained_or_unchanged
 
 
@@ -415,9 +395,7 @@ class TestStoppedInstance:
     def test_stopped_instance_has_empty_host_and_reports_state(self, ec2, scope):
         # Real AWS responses omit PublicIpAddress entirely rather than
         # sending an empty string.
-        instance = _instance(
-            "i-1", state="stopped", ip=None, tags={"remo_resource_name": "dev1"}
-        )
+        instance = _instance("i-1", state="stopped", ip=None, tags={"remo_resource_name": "dev1"})
         assert "PublicIpAddress" not in instance
         ec2.get_paginator.return_value.paginate.return_value = [_page([instance])]
 
@@ -428,9 +406,7 @@ class TestStoppedInstance:
         assert host.entry.host == ""
         assert host.state == "stopped"
 
-    def test_stopped_instance_preserves_last_known_address_via_merge(
-        self, ec2, scope
-    ):
+    def test_stopped_instance_preserves_last_known_address_via_merge(self, ec2, scope):
         existing = KnownHost(
             type="ec2",
             name="dev1",
@@ -524,8 +500,13 @@ class TestSyncMergeAcceptance:
         """Existing entry access_mode='ssh', instance untagged -> preserved,
         no phantom '~ updated' line (i.e. plan.updated is empty)."""
         existing = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo",
-            instance_id="i-1", access_mode="ssh", region="us-west-2",
+            type="ec2",
+            name="dev1",
+            host="1.2.3.4",
+            user="remo",
+            instance_id="i-1",
+            access_mode="ssh",
+            region="us-west-2",
         )
         page = _page([_instance("i-1", tags={"remo_resource_name": "dev1", "remo": "true"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
@@ -540,8 +521,13 @@ class TestSyncMergeAcceptance:
         """Instance tagged remo_access_mode=ssm, entry says ssh -> updates
         to ssm (observed wins)."""
         existing = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo",
-            instance_id="i-1", access_mode="ssh", region="us-west-2",
+            type="ec2",
+            name="dev1",
+            host="1.2.3.4",
+            user="remo",
+            instance_id="i-1",
+            access_mode="ssh",
+            region="us-west-2",
         )
         page = _page(
             [
@@ -563,9 +549,7 @@ class TestSyncMergeAcceptance:
     def test_case_3_untagged_new_instance_adopted_defaults_to_ssm(self, ec2, scope):
         """Untagged new instance adopted via --all -> entry created with
         access_mode='ssm' (additions use discovered wholesale)."""
-        page = _page(
-            [_instance("i-1", tags={"remo_resource_name": "dev1", "Name": "remo-dev1"})]
-        )
+        page = _page([_instance("i-1", tags={"remo_resource_name": "dev1", "Name": "remo-dev1"})])
         ec2.get_paginator.return_value.paginate.return_value = [page]
         probe = providers_aws._probe(scope, include_all=False)
 
@@ -578,10 +562,17 @@ class TestSyncMergeAcceptance:
         """Two consecutive syncs with no provider-side changes produce an
         empty second plan."""
         existing = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo",
-            instance_id="i-1", access_mode="ssh", region="us-west-2",
+            type="ec2",
+            name="dev1",
+            host="1.2.3.4",
+            user="remo",
+            instance_id="i-1",
+            access_mode="ssh",
+            region="us-west-2",
         )
-        page = _page([_instance("i-1", ip="1.2.3.4", tags={"remo_resource_name": "dev1", "remo": "true"})])
+        page = _page(
+            [_instance("i-1", ip="1.2.3.4", tags={"remo_resource_name": "dev1", "remo": "true"})]
+        )
         ec2.get_paginator.return_value.paginate.return_value = [page]
 
         probe1 = providers_aws._probe(scope, include_all=False)

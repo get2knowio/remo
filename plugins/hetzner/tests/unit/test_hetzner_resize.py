@@ -23,12 +23,8 @@ def _no_network(mocker, tmp_config_dir):
 
 
 def test_resize_runs_resize_play_only(mocker):
-    mocker.patch.object(
-        providers_hetzner, "_lookup_hetzner_host", return_value="1.2.3.4"
-    )
-    run_playbook = mocker.patch.object(
-        providers_hetzner, "run_playbook", return_value=0
-    )
+    mocker.patch.object(providers_hetzner, "_lookup_hetzner_host", return_value="1.2.3.4")
+    run_playbook = mocker.patch.object(providers_hetzner, "run_playbook", return_value=0)
 
     providers_hetzner.resize(name="dev1", volume_size="20")
 

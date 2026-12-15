@@ -63,18 +63,14 @@ class TestHetznerAdoptionDurability:
         _seed_empty_registry(tmp_config_dir)
 
         # First sync: --all adopts the unmarked, unlabelled server.
-        mocker.patch.object(
-            providers_hetzner, "_hetzner_api", side_effect=[_hetzner_page("dev1")]
-        )
+        mocker.patch.object(providers_hetzner, "_hetzner_api", side_effect=[_hetzner_page("dev1")])
         rc = providers_hetzner.sync(include_all=True, auto_confirm=True)
         assert rc == reconcile.EXIT_OK
         assert [h.name for h in read_registry_hosts(tmp_config_dir)] == ["dev1"]
 
         # Second sync: plain (no --all). The server is still unlabelled, but
         # it must be retained -- not dropped -- because it is still present.
-        mocker.patch.object(
-            providers_hetzner, "_hetzner_api", side_effect=[_hetzner_page("dev1")]
-        )
+        mocker.patch.object(providers_hetzner, "_hetzner_api", side_effect=[_hetzner_page("dev1")])
         confirm_spy = mocker.patch("remo_cli.core.reconcile.confirm")
         mocker.patch("sys.stdin.isatty", return_value=True)
 
