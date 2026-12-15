@@ -67,10 +67,12 @@ PL = "~/.local/bin/project-launch --project A"
 #: Deliberate pin change (spec 037 FR-001..FR-003): a session that forwards
 #: ports drops the multiplex block and turns off any connection sharing the
 #: user's ssh_config enables (it must own its forwards), fails on a forward
-#: that cannot bind, and binds the local end to loopback explicitly.
+#: that cannot bind, keeps its forwards even when the user's ssh_config says
+#: ClearAllForwardings, and binds the local end to loopback explicitly.
 TUNNEL = [
     "-o", "ControlPath=none",
     "-o", "ExitOnForwardFailure=yes",
+    "-o", "ClearAllForwardings=no",
     "-L", "127.0.0.1:8080:localhost:80",
 ]
 

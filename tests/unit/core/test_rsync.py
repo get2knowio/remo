@@ -82,6 +82,18 @@ class TestTransferCommandBuilding:
         assert cmd[-2] == sources[0]
         assert cmd[-1] == dest
 
+    def test_paths_follow_end_of_options(self, mocker, basic_ssh_opts, ssh_target):
+        """A local path starting with ``-`` (``--rsh=CMD`` from a glob) must
+        never be parsed as an rsync option: every path follows ``--``."""
+        mock_run = mocker.patch("remo_cli.core.rsync.subprocess.run")
+        mock_run.return_value = MagicMock(returncode=0, stdout=b"", stderr=b"")
+
+        transfer(basic_ssh_opts, ssh_target, ["--rsh=touch x", "-v"], f"{ssh_target}:/d/")
+
+        cmd = mock_run.call_args[0][0]
+        assert cmd[-4:] == ["--", "--rsh=touch x", "-v", f"{ssh_target}:/d/"]
+        assert cmd.index("--") > cmd.index("-e") + 1
+
     def test_recursive_relies_on_archive_mode(self, mocker, basic_ssh_opts, ssh_target, tmp_path):
         """recursive=True: ``-a`` already recurses, so neither a redundant
         ``-r`` nor ``--no-recursive`` appears (spec 037 research R6)."""

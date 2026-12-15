@@ -206,6 +206,41 @@ class TestQuoting:
         assert old.returncode != 0
 
 
+    def test_paths_that_start_with_a_dash_are_paths(self, sshd_env, sides, mocker, monkeypatch):
+        """A local name like ``--rsh=CMD`` (what ``remo cp -- * :dir/`` picks
+        up from a glob) must be copied, never read as an rsync option.
+        Regression: rsync ran CMD on this machine and copied nothing."""
+        local, remote = sides
+        monkeypatch.chdir(local)
+        evil = "--rsh=touch PWNED"
+        (local / evil).write_text("e\n")
+        (local / "-v").write_text("v\n")
+        mocker.patch("remo_cli.cli.cp.resolve_remo_host", return_value=sshd_env.host_entry())
+        result = CliRunner().invoke(cp, ["--", evil, "-v", f":{remote}/"])
+        assert result.exit_code == 0, result.output
+        assert not (local / "PWNED").exists(), "rsync ran a command named by a file"
+        assert (remote / evil).read_text() == "e\n"
+        assert (remote / "-v").read_text() == "v\n"
+
+        (remote / "-n").write_text("n\n")
+        result = CliRunner().invoke(cp, ["--", f":{remote}/-n", "-q"])
+        assert result.exit_code == 0, result.output
+        assert (local / "-q").read_text() == "n\n"
+
+    def test_remote_names_with_shell_characters(self, sshd_env, sides):
+        """The remote path reaches the far rsync literally: a shell that
+        expanded ``$(...)``, a backquote or ``;`` would name another file.
+        (A newline is not carried: rsync's own argument escaping drops it.)"""
+        local, remote = sides
+        odd = "b $(echo x) `echo y`;'q' &|<> -z"
+        (remote / odd).write_text("odd\n")
+        assert _download(sshd_env, [remote / odd], local) == 0
+        assert (local / odd).read_text() == "odd\n"
+        (remote / "sub").mkdir()
+        assert _upload(sshd_env, [local / odd], f"{remote}/sub/") == 0
+        assert (remote / "sub" / odd).read_text() == "odd\n"
+
+
 class TestErrors:
     def test_missing_remote_source(self, sshd_env, sides, capsys):
         local, remote = sides

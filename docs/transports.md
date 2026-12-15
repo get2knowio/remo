@@ -69,17 +69,21 @@ forward a port on your machine to the host's own loopback. On every SSH
 transport (direct and EC2):
 
 - The forward listens on `127.0.0.1` only, even if your SSH configuration
-  sets `GatewayPorts yes`. A client that tries `localhost` as `::1` first
-  falls back to `127.0.0.1`.
+  sets `GatewayPorts yes`, and the browser tab remo opens uses
+  `http://127.0.0.1:PORT`. A client that tries `localhost` as `::1` first
+  falls back to `127.0.0.1` unless another program answers on `::1`.
 - The forward ends when the session ends. A session with forwards gets its
   own SSH connection instead of sharing Remo's background connection (or one
   your own SSH configuration shares), so the forward cannot outlive
   `remo shell`.
 - A forward that cannot be set up stops the connection before the session
-  starts. Remo first checks each local port by binding it itself and refuses
+  starts, and a `ClearAllForwardings yes` in your SSH configuration does not
+  drop it. Remo first checks each local port by binding it itself and refuses
   a port that is in use, needs administrator rights, or is named twice, with
-  a one-line message; SSH then refuses to start the session if the port is
-  taken in the moment between that check and the connection.
+  a one-line message — before anything connects (no instance start, version
+  check or resume lookup first); SSH then refuses to start the session if the
+  port is taken in the moment between that check and the connection. A port
+  held only by the finished connections of an earlier forward is free again.
 - A malformed `-L` value is a one-line error with exit status 1.
 
 ## Copy rules
@@ -93,7 +97,8 @@ uses (`:path` is the current host, `name:path` names one).
   copies the contents of `site` into `/srv/`.
 - File modes are kept; ownership is not (files belong to the receiving user).
 - Paths with spaces and quotes work, including a known-hosts file in a
-  directory whose name contains spaces.
+  directory whose name contains spaces. A path that starts with `-` is always
+  a path, never an rsync option (`remo cp -- -notes.txt :/tmp/`).
 - Failures exit non-zero with a hint: rsync missing on this machine or on
   the host, a missing source, a missing destination parent, a destination
   path that runs through a file, permission denied at the destination, or a

@@ -634,6 +634,36 @@ def test_non_release_origin_refuses_the_default_pin(
     assert captured_playbook == []
 
 
+@pytest.mark.parametrize("origin_name", ["PYPI", "RECORDED"])
+@pytest.mark.parametrize("version", ["5.1.0.dev3", "5.1.0a1", "5.1.0b2", "5.1.0+g1234abc", "5.1"])
+def test_installed_non_release_version_refuses_the_default_pin(
+    operator_registry, captured_playbook, monkeypatch, origin_name, version
+) -> None:
+    """FR-023: only an exact final or release-candidate version is a release
+    to pin; anything else is refused naming both flags, before any lookup."""
+    from remo_cli.core import install_record
+    from remo_cli.core.install_record import InstallOrigin
+
+    import remo_cli
+
+    monkeypatch.setattr(remo_cli, "__version__", version)
+    origin = InstallOrigin[origin_name]
+    monkeypatch.setattr(connector_provider, "detect_origin", lambda: origin)
+    record = install_record.InstallRecord(
+        repo="r", channel="stable", version=version, installer="uv",
+        extras=(), plugins=(), with_pkg=(), with_url=(), updated_at="t",
+    )
+    monkeypatch.setattr(connector_provider, "load_record", lambda: (record, None))
+    _forbid_lookup(monkeypatch)
+    _forbid_probe(monkeypatch)
+    with pytest.raises(PreconditionError) as exc:
+        connector_provider.enroll(**_base_kwargs())
+    message = str(exc.value)
+    assert "not an installed release" in message
+    assert "--remo-version X.Y.Z" in message and "--remo-source" in message
+    assert captured_playbook == []
+
+
 def test_recorded_install_of_another_version_refuses(
     operator_registry, captured_playbook, monkeypatch
 ) -> None:

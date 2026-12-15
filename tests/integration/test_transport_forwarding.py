@@ -175,6 +175,24 @@ class TestForwarding:
         assert results.get("body") == "remo-forward-ok\n"
         assert _wait_closed(local), f"127.0.0.1:{local} still served after the session ended"
 
+    def test_same_port_is_free_again_right_after_the_session(
+        self, sshd_env, http_service, mocker
+    ):
+        """Story 1: a second `-L PORT` a moment later succeeds, even though
+        the connection the forward served lingers in TIME_WAIT on PORT.
+        Regression: the pre-check refused it as "already in use"."""
+        local = free_port()
+        for _ in range(2):
+            session = _Session(mocker, "sleep 2")
+            results: dict = {}
+            probe = threading.Thread(target=_fetch_through, args=(local, results))
+            probe.start()
+            _connect_with_forward(sshd_env, local, http_service)
+            probe.join()
+            assert session.returncode == 0, session.stderr
+            assert results.get("body") == "remo-forward-ok\n"
+            assert _wait_closed(local)
+
     def test_forward_ends_even_with_a_warm_master(self, sshd_env, http_service, mocker):
         """FR-002 with the master the pre-connect probe leaves behind."""
         host = sshd_env.host_entry()
@@ -230,6 +248,24 @@ class TestForwarding:
                     check=False,
                 )
             shutil.rmtree(control_dir, ignore_errors=True)
+
+    def test_forward_survives_clear_all_forwardings_in_ssh_config(
+        self, sshd_env, http_service, mocker, tmp_path
+    ):
+        """FR-003: a user ssh_config `ClearAllForwardings yes` must not drop
+        the requested forward. Regression: ssh discarded every -L and ran the
+        session, rc 0, with no tunnel."""
+        config = tmp_path / "user_ssh_config"
+        config.write_text("Host *\n    ClearAllForwardings yes\n")
+        local = free_port()
+        session = _Session(mocker, "sleep 2", extra_ssh_opts=("-F", str(config)))
+        results: dict = {}
+        probe = threading.Thread(target=_fetch_through, args=(local, results))
+        probe.start()
+        _connect_with_forward(sshd_env, local, http_service)
+        probe.join()
+        assert session.returncode == 0, session.stderr
+        assert results.get("body") == "remo-forward-ok\n"
 
     def test_occupied_port_is_refused_before_connecting(self, sshd_env, mocker):
         import socket

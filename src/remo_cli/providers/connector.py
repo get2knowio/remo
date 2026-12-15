@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -391,12 +392,18 @@ def registration_state(host: KnownHost) -> RegistrationState:
         ) from None
 
 
+#: An exact final or release-candidate version (FR-023): the only versions
+#: an installed CLI can pin by default. A dev, alpha/beta or local-labelled
+#: build is not a published release, whatever its origin.
+_RELEASE_PIN_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?")
+
+
 def _default_pin() -> str:
     """The release to install when neither --remo-version nor --remo-source
     was given: this CLI's own version, but only when this CLI IS that
     release (spec 037 FR-023)."""
     version = remo_cli.__version__
-    origin = detect_origin()
+    origin = detect_origin() if _RELEASE_PIN_RE.fullmatch(version) else None
     if origin is InstallOrigin.RECORDED:
         record, _ = load_record()
         if record is not None and record.version == version:

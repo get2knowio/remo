@@ -264,6 +264,13 @@ def connect_to_host(
     from remo_cli.core.output import confirm, print_error, print_warning  # noqa: PLC0415
     from remo_cli.core.version import get_current_version, version_is_newer  # noqa: PLC0415
 
+    if tunnels:
+        from remo_cli.core.ssh import preflight_tunnels  # noqa: PLC0415
+
+        # Refuse a bad or taken -L before anything connects: no instance
+        # auto-start, version probe or upgrade offer first (spec 037 FR-004).
+        preflight_tunnels(host, tunnels)
+
     if not auto_started:
         host = auto_start_host(host)
 

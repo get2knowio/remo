@@ -10,6 +10,9 @@ Spec 037 (US2) qualified this path against a real sshd; the rules it fixed:
   option is wrapped in double quotes and an inner ``"`` is doubled.
 * Ownership is never recreated (``--no-owner --no-group``): a numeric uid from
   another machine means nothing here. Modes, times and links are preserved.
+* Paths follow ``--``, so a local name that starts with ``-`` (a file called
+  ``-v``, or ``--rsh=CMD`` picked up by a shell glob) is a path, never an rsync
+  option — ``--rsh`` would otherwise run CMD on this machine.
 """
 
 from __future__ import annotations
@@ -64,7 +67,9 @@ def build_rsync_argv(
         argv.append("--no-recursive")
     if progress:
         argv.append("--progress")
-    argv += ["-e", rsync_e_command(ssh_opts), *sources, dest]
+    # `--` ends option parsing: every source and the destination is a path,
+    # whatever it starts with (a local `--rsh=CMD` would otherwise run CMD).
+    argv += ["-e", rsync_e_command(ssh_opts), "--", *sources, dest]
     return argv
 
 

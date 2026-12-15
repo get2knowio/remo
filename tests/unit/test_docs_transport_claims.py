@@ -28,7 +28,8 @@ CONNECTOR_SURFACES = (
 )
 
 # Words that tie a reachability claim to its evidence or mark it as a goal.
-QUALIFIERS = ("verified", "tested", "preview", "by design", "designed", "evidence")
+# "preview" is not one: a preview label names no evidence (FR-017).
+QUALIFIERS = ("verified", "tested", "by design", "designed", "evidence")
 
 _UNIT_START = re.compile(r"^\s*(?:[-*] |\| |#|> )")
 
@@ -60,7 +61,8 @@ def _units(text: str) -> list[str]:
 def _unqualified_connector_claims(text: str) -> list[str]:
     bad = []
     for unit in _units(text):
-        lowered = unit.lower().replace("*", "")
+        # "no-inbound-ports" and "inbound  ports" are the same claim.
+        lowered = " ".join(unit.lower().replace("*", "").replace("-", " ").split())
         if "connector" not in lowered or "inbound port" not in lowered:
             continue
         if not any(word in lowered for word in QUALIFIERS):
@@ -77,6 +79,11 @@ def test_the_check_catches_an_unqualified_claim() -> None:
     claim = "The connector needs **no inbound ports** and reaches any host.\n"
     assert _unqualified_connector_claims(claim) == [claim.strip()]
     assert _unqualified_connector_claims("The connector needs no inbound ports (verified for one shape).\n") == []
+    # Hyphenated, emphasised or wrapped, it is the same claim.
+    assert _unqualified_connector_claims("The connector needs no-inbound-ports.\n")
+    assert _unqualified_connector_claims("The connector: **no inbound\nports**.\n")
+    # A preview label is not evidence.
+    assert _unqualified_connector_claims("The connector (preview) needs no inbound ports.\n")
     # EC2's own SSM transport is not the connector and is tested by the paid smoke.
     assert _unqualified_connector_claims("All instances use SSM Session Manager - no inbound ports.\n") == []
 

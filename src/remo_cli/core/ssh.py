@@ -645,12 +645,40 @@ def parse_tunnels(specs: Sequence[str]) -> list[TunnelSpec]:
     return parsed
 
 
+def _port_has_listener(port: int) -> bool:
+    """Whether a program holds *port* on the forward's address, as opposed to
+    lingering connections only.
+
+    Binds the way ssh binds its forward listener (``SO_REUSEADDR`` + listen):
+    that fails only when a socket other than a TIME_WAIT leftover owns the
+    address. Where ``SO_REUSEADDR`` lets a more specific bind coexist with a
+    wildcard listener (macOS/BSD), a connection attempt then tells whether
+    something answers on the address.
+    """
+    reuse = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        reuse.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        reuse.bind((TUNNEL_BIND_ADDRESS, port))
+        reuse.listen(1)
+    except OSError:
+        return True
+    finally:
+        reuse.close()
+    try:
+        with socket.create_connection((TUNNEL_BIND_ADDRESS, port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
 def check_local_port(port: int) -> None:
     """Refuse a local port that cannot be bound on the forward's address.
 
     A plain stdlib bind (no ``SO_REUSEADDR``) on exactly the address ssh will
     use — portable to every workstation, unlike the ``ss`` call it replaces,
     which silently did nothing where ``ss`` is absent (macOS, minimal Linux).
+    A bind refused only because connections of an ended forward linger in
+    TIME_WAIT is not a refusal: ssh's own listener reuses the address.
     A port taken between this check and ssh's own bind is caught by
     ``ExitOnForwardFailure`` instead (spec 037 research R3/R4).
     """
@@ -658,6 +686,12 @@ def check_local_port(port: int) -> None:
     try:
         probe.bind((TUNNEL_BIND_ADDRESS, port))
     except OSError as exc:
+        if exc.errno == errno.EADDRINUSE and not _port_has_listener(port):
+            # Only connections a finished forward served still hold the port
+            # (TIME_WAIT): ssh binds its listener with SO_REUSEADDR, so the
+            # port IS available — refusing would break re-running `-L PORT`
+            # right after a session ends (spec 037 Story 1).
+            return
         if exc.errno == errno.EADDRINUSE:
             raise PreconditionError(
                 f"Local port {port} is already in use on this machine: choose another "
@@ -676,6 +710,24 @@ def check_local_port(port: int) -> None:
         raise PreconditionError(f"Local port {port} cannot be bound on this machine: {exc}") from exc
     finally:
         probe.close()
+
+
+def preflight_tunnels(host: KnownHost, tunnels: Sequence[str]) -> list[TunnelSpec]:
+    """Every refusal a ``-L`` request can meet without touching the network:
+    the local host's refusal (unchanged), malformed specs, a repeated local
+    port and a local port already taken (spec 037 FR-004..FR-007).
+
+    Run by the CLI before anything connects — before an instance auto-start,
+    the version probe, an upgrade offer or resume's lookup — and again by
+    :func:`shell_connect` right before ssh, since a port can be taken while
+    an upgrade runs.
+    """
+    if tunnels and not get_host_access(host).supports_tunnels():
+        raise PreconditionError(TUNNEL_REFUSAL)
+    specs = parse_tunnels(tunnels)
+    for tunnel in specs:
+        check_local_port(tunnel.local_port)
+    return specs
 
 
 def shell_connect(
@@ -735,17 +787,15 @@ def shell_connect(
     """
     use_project_launch = bool(project)
     access = get_host_access(host)
-    if tunnels and not access.supports_tunnels():
-        raise PreconditionError(TUNNEL_REFUSAL)
 
     # ------------------------------------------------------------------
     # Parse and check tunnel specifications BEFORE anything is printed or
     # connected (spec 037 FR-004..FR-006): malformed specs, a repeated local
     # port and a port already taken on this machine are typed refusals.
+    # The CLI ran the same checks before its own pre-connect steps; the
+    # port check repeats here because an upgrade may have run in between.
     # ------------------------------------------------------------------
-    tunnel_specs = parse_tunnels(tunnels)
-    for tunnel in tunnel_specs:
-        check_local_port(tunnel.local_port)
+    tunnel_specs = preflight_tunnels(host, tunnels)
 
     print_info(f"Connecting to {host.type}: {host.name} ({host.host})...")
 
@@ -757,8 +807,14 @@ def shell_connect(
         # beats the config's), or the forwards would outlive the session
         # (FR-002). A failed forward fails the connection instead of opening
         # a session with no tunnel (FR-003; measured: without it ssh warned
-        # and ran rc 0).
-        tunnel_opts += ["-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes"]
+        # and ran rc 0). A user `ClearAllForwardings yes` would drop the -L
+        # flags outright and run the session without them (measured, rc 0):
+        # the command-line value beats the config's here too.
+        tunnel_opts += [
+            "-o", "ControlPath=none",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ClearAllForwardings=no",
+        ]
     for tunnel in tunnel_specs:
         tunnel_opts += tunnel.ssh_args()
         print_info(
@@ -854,8 +910,10 @@ def shell_connect(
             first_local = parsed_tunnels[0][0]
             opener = shutil.which("xdg-open") or shutil.which("open")
             if opener:
+                # The forward listens on 127.0.0.1 only: "localhost" may
+                # resolve to ::1 first, where another program can answer.
                 subprocess.Popen(
-                    [opener, f"http://localhost:{first_local}"],
+                    [opener, f"http://{TUNNEL_BIND_ADDRESS}:{first_local}"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )

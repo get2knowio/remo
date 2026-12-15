@@ -20,8 +20,12 @@ any other code is the underlying tool's (ssh 255, rsync's own).
 | `--detach` + `-L` | unchanged refusal (exit 2) |
 
 Guarantees: the listener is bound to `127.0.0.1` regardless of the user's SSH
-configuration; it is gone within 2 s of the session ending, with or without a
-pre-existing shared connection; a session with no `-L` is byte-identical to before.
+configuration (`GatewayPorts`, connection sharing, `ClearAllForwardings`); it is
+gone within 2 s of the session ending, with or without a pre-existing shared
+connection; a port held only by an ended forward's TIME_WAIT connections is not
+"in use"; every refusal above happens before anything connects (instance
+auto-start, version probe, resume lookup); the browser opens
+`http://127.0.0.1:PORT`; a session with no `-L` is byte-identical to before.
 
 ## File copy
 
@@ -34,6 +38,7 @@ pre-existing shared connection; a session with no `-L` is byte-identical to befo
 | `remo cp :/remote/dir :/remote/f ./` | `f` copied; `'dir' is a directory: use -r to copy directories`; exit 1 |
 | paths or SSH option values with spaces or `"` | copied to exactly the named path |
 | `dir` vs `dir/` | rsync semantics: the directory itself vs its contents |
+| a path starting with `-` (`remo cp -- -f :/tmp/`) | a path, never an rsync option (paths follow `--`) |
 | rsync missing locally | `rsync is not installed. Install rsync and try again.`, exit 1 (unchanged) |
 | rsync missing on the host | rsync's error + `rsync is missing on HOST: install it there (e.g. sudo apt install rsync)` |
 | remote source missing | rsync's error + a hint that the source path does not exist |

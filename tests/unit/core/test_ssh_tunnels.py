@@ -94,6 +94,36 @@ class TestCheckLocalPort:
         assert f"Local port {port} is already in use" in str(exc.value)
         assert "-L LOCAL:REMOTE" in str(exc.value)
 
+    def test_port_held_only_by_time_wait_passes(self):
+        """A forward that served a connection leaves it in TIME_WAIT on the
+        forward's port when ssh closes first; the port is still free for the
+        next `-L PORT` (ssh binds with SO_REUSEADDR). Regression: the strict
+        bind alone refused it as "already in use" right after a session."""
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port))
+        served, _ = listener.accept()
+        listener.close()
+        served.close()  # the forward's side closes first -> TIME_WAIT on `port`
+        client.recv(1)
+        client.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as strict:
+            with pytest.raises(OSError) as held:
+                strict.bind(("127.0.0.1", port))
+        assert held.value.errno == errno.EADDRINUSE, "precondition: TIME_WAIT holds the port"
+        check_local_port(port)
+
+    def test_wildcard_listener_is_refused(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+            busy.bind(("0.0.0.0", 0))
+            busy.listen(1)
+            port = busy.getsockname()[1]
+            with pytest.raises(PreconditionError, match="already in use"):
+                check_local_port(port)
+
     def test_privileged_port_names_administrator_rights(self, monkeypatch):
         def _deny(self, address):
             raise PermissionError(errno.EACCES, "Permission denied")
@@ -184,6 +214,8 @@ class TestTunnelArgv:
         argv = run.call_args.args[0]
         i = argv.index("ExitOnForwardFailure=yes")
         assert argv[i - 1] == "-o"
+        # A user `ClearAllForwardings yes` must not drop the forwards.
+        assert argv[argv.index("ClearAllForwardings=no") - 1] == "-o"
         assert argv[argv.index("127.0.0.1:8080:localhost:80") - 1] == "-L"
         assert argv[argv.index("127.0.0.1:3000:localhost:3000") - 1] == "-L"
         # Forwards precede the target.
@@ -194,6 +226,7 @@ class TestTunnelArgv:
         argv = run.call_args.args[0]
         assert "ControlMaster=auto" in argv
         assert "ExitOnForwardFailure=yes" not in argv
+        assert "ClearAllForwardings=no" not in argv
         assert "ControlPath=none" not in argv
         assert "-L" not in argv
 
@@ -209,6 +242,16 @@ class TestTunnelArgv:
         assert "ControlPath=none" in argv
         assert "127.0.0.1:8080:localhost:80" in argv
         assert "ControlMaster=auto" not in argv
+
+    def test_browser_opens_the_address_the_forward_binds(self, run, direct_host, mocker):
+        """The forward listens on 127.0.0.1 only; "localhost" can resolve to
+        ::1 first, where a different local program may be listening."""
+        from remo_cli.core.ssh import shell_connect
+
+        mocker.patch("remo_cli.core.ssh.shutil.which", return_value="/usr/bin/xdg-open")
+        popen = mocker.patch("remo_cli.core.ssh.subprocess.Popen")
+        shell_connect(direct_host, ["8080:80", "3000"], False)
+        assert popen.call_args.args[0] == ["/usr/bin/xdg-open", "http://127.0.0.1:8080"]
 
     @pytest.mark.parametrize("tunnels", [["nope"], ["8080", "8080"], ["0"]])
     def test_bad_spec_refused_before_any_output_or_ssh(self, run, direct_host, mocker, tunnels):
