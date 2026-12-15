@@ -44,8 +44,8 @@ exit 2. No such terminal: exit 4.
 | a terminal appears or ends elsewhere | the panel follows within 2 s (polling 1 s) |
 | a name changes elsewhere | that tab is replaced by one with the new title (same session terminal) |
 | "+" (default profile `remo terminal`) | `new`, then a tab on that number |
-| split | the copied viewer is closed; `new`; the new tab is placed beside the parent |
-| trash / Kill Terminal | `busy N --print`; idle → `end N`; busy → modal "End terminal N (PROGRAM) everywhere?" with **End terminal**; anything else shows the tab again; status 4 → nothing |
+| split | the copied viewer is closed; `new`; the new tab is placed beside the parent (a tab a poll showed for that number meanwhile is closed, so there is one) |
+| trash / Kill Terminal | `busy N --print`; idle → `end N`; busy → modal "End terminal N (PROGRAM) everywhere?" with **End terminal**; anything else shows the tab again (once); status 4 → nothing. Until this is decided the panel sync does not show that number again |
 | a viewer exits on its own | its number is not shown again for 5 s |
 | the window closes or reloads | `viewer.sh` hangs up each of this window's viewers when the window's extension host is gone; no terminal ends |
 

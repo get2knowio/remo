@@ -38,7 +38,8 @@ and a placeholder remains.
 4. Install the helper (`door/remo_ide_door.py`, 0755), the extension's
    sources (`extension/src/`) and `extension/pack_vsix.py`, and pack
    `extension/remo-terminals.vsix` on the host only when a source changed or
-   no package exists.
+   no package exists. A changed source removes the old package before the
+   pack, so a run interrupted in between packs again next time.
 5. Write `CURRENT` (`<code-server version> <caddy version>`).
 
 A second run with nothing changed reports no change. Every registered

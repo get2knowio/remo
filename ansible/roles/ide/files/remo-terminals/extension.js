@@ -30,6 +30,7 @@ const titles = new Map(); // number -> title shown
 const pending = new Set(); // numbers "+" is creating
 const heldUntil = new Map(); // number -> time before which it is not re-created
 const ours = new Set(); // terminals this extension is closing itself
+const closing = new Map(); // number -> the trash-icon decision in progress
 let output = null;
 
 function log(message) {
@@ -142,27 +143,43 @@ async function poll() {
 }
 
 async function onUserClose(n) {
-  let r = await run(['busy', String(n), '--print']);
-  if (r.code === 2) r = await run(['busy', String(n)]); // remo-term before --print
-  if (r.code === 4) return; // already gone everywhere
-  if (r.code === 0) {
-    const answer = await vscode.window.showWarningMessage(
-      sync.endQuestion(n, r.stdout),
-      { modal: true },
-      'End terminal'
-    );
-    if (answer !== 'End terminal') {
-      show({ n, name: '' });
+  // Until this is decided, polls must not bring the tab back: the question
+  // can wait for the user, and a tab shown meanwhile would be doubled by
+  // "keep it" or outlive "End terminal".
+  const deciding = Symbol('deciding');
+  heldUntil.set(n, Infinity);
+  closing.set(n, deciding);
+  const keep = () => {
+    if (!shown.get(n)) show({ n, name: '' });
+  };
+  try {
+    let r = await run(['busy', String(n), '--print']);
+    if (r.code === 2) r = await run(['busy', String(n)]); // remo-term before --print
+    if (r.code === 4) return; // already gone everywhere
+    if (r.code === 0) {
+      const answer = await vscode.window.showWarningMessage(
+        sync.endQuestion(n, r.stdout),
+        { modal: true },
+        'End terminal'
+      );
+      if (answer !== 'End terminal') {
+        keep();
+        return;
+      }
+    } else if (r.code !== 1) {
+      vscode.window.showErrorMessage(`Could not check terminal ${n}; it was left running.`);
+      keep();
       return;
     }
-  } else if (r.code !== 1) {
-    vscode.window.showErrorMessage(`Could not check terminal ${n}; it was left running.`);
-    show({ n, name: '' });
-    return;
-  }
-  const end = await run(['end', String(n)]);
-  if (end.code !== 0 && end.code !== 4) {
-    vscode.window.showErrorMessage(`Could not end terminal ${n} (${end.code}).`);
+    const end = await run(['end', String(n)]);
+    if (end.code !== 0 && end.code !== 4) {
+      vscode.window.showErrorMessage(`Could not end terminal ${n} (${end.code}).`);
+    }
+  } finally {
+    if (closing.get(n) === deciding) {
+      closing.delete(n);
+      heldUntil.delete(n);
+    }
   }
 }
 
@@ -204,6 +221,10 @@ async function onOpen(terminal) {
     const m = await newSessionTerminal();
     if (m === null) return;
     pending.add(m);
+    // A poll that listed m before `new` returned may have shown it already:
+    // that tab gives way to the one placed beside the parent.
+    const early = shown.get(m);
+    if (early) closeOurs(early);
     try {
       show({ n: m, name: '' }, { location: { parentTerminal: original } });
     } finally {

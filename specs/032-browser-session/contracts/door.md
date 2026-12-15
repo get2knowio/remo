@@ -13,7 +13,10 @@ Implements FR-010 to FR-019 for remote hosts. Files:
   `127.0.0.1` with the chosen port.
 - Every response: `X-Frame-Options: SAMEORIGIN`,
   `Content-Security-Policy: frame-ancestors 'self'`, `Referrer-Policy:
-  no-referrer`, `X-Content-Type-Options: nosniff`; no `Server` header.
+  no-referrer`, `X-Content-Type-Options: nosniff`; no `Server` header. The
+  headers are one snippet imported by the site and by `handle_errors`, so an
+  answer Caddy makes itself (502 when the helper or the editor cannot be
+  reached) carries them too.
 - The client's `X-Remo-Label` header is deleted before anything else.
 - `/_remo/auth` → 404 (only Caddy's own `forward_auth` calls it, directly
   on `auth.sock`); `/_remo` and `/_remo/*` → `reverse_proxy
@@ -28,7 +31,8 @@ Implements FR-010 to FR-019 for remote hosts. Files:
 
 Input: the original method and URI (`X-Forwarded-Method`,
 `X-Forwarded-Uri` on `/_remo/auth`; the request's own otherwise) and the
-original headers. The decision, in order:
+original headers. A URI that starts with `/` is a path and a query, even
+when it starts with `//` (never a host). The decision, in order:
 
 | # | Check | Refusal |
 | --- | --- | --- |
@@ -70,8 +74,10 @@ One JSON object per line in, one per line out.
     remo-ide-door --state DIR logout | ping | host-id
 
 `auth.sock` answers 404 to `/_remo/auth` without `X-Forwarded-Uri`.
-`logout` with no helper running writes a new cookie key, which ends every
-cookie just the same.
+`logout` with no helper running (`door.lock` is free) writes a new cookie
+key, which ends every cookie just the same; when a helper runs and does not
+answer, `logout` fails (exit 1) and changes nothing, since a key written
+behind a running helper would not end the cookies it accepts.
 
 Exit 0 on success, 1 with one `remo-ide-door: …` line on stderr otherwise,
 2 for a usage error. `serve` holds an exclusive lock on `door.lock` for its

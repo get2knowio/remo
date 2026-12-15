@@ -93,13 +93,22 @@
     label: "{{ item.dest }}"
   register: ide_extension_sources
 
+# A package older than its sources goes first, so a run that stops before
+# the pack below (a dropped connection, a failed pack) leaves no package and
+# the next run packs again instead of keeping the old one for good.
+- name: Drop a package older than its sources
+  ansible.builtin.file:
+    path: "{{ ide_root }}/extension/remo-terminals.vsix"
+    state: absent
+  when: ide_extension_sources.changed | default(false)
+
 - name: Look for the packed extension
   ansible.builtin.stat:
     path: "{{ ide_root }}/extension/remo-terminals.vsix"
   register: ide_extension_vsix
 
 # Packed on the host from the sources just installed (deterministic bytes),
-# and only when they changed or no package exists yet.
+# and only when no package of these sources exists yet.
 - name: Pack the extension for an offline install
   ansible.builtin.command:
     argv:
@@ -107,9 +116,7 @@
       - "{{ ide_root }}/extension/pack_vsix.py"
       - "{{ ide_root }}/extension/src"
       - "{{ ide_root }}/extension/remo-terminals.vsix"
-  when: >-
-    (ide_extension_sources.changed | default(false))
-    or not (ide_extension_vsix.stat.exists | default(false))
+  when: not (ide_extension_vsix.stat.exists | default(false))
   changed_when: true
 
 - name: Own the packed extension

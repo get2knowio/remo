@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -633,6 +634,15 @@ def test_the_log_is_never_written_through_a_link(world: World) -> None:
     assert target.read_text() == ""
 
 
+def test_a_log_that_cannot_be_written_never_stops_the_answer(world: World, monkeypatch) -> None:
+    # A full disk must not turn a refusal into a dropped connection.
+    def full(fd: int, data: bytes) -> int:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(door_mod.os, "write", full)
+    door_mod.log_refusal(world.state, 401, "GET", "/", "login required")
+
+
 # ---------------------------------------------------------------------------
 # The Caddy configuration (T005)
 # ---------------------------------------------------------------------------
@@ -678,6 +688,32 @@ def test_caddyfile_renders_the_socket_door() -> None:
     assert body.count("http:// {") == 1
     # The client's X-Remo-Label is deleted before any route runs.
     assert body.index("request_header -X-Remo-Label") < body.index("handle /_remo/auth {")
+
+
+def test_caddyfile_gives_caddys_own_error_answers_the_same_headers() -> None:
+    # Caddy answers 502 itself when the helper or the editor cannot be
+    # reached, and that answer starts from fresh headers (measured on Caddy
+    # 2.6: "Server: Caddy" and no frame or sniffing headers). The site's
+    # headers live in one snippet, imported by the site and by handle_errors.
+    text = _render_caddyfile("/s", "unix//s/door.sock|0600")
+    lines = [line.strip() for line in text.splitlines()]
+    start = lines.index("(remo_headers) {")
+    snippet = lines[start : lines.index("}", lines.index("header {", start)) + 1]
+    for needed in (
+        "X-Frame-Options SAMEORIGIN",
+        "Content-Security-Policy \"frame-ancestors 'self'\"",
+        "Referrer-Policy no-referrer",
+        "X-Content-Type-Options nosniff",
+        "-Server",
+    ):
+        assert needed in snippet, needed
+    errors = lines.index("handle_errors {")
+    assert lines[errors + 1] == "import remo_headers"
+    site = lines.index("http:// {")
+    assert lines.count("import remo_headers") == 2
+    assert site < lines.index("import remo_headers") < lines.index("handle /_remo/auth {")
+    # The global options block must stay first, or Caddy refuses the file.
+    assert [line for line in lines if line and not line.startswith("#")][0] == "{"
 
 
 def test_caddyfile_has_no_listener_but_the_bind() -> None:
@@ -867,3 +903,200 @@ def test_serve_refuses_to_replace_something_that_is_not_a_socket(short: Path) ->
     assert "not a socket" in result.stderr
     assert (state / "ctl.sock").read_text() == ""
     assert os.path.exists(state / "door.lock")
+
+
+# ---------------------------------------------------------------------------
+# Malformed input fails closed; records survive concurrent writers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("expiry", ["\xb2", "٣", "9" * 5000])
+def test_a_cookie_with_a_non_ascii_or_huge_expiry_is_refused_not_a_crash(
+    world: World, expiry: str
+) -> None:
+    # str.isdigit() accepts "²", which int() rejects, and int() refuses more
+    # than 4300 digits: a header the
+    # browser sends (latin-1) must be a refusal, never an exception that drops
+    # the connection without a logged answer.
+    name = world.door.cookie_name
+    header = f"{name}=v1.{world.label}.{expiry}.AAAA; {world.cookie()}"
+    assert world.door.cookie_ok(header, world.label)
+    assert not world.door.cookie_ok(f"{name}=v1.{world.label}.{expiry}.AAAA", world.label)
+    world.serve_editor()
+    assert decide(world, "GET", "/", world.headers(cookie=header)).status == 200
+
+
+def test_a_cookie_with_a_non_ascii_signature_is_refused_not_a_crash(world: World) -> None:
+    # hmac.compare_digest() raises TypeError on a str that is not ASCII, and a
+    # Cookie header is read as latin-1: the answer must be 401, not a 500.
+    name = world.door.cookie_name
+    expiry = int(world.clock()) + 3600
+    header = f"{name}=v1.{world.label}.{expiry}.\xe9t\xe9"
+    assert not world.door.cookie_ok(header, world.label)
+    assert decide(world, "GET", "/", world.headers(cookie=header)).status == 401
+
+
+@pytest.mark.parametrize("uri", ["//[x", "//evil/_remo/", "//evil/_remo/login?s=x", "//[::1"])
+def test_a_request_target_starting_with_two_slashes_is_a_path(world: World, uri: str) -> None:
+    # An origin-form request target is a path, whatever it starts with:
+    # urlsplit() would read "//evil" as a host (and raise on "//[x"), so the
+    # helper would answer for a path the editor never sees: the index or the
+    # login link in place of the editor, or no answer at all.
+    world.serve_editor()
+    refused = decide(world, "GET", uri, world.headers())
+    assert refused.status == 401
+    allowed = decide(world, "GET", uri, world.headers(cookie=world.cookie()))
+    assert allowed.status == 200
+    assert allowed.headers == {"X-Remo-Label": world.label}
+    door_mod.log_refusal(world.state, 401, "GET", uri, "login required")
+    assert (
+        f" 401 GET {uri.split('?')[0]} login required"
+        in (world.root / "door" / "refused.log").read_text()
+    )
+
+
+def test_a_bad_cookie_or_content_length_over_a_real_socket_is_answered(served) -> None:
+    state, _ = served
+    label = door_mod.project_label("app")
+    host_id = _cli(state, "host-id").stdout.strip()
+    host = f"{label}.{host_id}.localhost:7777"
+    resp = _request(
+        state / "auth.sock",
+        "GET",
+        "/_remo/",
+        {"Host": host, "Cookie": f"remo_ide_{host_id}=v1.{label}.\xb2.AAAA"},
+    )
+    assert resp.status == 401
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(10)
+        s.connect(str(state / "auth.sock"))
+        s.sendall(
+            f"GET /_remo/ HTTP/1.1\r\nHost: {host}\r\nContent-Length: \xb2\r\n\r\n".encode(
+                "latin-1"
+            )
+        )
+        assert s.makefile("rb").readline().startswith(b"HTTP/1.1 401 ")
+    assert "401 GET /_remo/ login required" in (state / "refused.log").read_text()
+
+
+def test_concurrent_registrations_are_all_kept(world: World, monkeypatch) -> None:
+    # Two `remo ide` launches on one host register at once: a read-modify-
+    # write without a lock would keep only the last writer's project.
+    real_save = door_mod.State.save_projects
+
+    def slow_save(self, projects):
+        time.sleep(0.3)
+        real_save(self, projects)
+
+    monkeypatch.setattr(door_mod.State, "save_projects", slow_save)
+    names = [f"proj{i}" for i in range(4)]
+    errors: list[BaseException] = []
+
+    def register(name: str) -> None:
+        try:
+            door_mod._registration(door_mod.State(world.state.root), name, "/x", remove=False)
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=register, args=(n,)) for n in names]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not errors
+    labels = set(world.state.projects())
+    assert labels == {world.label, *(door_mod.project_label(n) for n in names)}
+
+
+def test_a_host_id_created_twice_at_once_is_one_host_id(world: World, monkeypatch) -> None:
+    # The helper starting and `host-id` running at once must agree: the first
+    # host id written wins, and nobody replaces it with their own.
+    os.unlink(world.state.host_id_file)
+    other = door_mod.State(world.state.root)
+    real_read = door_mod._read_private_file
+    seen: list[str] = []
+    raced: list[bool] = []
+
+    def racing_read(path: str):
+        result = real_read(path)
+        if path == world.state.host_id_file and result is None and not raced:
+            raced.append(True)
+            seen.append(other.host_id())  # another process creates it meanwhile
+        return result
+
+    monkeypatch.setattr(door_mod, "_read_private_file", racing_read)
+    mine = world.state.host_id()
+    monkeypatch.setattr(door_mod, "_read_private_file", real_read)
+    assert seen and mine == seen[0] == world.state.host_id()
+
+
+def test_a_cookie_key_created_twice_at_once_is_one_key(world: World, monkeypatch) -> None:
+    os.unlink(world.state.key_file)
+    other = door_mod.State(world.state.root)
+    real_read = door_mod._read_private_file
+    seen: list[bytes] = []
+    raced: list[bool] = []
+
+    def racing_read(path: str):
+        result = real_read(path)
+        if path == world.state.key_file and result is None and not raced:
+            raced.append(True)
+            seen.append(other.cookie_key())
+        return result
+
+    monkeypatch.setattr(door_mod, "_read_private_file", racing_read)
+    mine = world.state.cookie_key()
+    monkeypatch.setattr(door_mod, "_read_private_file", real_read)
+    assert seen and mine == seen[0] == world.state.cookie_key()
+
+
+def test_logout_never_reports_success_while_a_running_helper_keeps_the_old_key(
+    short: Path, monkeypatch, capsys
+) -> None:
+    # The helper runs (it holds door.lock) but does not answer in time: a new
+    # key on disk would not reach the key it holds in memory, so every cookie
+    # would keep working while logout said it had ended them.
+    state = door_mod.State(str(short / "door"))
+    state.prepare()
+    key = state.cookie_key()
+    lock = door_mod._take_lock(state)
+    assert lock is not None
+
+    def no_answer(*_args, **_kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(door_mod, "ctl_call", no_answer)
+    try:
+        assert door_mod.main(["--state", state.root, "logout"]) == 1
+    finally:
+        os.close(lock)
+    assert state.cookie_key() == key
+    err = capsys.readouterr().err
+    assert err.startswith("remo-ide-door: ") and err.count("\n") == 1
+    # With no helper running, the new key on disk is the logout.
+    assert door_mod.main(["--state", state.root, "logout"]) == 0
+    assert state.cookie_key() != key
+
+
+def test_a_garbled_ctl_answer_is_one_error_line(short: Path, monkeypatch, capsys) -> None:
+    state = short / "door"
+    state.mkdir(mode=0o700)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(state / "ctl.sock"))
+    server.listen(1)
+
+    def answer() -> None:
+        conn, _ = server.accept()
+        conn.recv(4096)
+        conn.sendall(b"not json\n")
+        conn.close()
+
+    t = threading.Thread(target=answer)
+    t.start()
+    try:
+        assert door_mod.main(["--state", str(state), "ping"]) == 1
+    finally:
+        t.join(timeout=10)
+        server.close()
+    err = capsys.readouterr().err
+    assert err.startswith("remo-ide-door: ") and err.count("\n") == 1

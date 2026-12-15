@@ -95,10 +95,8 @@ def _includers() -> list[str]:
     for path in sorted(ANSIBLE.rglob("*.yml")):
         if "roles/ide/" in path.as_posix():
             continue
-        try:
-            data = yaml.safe_load(path.read_text())
-        except yaml.YAMLError:
-            continue
+        # A file this cannot read could include the role unseen: fail, never skip.
+        data = yaml.safe_load(path.read_text())
         for name in _role_names(data):
             if name.split("/")[-1].split(".")[-1] == "ide":
                 found.append(str(path.relative_to(REPO_ROOT)))

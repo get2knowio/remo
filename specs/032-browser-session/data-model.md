@@ -14,11 +14,13 @@ helper refuses it otherwise (FR-011).
 | `door.sock` | socket | 0600 | Caddy | the door; the only thing the ssh forward reaches |
 | `auth.sock` | socket | 0600 | helper | HTTP for Caddy: `forward_auth` and `/_remo/*` |
 | `ctl.sock` | socket | 0600 | helper | host scripts: `ping`, `mint`, `logout` |
-| `host-id` | file | 0600 | helper, once | `h<10 hex>`; the host's part of every origin and of the cookie name |
+| `host-id` | file | 0600 | helper, once (created without replacing: of two creators, the first wins) | `h<10 hex>`; the host's part of every origin and of the cookie name |
 | `cookie-key` | file | 0600 | helper; replaced by `logout` | 32 random bytes, the HMAC key of every cookie |
 | `projects.json` | file | 0600 | `remo-ide-door register` | `{"version": 1, "projects": {LABEL: {"name", "dir"}}}` |
 | `upstream/` | folder | 0700 | helper | adopted editor sockets, `LABEL.sock` (R3) |
 | `door.lock` | file | 0600 | helper | held (`flock`) while a helper serves, so a second `serve` starts nothing |
+| `projects.lock` | file | 0600 | `register`, `unregister` | held (`flock`) around the read-modify-write of `projects.json`, so concurrent registrations are all kept |
+| `cookie-key.lock` | file | 0600 | `logout`, helper | held by a `logout` that finds no helper while it writes the new key; a helper starting meanwhile waits on it for that key |
 | `refused.log` (`.1`) | file | 0600 | helper | one line per refusal; never a secret, cookie or query |
 | `Caddyfile` | file | 0600 | launcher (slice 2) | rendered from `roles/ide/templates/Caddyfile.j2` |
 

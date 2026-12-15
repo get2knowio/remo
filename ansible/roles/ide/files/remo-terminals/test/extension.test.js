@@ -230,3 +230,86 @@ test('the panel follows the session, and the trash icon asks before ending a bus
   assert.ok(!term.calls().some((c) => / end [0-9]+$/.test(c) && !/ end [23]$/.test(c)));
   fs.rmSync(term.dir, { recursive: true, force: true });
 });
+
+test('a split shows its new terminal once, beside its parent, even when a poll saw it first', async () => {
+  // `new` is slow here and the session lists the new terminal before `new`
+  // answers, so a poll runs in between and shows it. The split must not then
+  // add a second viewer of the same terminal.
+  const term = fakeTerm();
+  fs.writeFileSync(
+    path.join(term.dir, 'remo-term'),
+    [
+      '#!/bin/sh',
+      `d='${term.dir}'`,
+      'echo "$*" >> "$d/calls"',
+      '[ "$1" = --project ] && shift 2',
+      'case $1 in',
+      '  list) cat "$d/list" ;;',
+      '  new) echo 9 >> "$d/list"; sleep 2.5; echo 9 ;;',
+      'esac',
+      '',
+    ].join('\n')
+  );
+  term.setList('1\n');
+  process.env.REMO_IDE_TERM = JSON.stringify(term.argv);
+  const editor = makeEditor();
+  const ext = loadExtension(editor);
+  ext.activate({ subscriptions: [], extensionPath: '/ext' });
+  try {
+    await until(() => editor.terminals.length === 1, 'tab 1');
+    const parent = editor.terminals[0];
+    // The editor's split copies its parent's launch options.
+    editor.api.window.createTerminal(Object.assign({}, parent.creationOptions));
+    await until(
+      () => editor.terminals.some((t) => t.creationOptions.location),
+      'the split tab'
+    );
+    await sleep(2500); // more than two polls
+    const nines = editor.terminals.filter((t) => t.name === '9');
+    assert.equal(nines.length, 1, editor.terminals.map((t) => t.name).join(','));
+    assert.equal(nines[0].creationOptions.location.parentTerminal, parent);
+    assert.equal(editor.terminals.filter((t) => t.name === '1').length, 1);
+  } finally {
+    ext.deactivate();
+    delete process.env.REMO_IDE_TERM;
+    fs.rmSync(term.dir, { recursive: true, force: true });
+  }
+});
+
+test('a tab closed by the user is not shown twice while the question waits', async () => {
+  // The question is modal and waits for the user; polls go on meanwhile.
+  // Neither they nor the "keep it" answer may leave two tabs of terminal 3.
+  const term = fakeTerm();
+  term.setList('3\n');
+  term.setBusy(0, 'vim\n');
+  process.env.REMO_IDE_TERM = JSON.stringify(term.argv);
+  const editor = makeEditor();
+  let release;
+  editor.api.window.showWarningMessage = (message) => {
+    editor.warnings.push(message);
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  const ext = loadExtension(editor);
+  ext.activate({ subscriptions: [], extensionPath: '/ext' });
+  try {
+    await until(() => editor.terminals.length === 1, 'tab 3');
+    editor.userClose(editor.terminals[0]);
+    await until(() => editor.warnings.length === 1, 'the question');
+    await sleep(2500); // more than two polls while the user reads it
+    assert.equal(editor.terminals.length, 0, 'no tab comes back before the answer');
+    release(undefined); // keep it
+    await until(() => editor.terminals.length === 1, 'the tab to come back');
+    await sleep(2500);
+    assert.deepEqual(
+      editor.terminals.map((t) => t.name),
+      ['3']
+    );
+    assert.ok(!term.calls().some((c) => c.endsWith(' end 3')));
+  } finally {
+    ext.deactivate();
+    delete process.env.REMO_IDE_TERM;
+    fs.rmSync(term.dir, { recursive: true, force: true });
+  }
+});

@@ -14,12 +14,8 @@
 	}
 }
 
-http:// {
-	bind {{ ide_door_bind }}
-
-	# A client never chooses the upstream: the header is the helper's alone.
-	request_header -X-Remo-Label
-
+# The headers every response carries, Caddy's own error answers included.
+(remo_headers) {
 	header {
 		X-Frame-Options SAMEORIGIN
 		Content-Security-Policy "frame-ancestors 'self'"
@@ -27,6 +23,15 @@ http:// {
 		X-Content-Type-Options nosniff
 		-Server
 	}
+}
+
+http:// {
+	bind {{ ide_door_bind }}
+
+	# A client never chooses the upstream: the header is the helper's alone.
+	request_header -X-Remo-Label
+
+	import remo_headers
 
 	# The helper's own routes: the login link and the project index. Only
 	# Caddy's forward_auth below may ask /_remo/auth; a browser gets 404.
@@ -46,5 +51,11 @@ http:// {
 			copy_headers X-Remo-Label
 		}
 		reverse_proxy unix/{{ ide_door_state }}/upstream/{http.request.header.X-Remo-Label}.sock
+	}
+
+	# An answer Caddy makes itself (the helper or the editor cannot be
+	# reached: 502) starts with fresh headers; give it the same ones.
+	handle_errors {
+		import remo_headers
 	}
 }

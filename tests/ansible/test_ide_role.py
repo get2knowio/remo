@@ -84,7 +84,11 @@ class Env:
         }
 
     def run(
-        self, *, extra: dict[str, object] | None = None, digests: bool = True
+        self,
+        *,
+        extra: dict[str, object] | None = None,
+        digests: bool = True,
+        roles: Path = ROLES,
     ) -> subprocess.CompletedProcess[str]:
         ansible = shutil.which("ansible-playbook")
         if ansible is None:
@@ -116,7 +120,7 @@ class Env:
         )
         env = {
             **os.environ,
-            "ANSIBLE_ROLES_PATH": str(ROLES),
+            "ANSIBLE_ROLES_PATH": str(roles),
             "ANSIBLE_NOCOLOR": "1",
             "ANSIBLE_LOCALHOST_WARNING": "0",
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "0",
@@ -202,6 +206,26 @@ def test_a_changed_extension_source_is_packed_again(env: Env) -> None:
             zf.read("extension/sync.js")
             == (ROLES / "ide" / "files" / "remo-terminals" / "sync.js").read_bytes()
         )
+
+
+def test_a_package_left_stale_by_an_interrupted_run_is_packed_again(env: Env) -> None:
+    # An upgrade copies new extension sources, then the run stops before the
+    # pack (here: the pack fails; in the field, a dropped connection). The
+    # next run copies nothing new, so it must still see that the package is
+    # older than its sources rather than keep it for good.
+    roles = env.root / "roles"
+    shutil.copytree(ROLES / "ide", roles / "ide")
+    assert env.run(roles=roles).returncode == 0
+    upgraded = b"// remo-terminals, next release\n"
+    (roles / "ide" / "files" / "remo-terminals" / "sync.js").write_bytes(upgraded)
+    blocker = env.ide / "extension" / "remo-terminals.vsix.part"
+    blocker.mkdir()
+    assert env.run(roles=roles).returncode != 0
+    blocker.rmdir()
+    r = env.run(roles=roles)
+    assert r.returncode == 0, r.stdout + r.stderr
+    with zipfile.ZipFile(env.ide / "extension" / "remo-terminals.vsix") as zf:
+        assert zf.read("extension/sync.js") == upgraded
 
 
 @pytest.mark.parametrize("which", ["code-server", "caddy"])

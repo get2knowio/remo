@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import errno
 import fcntl
 import hashlib
@@ -47,7 +48,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 LOGIN_TTL_SECONDS = 120
@@ -60,6 +61,9 @@ LABEL_RE = re.compile(r"^p[0-9a-f]{12}$")
 HOST_ID_RE = re.compile(r"^h[0-9a-f]{10}$")
 HOST_RE = re.compile(r"^(p[0-9a-f]{12})\.(h[0-9a-f]{10})\.localhost(?::([0-9]{1,5}))?$")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+# ASCII digits only: str.isdigit() also accepts "²", which int() refuses.
+EXPIRY_RE = re.compile(r"[0-9]{1,12}")
+LENGTH_RE = re.compile(r"[0-9]{1,18}")
 
 
 class DoorError(Exception):
@@ -130,16 +134,51 @@ def _read_private_file(path: str) -> Optional[bytes]:
         os.close(fd)
 
 
-def _write_private_file(path: str, data: bytes) -> None:
-    """Atomically replace *path* with a 0600 file holding *data*."""
+def _staged_private_file(path: str, data: bytes) -> str:
+    """Write *data* to a new 0600 file beside *path*; return its name."""
     tmp = f"{path}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         os.write(fd, data)
         os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        os.unlink(tmp)
+        raise
+    os.close(fd)
+    return tmp
+
+
+def _write_private_file(path: str, data: bytes) -> None:
+    """Atomically replace *path* with a 0600 file holding *data*."""
+    os.replace(_staged_private_file(path, data), path)
+
+
+def _create_private_file(path: str, data: bytes) -> bool:
+    """Atomically create *path* holding *data*; False when it already exists.
+
+    ``link`` never replaces, so of two processes creating the same record at
+    once exactly one wins and the other reads what the winner wrote.
+    """
+    tmp = _staged_private_file(path, data)
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        return False
+    finally:
+        os.unlink(tmp)
+    return True
+
+
+@contextmanager
+def _locked(path: str, shared: bool = False) -> Iterator[None]:
+    """Hold a lock on *path* (created 0600, never through a link)."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
     finally:
         os.close(fd)
-    os.replace(tmp, path)
 
 
 class State:
@@ -155,6 +194,8 @@ class State:
         self.host_id_file = os.path.join(self.root, "host-id")
         self.log_file = os.path.join(self.root, "refused.log")
         self.lock_file = os.path.join(self.root, "door.lock")
+        self.projects_lock = os.path.join(self.root, "projects.lock")
+        self.key_lock = os.path.join(self.root, "cookie-key.lock")
 
     def prepare(self) -> None:
         check_private_dir(self.root, create=True)
@@ -162,22 +203,26 @@ class State:
 
     def host_id(self) -> str:
         raw = _read_private_file(self.host_id_file)
-        if raw is not None:
-            value = raw.decode("ascii", "replace").strip()
-            if HOST_ID_RE.match(value):
+        if raw is None:
+            value = "h" + secrets.token_hex(5)
+            if _create_private_file(self.host_id_file, (value + "\n").encode("ascii")):
                 return value
-            raise DoorError(f"refusing {self.host_id_file}: not a host id")
-        value = "h" + secrets.token_hex(5)
-        _write_private_file(self.host_id_file, (value + "\n").encode("ascii"))
-        return value
+            raw = _read_private_file(self.host_id_file)  # another process won
+        value = (raw or b"").decode("ascii", "replace").strip()
+        if HOST_ID_RE.match(value):
+            return value
+        raise DoorError(f"refusing {self.host_id_file}: not a host id")
 
     def cookie_key(self) -> bytes:
         raw = _read_private_file(self.key_file)
+        if raw is None:
+            key = secrets.token_bytes(32)
+            if _create_private_file(self.key_file, key):
+                return key
+            raw = _read_private_file(self.key_file)  # another process won
         if raw is not None and len(raw) == 32:
             return raw
-        if raw is not None:
-            raise DoorError(f"refusing {self.key_file}: not a cookie key")
-        return self.new_cookie_key()
+        raise DoorError(f"refusing {self.key_file}: not a cookie key")
 
     def new_cookie_key(self) -> bytes:
         key = secrets.token_bytes(32)
@@ -290,6 +335,27 @@ def _check_staged(path: str) -> Tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
+def split_target(uri: str) -> Tuple[str, str]:
+    """The path and query of a request target, never raising.
+
+    An origin-form target ("/...") is a path whatever follows its first
+    slash: ``urlsplit("//evil/_remo/")`` would read ``evil`` as a host (and
+    raises on ``//[x``), so the door would judge a path the editor never
+    sees. Only an absolute-form target is parsed as a URL.
+    """
+    if not uri:
+        return "/", ""
+    if uri.startswith("/"):
+        # A request target has no fragment: a "#" here is part of the path.
+        path, _, query = uri.partition("?")
+        return path, query
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return "/", ""
+    return parts.path or "/", parts.query
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
@@ -303,7 +369,10 @@ class Door:
         self.lock = threading.Lock()
         self.pending: Dict[str, Tuple[str, float]] = {}
         self.host_id = state.host_id()
-        self.key = state.cookie_key()
+        # A logout with no helper running writes the key under this lock: a
+        # helper starting meanwhile waits for the new key (see _logout).
+        with _locked(state.key_lock, shared=True):
+            self.key = state.cookie_key()
 
     @property
     def cookie_name(self) -> str:
@@ -367,9 +436,12 @@ class Door:
             pieces = value.split(".")
             if len(pieces) != 4 or pieces[0] != "v1" or pieces[1] != label:
                 continue
-            if not pieces[2].isdigit() or int(pieces[2]) <= self.clock():
+            if not EXPIRY_RE.fullmatch(pieces[2]) or int(pieces[2]) <= self.clock():
                 continue
-            if hmac.compare_digest(pieces[3], self._sign(label, int(pieces[2]))):
+            # As bytes: compare_digest() refuses a str that is not ASCII, and
+            # a Cookie header is read as latin-1.
+            given = pieces[3].encode("utf-8", "surrogateescape")
+            if hmac.compare_digest(given, self._sign(label, int(pieces[2])).encode("ascii")):
                 return True
         return False
 
@@ -384,7 +456,7 @@ _log_lock = threading.Lock()
 
 
 def log_refusal(state: State, status: int, method: str, uri: str, reason: str) -> None:
-    path = _CTRL_RE.sub("?", urlsplit(uri or "/").path)[:200]
+    path = _CTRL_RE.sub("?", split_target(uri)[0])[:200]
     method = _CTRL_RE.sub("?", method or "-")[:16]
     line = (
         f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {status} {method} {path} {reason}\n"
@@ -404,6 +476,8 @@ def log_refusal(state: State, status: int, method: str, uri: str, reason: str) -
             return
         try:
             os.write(fd, line.encode("utf-8", "replace"))
+        except OSError:
+            pass  # best effort: the refusal is answered all the same
         finally:
             os.close(fd)
 
@@ -465,11 +539,11 @@ def decide(door: Door, method: str, uri: str, headers: Dict[str, str]) -> Decisi
     ):
         return _text(403, "cross-origin request")
 
-    parts = urlsplit(uri or "/")
-    if parts.path == "/_remo/login":
+    path, query = split_target(uri)
+    if path == "/_remo/login":
         if method not in ("GET", "HEAD"):
             return _text(405, "method not allowed")
-        secret = (parse_qs(parts.query).get("s") or [""])[0]
+        secret = (parse_qs(query).get("s") or [""])[0]
         if not secret or not door.redeem(label, secret):
             return _text(403, "login link refused")
         if not project_enabled(entry):
@@ -485,7 +559,7 @@ def decide(door: Door, method: str, uri: str, headers: Dict[str, str]) -> Decisi
     if not project_enabled(entry):
         return _text(403, "project not enabled")
 
-    if parts.path in ("/_remo", "/_remo/"):
+    if path in ("/_remo", "/_remo/"):
         rows = "".join(
             f"<li>{html.escape(e['name'])}: <code>remo ide HOST -p {html.escape(e['name'])}</code></li>"
             for e in sorted(projects.values(), key=lambda e: e["name"])
@@ -498,7 +572,7 @@ def decide(door: Door, method: str, uri: str, headers: Dict[str, str]) -> Decisi
         return Decision(
             200, "", {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}, body
         )
-    if parts.path.startswith("/_remo/") and parts.path != "/_remo/auth":
+    if path.startswith("/_remo/") and path != "/_remo/auth":
         return _text(404, "no such route")
 
     ok, why = adopted_socket_ok(door.state, label)
@@ -519,12 +593,12 @@ class AuthHandler(BaseHTTPRequestHandler):
         door: Door = self.server.door  # type: ignore[attr-defined]
         headers = {k.lower(): v for k, v in self.headers.items()}
         method, uri = self.command, self.path
-        forward_auth = urlsplit(self.path).path == "/_remo/auth"
+        forward_auth = split_target(self.path)[0] == "/_remo/auth"
         if forward_auth:
             method = headers.get("x-forwarded-method", "")
             uri = headers.get("x-forwarded-uri", "")
         length = headers.get("content-length", "0")
-        if length.isdigit() and int(length) <= 65536:
+        if LENGTH_RE.fullmatch(length) and int(length) <= 65536:
             self.rfile.read(int(length))
         else:
             self.close_connection = True  # a body we will not read
@@ -540,6 +614,8 @@ class AuthHandler(BaseHTTPRequestHandler):
                 decision = decide(door, method, uri, headers)
         except DoorError as exc:
             decision = _text(500, str(exc))
+        except Exception as exc:  # noqa: BLE001 - every request gets a logged refusal
+            decision = _text(500, f"internal error ({type(exc).__name__})")
         if decision.status >= 400:
             log_refusal(door.state, decision.status, method, uri, decision.reason)
         self.send_response(decision.status)
@@ -590,8 +666,10 @@ class CtlHandler(socketserver.StreamRequestHandler):
                 reply = {"ok": False, "error": "unknown operation"}
         except DoorError as exc:
             reply = {"ok": False, "error": str(exc)}
-        except (ValueError, AttributeError, UnicodeDecodeError):
+        except (ValueError, AttributeError, UnicodeDecodeError, RecursionError):
             reply = {"ok": False, "error": "bad request"}
+        except OSError as exc:
+            reply = {"ok": False, "error": exc.strerror or "the door could not do that"}
         self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
 
 
@@ -610,7 +688,10 @@ def ctl_call(state: State, request: Dict[str, Any], timeout: float = 5.0) -> Dic
             if not chunk:
                 break
             data += chunk
-    reply = json.loads(data.decode("utf-8"))
+    try:
+        reply = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise DoorError("the door answered something unexpected")
     if not isinstance(reply, dict):
         raise DoorError("the door answered something unexpected")
     return reply
@@ -721,16 +802,46 @@ def _registration(state: State, name: str, directory: Optional[str], remove: boo
     ):
         raise DoorError("not a project name")
     label = project_label(name)
+    if not remove and (not directory or not os.path.isabs(directory)):
+        raise DoorError("--dir must be an absolute path")
     state.prepare()
-    projects = state.projects()
-    if remove:
-        projects.pop(label, None)
-    else:
-        if not directory or not os.path.isabs(directory):
-            raise DoorError("--dir must be an absolute path")
-        projects[label] = {"name": name, "dir": directory}
-    state.save_projects(projects)
+    # Read-modify-write under a lock: two launches registering at once must
+    # both be kept (door.lock is the running helper's, so not that one).
+    with _locked(state.projects_lock):
+        projects = state.projects()
+        if remove:
+            projects.pop(label, None)
+        else:
+            projects[label] = {"name": name, "dir": str(directory)}
+        state.save_projects(projects)
     return label
+
+
+def _logout(state: State) -> Dict[str, Any]:
+    """End every cookie: through the running helper, else on disk.
+
+    A new key on disk only counts when no helper runs: a running helper keeps
+    its key in memory, so writing the file behind its back would report a
+    logout while every cookie still works. ``door.lock`` says which it is. It
+    is only probed, never held (a helper starting meanwhile would take that
+    for another helper and exit); ``cookie-key.lock`` makes such a helper
+    wait for the new key instead.
+    """
+    state.prepare()
+    with _locked(state.key_lock):
+        probe = _take_lock(state)
+        if probe is not None:
+            os.close(probe)
+            # No helper running: a new key on disk ends every cookie, and no
+            # login link outlives a helper.
+            state.new_cookie_key()
+            return {"ok": True}
+    try:
+        return ctl_call(state, {"op": "logout"})
+    except OSError as exc:
+        raise DoorError(
+            f"the running door did not answer ({exc.strerror or exc}); nothing was logged out"
+        )
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -774,14 +885,7 @@ def main(argv: Optional[list] = None) -> int:
         if args.cmd == "ping":
             reply = ctl_call(state, {"op": "ping"})
         elif args.cmd == "logout":
-            try:
-                reply = ctl_call(state, {"op": "logout"})
-            except (OSError, ValueError):
-                # No helper running: a new key on disk still ends every
-                # cookie, and no login link outlives a helper.
-                state.prepare()
-                state.new_cookie_key()
-                reply = {"ok": True}
+            reply = _logout(state)
         else:
             reply = ctl_call(state, {"op": "mint", "label": project_label(args.project)})
         if not reply.get("ok"):
