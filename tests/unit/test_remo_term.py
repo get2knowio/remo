@@ -59,7 +59,9 @@ class Term:
         home = root / "home"
         home.mkdir(exist_ok=True)
         (home / ".profile").write_text(
-            'env > "$REMO_TEST_OUT/env.$REMO_TERMINAL"\npwd > "$REMO_TEST_OUT/pwd.$REMO_TERMINAL"\n',
+            'env > "$REMO_TEST_OUT/env.$REMO_TERMINAL" && '
+            'pwd > "$REMO_TEST_OUT/pwd.$REMO_TERMINAL" && '
+            ': > "$REMO_TEST_OUT/ready.$REMO_TERMINAL"\n',
             encoding="utf-8",
         )
         # The login shell is a real binary, not a symlink to it, and not /bin/sh:
@@ -504,7 +506,7 @@ def test_every_tmux_call_names_remo_socket_and_config(term: Term) -> None:
 def test_view_creates_terminal_1_with_the_terminal_environment_and_it_outlives_the_viewer(term: Term) -> None:
     viewer = term.viewer("view")
     try:
-        wait_for(lambda: (term.out / "env.1").exists(), what="terminal 1's shell to start")
+        wait_for(lambda: (term.out / "ready.1").exists(), what="terminal 1's fixture files to finish")
         env = dict(line.split("=", 1) for line in (term.out / "env.1").read_text().splitlines() if "=" in line)
         assert env["REMO_TERMINAL"] == "1"
         assert env["REMO_PROJECT"] == "demo"
