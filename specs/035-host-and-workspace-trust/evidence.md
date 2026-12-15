@@ -51,11 +51,15 @@ Local checks ran on Linux with Python 3.12 and OpenSSH 10.0p2.
   the follow-up's branch ([run 49448636945](https://github.com/get2knowio/remo/actions/runs/49448636945))
   passed every Hetzner step on a new server: bootstrap pin, promotion to its
   own Ed25519 key, retirement of the bootstrap key, strict SSH, `info`,
-  snapshots and teardown. On EC2 the same bootstrap, promotion and
-  retirement completed and the play continued, then an SSM session dropped
-  (`TargetNotConnected`) at the Docker service step. That matches an
-  earlier mid-configuration SSM drop on `main` from before this change, and
-  EC2 still needs one complete paid run.
+  snapshots and teardown. On EC2 the first attempt completed the same
+  bootstrap, promotion and retirement, then lost its SSM session
+  (`TargetNotConnected`) at the Docker service step, as a run on `main` had
+  before this change. The re-run passed provisioning, strict SSH over SSM
+  and `info`, then failed at `snapshot list`. That command resolved the
+  reused instance name to the first attempt's terminated instance, because
+  its name lookup, like `snapshot delete` and `snapshot restore`, does not
+  exclude terminated instances. This is a separate defect that only a
+  re-run within about an hour of a teardown hits.
 - [Deacon v0.5.0](https://github.com/get2knowio/deacon/releases/tag/v0.5.0)
   predates the [upstream dependency updates](https://github.com/get2knowio/deacon/pull/810) for
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Validation of the
