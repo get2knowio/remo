@@ -237,6 +237,31 @@ def _boto3_session(region: str):  # noqa: ANN202
     return boto3.Session(region_name=region, profile_name=profile)
 
 
+# A terminated instance stays visible to describe_instances for about an hour
+# under its old Name tag, so a name reused within that window would otherwise
+# resolve to the dead instance first. Stopped stays: restore stops the instance
+# itself and must find one that is already stopped.
+_LIVE_INSTANCE_STATES = ("pending", "running", "stopping", "stopped")
+
+
+def _live_instances_named(ec2, instance_name: str) -> list[dict]:
+    """Return the remo instances tagged *instance_name* that are not terminated
+    or shutting down, in describe order."""
+    resp = ec2.describe_instances(
+        Filters=[
+            {"Name": "tag:Name", "Values": [f"remo-{instance_name}"]},
+            {"Name": "tag:remo", "Values": ["true"]},
+            {"Name": "instance-state-name", "Values": list(_LIVE_INSTANCE_STATES)},
+        ]
+    )
+    return [
+        inst
+        for r in resp.get("Reservations", [])
+        for inst in r.get("Instances", [])
+        if inst.get("State", {}).get("Name") in _LIVE_INSTANCE_STATES
+    ]
+
+
 def _get_running_instance(resource_name: str, region: str) -> dict | None:
     """Describe the running remo EC2 instance matching *resource_name*.
 
@@ -1412,13 +1437,7 @@ def snapshot_restore_legacy(
     session = _boto3_session(region)
     ec2 = session.client("ec2")
 
-    resp = ec2.describe_instances(
-        Filters=[
-            {"Name": "tag:Name", "Values": [f"remo-{instance_name}"]},
-            {"Name": "tag:remo", "Values": ["true"]},
-        ]
-    )
-    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
+    instances = _live_instances_named(ec2, instance_name)
     if not instances:
         print_error(f"No AWS EC2 instance found for '{instance_name}' in {region}.")
         return 1
@@ -1554,13 +1573,7 @@ def snapshot_list_legacy(instance_name: str, region: str = "") -> list[Snapshot]
     region = get_aws_region(instance_name) if not region else region
     session = _boto3_session(region)
     ec2 = session.client("ec2")
-    resp = ec2.describe_instances(
-        Filters=[
-            {"Name": "tag:Name", "Values": [f"remo-{instance_name}"]},
-            {"Name": "tag:remo", "Values": ["true"]},
-        ]
-    )
-    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
+    instances = _live_instances_named(ec2, instance_name)
     if not instances:
         raise RuntimeError(f"No AWS EC2 instance found for '{instance_name}' in {region}.")
     instance_id = instances[0].get("InstanceId", "")
@@ -1581,13 +1594,7 @@ def snapshot_delete_legacy(
     ec2 = session.client("ec2")
 
     # Find instance → volume → snapshots, then filter by user-facing name.
-    resp = ec2.describe_instances(
-        Filters=[
-            {"Name": "tag:Name", "Values": [f"remo-{instance_name}"]},
-            {"Name": "tag:remo", "Values": ["true"]},
-        ]
-    )
-    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
+    instances = _live_instances_named(ec2, instance_name)
     if not instances:
         print_error(f"No AWS EC2 instance found for '{instance_name}' in {region}.")
         return 1

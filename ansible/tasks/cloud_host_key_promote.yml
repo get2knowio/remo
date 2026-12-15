@@ -1,0 +1,94 @@
+---
+# Replace a bootstrap pin (cloud_host_key_pin.yml) with the host's own key.
+# Runs after a strictly verified SSH connection succeeded, and again on every
+# re-run of create, so a run interrupted at any step resumes here.
+#
+# Requires remo_cloud_host (the SSH address) and remo_cloud_host_ssh (the ssh
+# argv that reaches it, ending with the destination, without a command).
+#
+# cloud-init installs only the keys it is given and deletes the image's, so
+# the host has no Ed25519 key until the first step generates one. Its public
+# half arrives over the connection the bootstrap pin verified and is pinned
+# beside the bootstrap pin. The bootstrap key is then retired on the host,
+# because the user data that carried it stays readable there, over a
+# connection OpenSSH verifies with the Ed25519 pin (it prefers that type).
+# The bootstrap pin is dropped last: until then the state reads 'bootstrap'
+# and a re-run repeats every step, each of which is safe to repeat.
+- name: Read the SSH trust state of the new server
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/cloud_host_key_pins.py"
+      - state
+      - "{{ remo_cloud_host }}"
+      - "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/known_hosts"
+  register: remo_cloud_host_key_state
+  changed_when: false
+
+- name: Replace the bootstrap pin with the server's own host key
+  when: (remo_cloud_host_key_state.stdout | default('')) == 'bootstrap'
+  block:
+    - name: Generate the server's own host keys and read its Ed25519 key
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv: "{{ remo_cloud_host_ssh + [_remo_cloud_host_script] }}"
+      vars:
+        _remo_cloud_host_script: |
+          set -e
+          run() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi; }
+          run ssh-keygen -A >/dev/null
+          run systemctl try-reload-or-restart ssh.service 2>/dev/null || run systemctl try-reload-or-restart sshd.service
+          cat /etc/ssh/ssh_host_ed25519_key.pub
+      register: remo_cloud_host_own_key
+      changed_when: true
+      retries: 3
+      delay: 5
+      until: remo_cloud_host_own_key.rc | default(1) == 0
+
+    - name: Pin the server's own host key beside the bootstrap pin
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/cloud_host_key_pins.py"
+          - promote
+          - "{{ remo_cloud_host }}"
+          - "{{ (remo_cloud_host_own_key.stdout | default('')).strip().splitlines() | last | default('') }}"
+          - "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/known_hosts"
+      register: remo_cloud_host_key_promotion
+      changed_when: (remo_cloud_host_key_promotion.stdout | default('')) == 'pinned host key'
+
+    - name: Retire the bootstrap key on the server
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv: "{{ remo_cloud_host_ssh + [_remo_cloud_host_script] }}"
+      vars:
+        _remo_cloud_host_script: |
+          set -e
+          run() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@"; fi; }
+          run rm -f /etc/ssh/ssh_host_ecdsa_key /etc/ssh/ssh_host_ecdsa_key.pub
+          run ssh-keygen -A >/dev/null
+          run systemctl try-reload-or-restart ssh.service 2>/dev/null || run systemctl try-reload-or-restart sshd.service
+      register: remo_cloud_host_retired
+      changed_when: true
+      retries: 3
+      delay: 5
+      until: remo_cloud_host_retired.rc | default(1) == 0
+
+    - name: Drop the bootstrap pin
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/cloud_host_key_pins.py"
+          - settle
+          - "{{ remo_cloud_host }}"
+          - "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/known_hosts"
+      register: remo_cloud_host_key_settled
+      changed_when: (remo_cloud_host_key_settled.stdout | default('')) == 'dropped bootstrap pin'

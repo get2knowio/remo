@@ -1,0 +1,67 @@
+---
+# A new EC2 instance or Hetzner server has no authenticated channel for its
+# host key before the first SSH connection (docs/ssh-host-trust.md). Generate
+# a one-time ECDSA key here, hand it to cloud-init as user data, and pin it
+# (cloud_host_key_pin.yml) once the provider reports the host's address.
+# cloud_host_key_promote.yml then replaces it with the host's own Ed25519 key.
+#
+# Sets remo_cloud_host_key_public and remo_cloud_host_user_data. The private
+# key exists on disk only between generation and reading it back.
+- name: Generate the one-time bootstrap host key
+  block:
+    - name: Create a private directory for the bootstrap host key
+      delegate_to: localhost
+      become: false
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: remo-host-key-
+      register: remo_cloud_host_key_dir
+
+    - name: Generate the bootstrap ECDSA host key
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ecdsa
+          - -b
+          - "256"
+          - -N
+          - ""
+          - -C
+          - remo-bootstrap
+          - -f
+          - "{{ remo_cloud_host_key_dir.path | default('') }}/key"
+      changed_when: true
+
+    - name: Read the bootstrap host key pair
+      delegate_to: localhost
+      become: false
+      ansible.builtin.slurp:
+        src: "{{ remo_cloud_host_key_dir.path | default('') }}/{{ item }}"
+      loop:
+        - key
+        - key.pub
+      register: remo_cloud_host_key_files
+      no_log: true
+
+    - name: Build the cloud-init user data that installs the bootstrap host key
+      ansible.builtin.set_fact:
+        remo_cloud_host_key_public: "{{ _public.split()[:2] | join(' ') }}"
+        remo_cloud_host_user_data: |-
+          #cloud-config
+          {{ {'ssh_keys': {'ecdsa_private': _private, 'ecdsa_public': _public}} | to_nice_yaml(width=4096) }}
+      vars:
+        _private: "{{ (remo_cloud_host_key_files.results | default([]))[0].content | default('') | b64decode }}"
+        _public: "{{ ((remo_cloud_host_key_files.results | default([]))[1].content | default('') | b64decode).strip() }}"
+      no_log: true
+  always:
+    - name: Remove the bootstrap host key from the workstation
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ remo_cloud_host_key_dir.path }}"
+        state: absent
+      when: remo_cloud_host_key_dir.path is defined

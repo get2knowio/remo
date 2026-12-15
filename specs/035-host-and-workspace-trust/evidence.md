@@ -40,9 +40,26 @@ Local checks ran on Linux with Python 3.12 and OpenSSH 10.0p2.
   bridge. The loopback test provides live OpenSSH coverage here. The branch
   still requires the GitHub CI matrix and the Incus pull-request smoke job.
 - Fresh EC2 and Hetzner instances need a verified host key before the
-  configuration stage. Their unattended paid smoke jobs still assume a
-  single create command. Qualify an authenticated bootstrap for those jobs
-  before merging this change.
+  configuration stage. This change merged without that bootstrap, and the
+  paid EC2 and Hetzner smoke jobs on `main` failed at provisioning from its
+  merge onward. The follow-up gives each new server a one-time host key
+  through cloud-init, pins it, and replaces it with the server's own key over
+  the first verified connection (docs/ssh-host-trust.md). A loopback OpenSSH
+  run of the shared tasks verified the bootstrap pin, the promotion, the
+  retirement of the bootstrap key, the replacement of a stale pin for a
+  reused address, and a resumed run. A manually dispatched paid smoke run on
+  the follow-up's branch ([run 49448636945](https://github.com/get2knowio/remo/actions/runs/49448636945))
+  passed every Hetzner step on a new server: bootstrap pin, promotion to its
+  own Ed25519 key, retirement of the bootstrap key, strict SSH, `info`,
+  snapshots and teardown. On EC2 the first attempt completed the same
+  bootstrap, promotion and retirement, then lost its SSM session
+  (`TargetNotConnected`) at the Docker service step, as a run on `main` had
+  before this change. The re-run passed provisioning, strict SSH over SSM
+  and `info`, then failed at `snapshot list`. That command resolved the
+  reused instance name to the first attempt's terminated instance, because
+  its name lookup, like `snapshot delete` and `snapshot restore`, does not
+  exclude terminated instances. This is a separate defect that only a
+  re-run within about an hour of a teardown hits.
 - [Deacon v0.5.0](https://github.com/get2knowio/deacon/releases/tag/v0.5.0)
   predates the [upstream dependency updates](https://github.com/get2knowio/deacon/pull/810) for
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Validation of the

@@ -1,0 +1,19 @@
+---
+# Pin the bootstrap key from cloud_host_key_bootstrap.yml for a host remo has
+# just created. Any entry already stored for that address belongs to an
+# earlier machine and is replaced. Requires remo_cloud_host (the SSH address)
+# and remo_cloud_host_key_public.
+- name: Pin the bootstrap host key for the new server
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/cloud_host_key_pins.py"
+      - bootstrap
+      - --replace
+      - "{{ remo_cloud_host }}"
+      - "{{ remo_cloud_host_key_public }}"
+      - "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/known_hosts"
+  register: remo_cloud_host_key_pin
+  changed_when: (remo_cloud_host_key_pin.stdout | default('')) == 'pinned bootstrap key'
