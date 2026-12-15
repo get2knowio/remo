@@ -241,23 +241,32 @@ jobs:
           SSH=(ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=60 -o BatchMode=yes
                -o "ProxyCommand=aws ssm start-session --region $REGION --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p"
                -i ~/.ssh/id_rsa "ubuntu@$ID")
+          aws ssm get-connection-status --region "$REGION" --target "$ID" --output text || true
+          aws ssm describe-instance-information --region "$REGION" \
+            --filters "Key=InstanceIds,Values=$ID" \
+            --query 'InstanceInformationList[0].[PingStatus,LastPingDateTime,AgentVersion]' --output text || true
+          echo "first probe at $(date -u +%T)"
           for attempt in $(seq 1 30); do
-            "${SSH[@]}" true 2>/dev/null && break
-            echo "waiting for SSM ($attempt/30)"; sleep 20
+            "${SSH[@]}" true 2>/dev/null && { echo "SSM reachable at $(date -u +%T) after $attempt attempt(s)"; break; }
+            echo "waiting for SSM ($attempt/30) $(date -u +%T)"; sleep 20
           done
           "${SSH[@]}" 'bash -s' <<'EOS' || true
           set -x
-          date -u; uptime -s; last -x reboot shutdown | head
-          snap list amazon-ssm-agent snapd core22 core24 2>&1
-          snap changes 2>&1
-          for c in $(snap changes 2>/dev/null | awk 'NR>1 && /amazon-ssm-agent|snapd|core/ {print $1}'); do snap tasks "$c" 2>&1 | head -40; done
-          sudo journalctl -b -o short-iso --no-pager -u snapd -u 'snap.amazon-ssm-agent.amazon-ssm-agent.service' | grep -i -E 'refresh|restart|stopp|start|auto-connect|seeded|exit' | head -80
-          sudo journalctl -b -o short-iso --no-pager | grep -i -E 'needrestart|Restarting|amazon-ssm-agent.*(Stopp|Start)|reboot' | head -60
-          sudo tail -n 60 /var/log/apt/history.log
-          ls -la /run/reboot-required* 2>&1; cat /run/reboot-required.pkgs 2>&1
-          sudo cat /etc/needrestart/conf.d/* 2>/dev/null; dpkg -l needrestart unattended-upgrades 2>&1 | tail -2
-          sudo journalctl -b -o short-iso --no-pager -u unattended-upgrades -u apt-daily.service -u apt-daily-upgrade.service | tail -30
-          sudo tail -n 80 /var/snap/amazon-ssm-agent/common/amazon-ssm-agent.log 2>/dev/null || sudo tail -n 80 /var/log/amazon/ssm/amazon-ssm-agent.log
+          date -u; uptime -s
+          snap list amazon-ssm-agent 2>&1; snap changes 2>&1
+          # When Docker came up, and what the kernel and network saw around it.
+          sudo journalctl -b -o short-iso --no-pager -u docker -u containerd | head -25
+          sudo journalctl -b -o short-iso --no-pager -k | tail -60
+          sudo journalctl -b -o short-iso --no-pager -u systemd-networkd -u systemd-resolved | tail -40
+          # Every agent line that is not routine polling, for the whole boot.
+          sudo journalctl -b -o short-iso --no-pager -u 'snap.amazon-ssm-agent.amazon-ssm-agent.service' \
+            | grep -v -E 'CredentialRefresher\] Next credential|GetMessages' | grep -E 'ERROR|WARN|onnect|ebsocket|MGS|Retry|retry|stop|Stop|start' | head -150
+          L=/var/snap/amazon-ssm-agent/common/amazon-ssm-agent.log; sudo test -f "$L" || L=/var/log/amazon/ssm/amazon-ssm-agent.log
+          sudo grep -E 'ERROR|WARN' "$L" | head -100
+          sudo grep -E 'ERROR|WARN' /var/log/amazon/ssm/errors.log 2>/dev/null | head -50
+          ip -br addr; ip route; sudo nft list ruleset 2>&1 | head -80
+          sysctl net.netfilter.nf_conntrack_tcp_loose net.bridge.bridge-nf-call-iptables 2>&1
+          sudo tail -n 20 /var/log/apt/history.log
           EOS
 
       - name: Teardown
