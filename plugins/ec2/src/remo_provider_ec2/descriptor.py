@@ -75,12 +75,8 @@ DESCRIPTOR = ProviderDescriptor(
     ),
     upgrade_options=(),
     resize_dimensions=(VOLUME_SIZE,),
-    destroy_options=(
-        _REMOVE_STORAGE,
-    ),
-    sync_options=(
-        REGION,
-    ),
+    destroy_options=(_REMOVE_STORAGE,),
+    sync_options=(REGION,),
     info_options=(),
     snapshot_region_scoped=True,
     snapshot_async=True,

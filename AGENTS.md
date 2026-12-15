@@ -314,6 +314,7 @@ scripts/check_plugin_wheels.sh dist   # after `uv build --wheel --all-packages -
 # Type checking and linting
 uv run mypy src/remo_cli
 uv run ruff check src/remo_cli
+uv run ruff format --check plugins/hetzner plugins/ec2   # CI-enforced for the plugins (src + tests)
 
 # Regenerate the console's generated API/frame types (feature 020) after a service
 # model or control-frame change; see docs/maintaining-generated-types.md

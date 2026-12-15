@@ -69,7 +69,6 @@ def _resolve(group: click.Group, command_path: str) -> click.Command:
     return obj
 
 
-
 def test_every_baseline_command_and_flag_still_exists() -> None:
     group = build_provider_group(get_descriptor("hetzner"))
     missing: list[str] = []

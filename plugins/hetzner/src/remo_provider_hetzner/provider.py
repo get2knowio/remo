@@ -178,14 +178,20 @@ def teardown(entry: KnownHost, *, verbose: bool = False, remove_volume: bool = F
     server_name = entry.name
 
     extra_vars: list[str] = [
-        "-e", f"hetzner_server_name={server_name}",
-        "-e", f"remove_volume={'true' if remove_volume else 'false'}",
+        "-e",
+        f"hetzner_server_name={server_name}",
+        "-e",
+        f"remove_volume={'true' if remove_volume else 'false'}",
     ]
 
-    rc = run_playbook("hetzner_teardown.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR)
+    rc = run_playbook(
+        "hetzner_teardown.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR
+    )
 
     if rc != 0:
-        raise OperationFailedError(f"Failed to destroy Hetzner VM '{server_name}' (playbook rc={rc}).")
+        raise OperationFailedError(
+            f"Failed to destroy Hetzner VM '{server_name}' (playbook rc={rc})."
+        )
 
 
 def upgrade(
@@ -215,12 +221,16 @@ def upgrade(
     print_info(f"Updating Hetzner VM '{server_name}' at {server_host}...")
 
     extra_vars: list[str] = [
-        "-i", f"{server_host},",
-        "-e", "ansible_user=remo",
+        "-i",
+        f"{server_host},",
+        "-e",
+        "ansible_user=remo",
     ]
     extra_vars.extend(build_configure_extra_vars(tools_only, tools_skip))
 
-    rc = run_playbook("hetzner_configure.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR)
+    rc = run_playbook(
+        "hetzner_configure.yml", extra_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR
+    )
     if rc != 0:
         raise OperationFailedError(f"Failed to update tools on '{server_name}' (playbook rc={rc}).")
 
@@ -251,8 +261,10 @@ def resize(
 
     print_info(f"Resizing Hetzner volume for '{server_name}' to {volume_size}GB...")
     resize_vars: list[str] = [
-        "-e", f"hetzner_server_name={server_name}",
-        "-e", f"volume_size={volume_size}",
+        "-e",
+        f"hetzner_server_name={server_name}",
+        "-e",
+        f"volume_size={volume_size}",
     ]
     rc = run_playbook("hetzner_resize.yml", resize_vars, verbose=verbose, playbook_dir=PLAYBOOK_DIR)
     if rc != 0:
@@ -283,9 +295,7 @@ def tag(name: str = "") -> None:
     # second GET /servers inside _apply_managed_label.
     ok, err = _apply_managed_label(server_name, server)
     if not ok:
-        raise OperationFailedError(
-            f"Could not mark server '{server_name}' as remo-managed: {err}"
-        )
+        raise OperationFailedError(f"Could not mark server '{server_name}' as remo-managed: {err}")
     print_info(f"Marked server '{server_name}' as remo-managed.")
 
 
@@ -440,9 +450,7 @@ def _probe(scope: SyncScope, include_all: bool) -> ProbeResult:
         # otherwise every healthy server would print as "(running)".
         status = server.get("status", "")
         state = "" if status == "running" else status
-        hosts.append(
-            DiscoveredHost(entry=entry, marked=marked, state=state, observed=observed)
-        )
+        hosts.append(DiscoveredHost(entry=entry, marked=marked, state=state, observed=observed))
 
     return ProbeResult(
         hosts=hosts,
@@ -452,9 +460,7 @@ def _probe(scope: SyncScope, include_all: bool) -> ProbeResult:
     )
 
 
-def sync(
-    include_all: bool = False, auto_confirm: bool = False, dry_run: bool = False
-) -> int:
+def sync(include_all: bool = False, auto_confirm: bool = False, dry_run: bool = False) -> int:
     """Discover Hetzner Cloud servers and reconcile the registry.
 
     Enumerates every server in the project via the paginated API (never
@@ -480,9 +486,7 @@ def sync(
 _HETZNER_API = "https://api.hetzner.cloud/v1"
 
 
-def _hetzner_api(
-    method: str, path: str, body: dict | None = None, timeout: int = 30
-) -> dict:
+def _hetzner_api(method: str, path: str, body: dict | None = None, timeout: int = 30) -> dict:
     """Call the Hetzner Cloud REST API and return the decoded JSON body.
 
     Raises :class:`PreconditionError` if ``HETZNER_API_TOKEN`` is not set, or
@@ -491,9 +495,7 @@ def _hetzner_api(
     """
     token = os.environ.get("HETZNER_API_TOKEN", "")
     if not token:
-        raise PreconditionError(
-            "HETZNER_API_TOKEN is not set; cannot reach the Hetzner Cloud API."
-        )
+        raise PreconditionError("HETZNER_API_TOKEN is not set; cannot reach the Hetzner Cloud API.")
 
     url = f"{_HETZNER_API}{path}"
     data = json.dumps(body).encode() if body is not None else None
@@ -550,9 +552,7 @@ def _get_server_by_name(server_name: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _apply_managed_label(
-    server_name: str, server: dict | None = None
-) -> tuple[bool, str]:
+def _apply_managed_label(server_name: str, server: dict | None = None) -> tuple[bool, str]:
     """Backfill the ``remo: "true"`` label onto an existing server (host-side).
 
     `create` now applies the label via Ansible at creation time, but a server
@@ -607,18 +607,14 @@ def _hetzner_state_to_status(state: str) -> SnapshotStatus:
     return SnapshotStatus.FAILED
 
 
-def _list_snapshots_for_server(
-    server_id: int, server_name: str
-) -> list[Snapshot]:
+def _list_snapshots_for_server(server_id: int, server_name: str) -> list[Snapshot]:
     """Return remo-managed snapshot images created from *server_id*.
 
     Scoping by ``remo-source-server-id`` satisfies FR-027; the additional
     ``remo=true`` label satisfies FR-026.
     """
     selector = f"remo=true,remo-source-server-id={server_id}"
-    qs = urllib.parse.urlencode(
-        {"type": "snapshot", "label_selector": selector}
-    )
+    qs = urllib.parse.urlencode({"type": "snapshot", "label_selector": selector})
     payload = _hetzner_api("GET", f"/images?{qs}")
     snapshots: list[Snapshot] = []
     for img in payload.get("images", []):
@@ -641,9 +637,7 @@ def _list_snapshots_for_server(
     return snapshots
 
 
-def snapshot_create_legacy(
-    server_name: str, snap_name: str, description: str = ""
-) -> int:
+def snapshot_create_legacy(server_name: str, snap_name: str, description: str = "") -> int:
     """Create a Hetzner Cloud snapshot of *server_name*.
 
     Legacy rc-returning, multi-kwarg signature retained for internal reuse.
@@ -665,10 +659,7 @@ def snapshot_create_legacy(
     server_id = server.get("id", 0)
     existing = _list_snapshots_for_server(server_id, server_name)
     if any(s.name == snap_name for s in existing):
-        print_error(
-            f"Snapshot '{snap_name}' already exists for hetzner instance "
-            f"'{server_name}'."
-        )
+        print_error(f"Snapshot '{snap_name}' already exists for hetzner instance '{server_name}'.")
         return 1
 
     body = {
@@ -714,9 +705,7 @@ def _wait_for_action(action_id: int, timeout: int = 600) -> bool:
     return False
 
 
-def snapshot_restore_legacy(
-    server_name: str, snap_name: str, auto_confirm: bool = False
-) -> int:
+def snapshot_restore_legacy(server_name: str, snap_name: str, auto_confirm: bool = False) -> int:
     """Rebuild *server_name* from snapshot *snap_name*.
 
     Legacy rc-returning, multi-kwarg signature retained for internal reuse.
@@ -739,9 +728,7 @@ def snapshot_restore_legacy(
     existing = _list_snapshots_for_server(server_id, server_name)
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for hetzner instance '{server_name}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for hetzner instance '{server_name}'.")
         return 1
     if target.status is SnapshotStatus.PENDING:
         print_error(
@@ -750,9 +737,7 @@ def snapshot_restore_legacy(
         )
         return 1
     if target.status is not SnapshotStatus.AVAILABLE:
-        print_error(
-            f"Snapshot '{snap_name}' is {target.status.value}; cannot restore."
-        )
+        print_error(f"Snapshot '{snap_name}' is {target.status.value}; cannot restore.")
         return 1
 
     if not auto_confirm:
@@ -783,8 +768,7 @@ def snapshot_restore_legacy(
         return 1
 
     print_info(
-        f"Restored '{snap_name}' to {server_name}. "
-        f"You can reconnect with: remo shell {server_name}"
+        f"Restored '{snap_name}' to {server_name}. You can reconnect with: remo shell {server_name}"
     )
     return 0
 
@@ -803,9 +787,7 @@ def snapshot_list_legacy(server_name: str) -> list[Snapshot]:
     return _list_snapshots_for_server(server.get("id", 0), server_name)
 
 
-def snapshot_delete_legacy(
-    server_name: str, snap_name: str, auto_confirm: bool = False
-) -> int:
+def snapshot_delete_legacy(server_name: str, snap_name: str, auto_confirm: bool = False) -> int:
     """Delete the remo-managed Hetzner snapshot image *snap_name*.
 
     Legacy rc-returning, multi-kwarg signature retained for internal reuse.
@@ -824,9 +806,7 @@ def snapshot_delete_legacy(
     existing = _list_snapshots_for_server(server_id, server_name)
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for hetzner instance '{server_name}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for hetzner instance '{server_name}'.")
         return 1
     if target.status is SnapshotStatus.PENDING:
         print_error(
@@ -876,9 +856,7 @@ def snapshot_create(entry: KnownHost, snapshot_name: str, *, description: str = 
 
 def snapshot_restore(entry: KnownHost, snapshot_name: str) -> None:
     """Restore *entry*'s server to *snapshot_name*."""
-    rc = snapshot_restore_legacy(
-        server_name=entry.name, snap_name=snapshot_name, auto_confirm=True
-    )
+    rc = snapshot_restore_legacy(server_name=entry.name, snap_name=snapshot_name, auto_confirm=True)
     if rc != 0:
         raise OperationFailedError(
             f"Failed to restore snapshot '{snapshot_name}' for '{entry.name}' (rc={rc})."
@@ -887,9 +865,7 @@ def snapshot_restore(entry: KnownHost, snapshot_name: str) -> None:
 
 def snapshot_delete(entry: KnownHost, snapshot_name: str) -> None:
     """Delete *snapshot_name* from *entry*'s server."""
-    rc = snapshot_delete_legacy(
-        server_name=entry.name, snap_name=snapshot_name, auto_confirm=True
-    )
+    rc = snapshot_delete_legacy(server_name=entry.name, snap_name=snapshot_name, auto_confirm=True)
     if rc != 0:
         raise OperationFailedError(
             f"Failed to delete snapshot '{snapshot_name}' for '{entry.name}' (rc={rc})."

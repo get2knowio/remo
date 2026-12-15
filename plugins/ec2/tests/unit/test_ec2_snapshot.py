@@ -168,12 +168,8 @@ class TestSnapshotCreate:
         assert tags["remo-instance"] == "dev1"
 
     def test_no_running_instance_returns_1(self, mocker, ec2, capsys):
-        mocker.patch(
-            "remo_provider_ec2.provider._get_running_instance", return_value=None
-        )
-        rc = providers_aws.snapshot_create_legacy(
-            instance_name="dev1", snap_name="pre-x"
-        )
+        mocker.patch("remo_provider_ec2.provider._get_running_instance", return_value=None)
+        rc = providers_aws.snapshot_create_legacy(instance_name="dev1", snap_name="pre-x")
         assert rc == 1
         ec2.create_snapshot.assert_not_called()
         err = capsys.readouterr().err
@@ -187,9 +183,7 @@ class TestSnapshotCreate:
         ec2.describe_instances.return_value = _instance_describe_response()
         ec2.describe_volumes.return_value = _volume_describe_response()
         ec2.describe_snapshots.return_value = _snapshot_describe_response(snap_name="pre-x")
-        rc = providers_aws.snapshot_create_legacy(
-            instance_name="dev1", snap_name="pre-x"
-        )
+        rc = providers_aws.snapshot_create_legacy(instance_name="dev1", snap_name="pre-x")
         assert rc == 1
         ec2.create_snapshot.assert_not_called()
         err = capsys.readouterr().err
@@ -243,7 +237,16 @@ def _setup_restore_mocks(
     def desc_volumes(VolumeIds):
         vid = VolumeIds[0]
         if vid in vol_states and vol_states[vid]:
-            return {"Volumes": [{"VolumeId": vid, "State": vol_states[vid].pop(0), "Size": cur_size, "VolumeType": "gp3"}]}
+            return {
+                "Volumes": [
+                    {
+                        "VolumeId": vid,
+                        "State": vol_states[vid].pop(0),
+                        "Size": cur_size,
+                        "VolumeType": "gp3",
+                    }
+                ]
+            }
         return _volume_describe_response(volume_id=vid)
 
     ec2.describe_volumes.side_effect = desc_volumes
@@ -385,18 +388,19 @@ class TestTeardown:
         from remo_cli.models.host import KnownHost
 
         spy = mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)
-        entry = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1"
-        )
+        entry = KnownHost(type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1")
 
         providers_aws.teardown(entry, verbose=True, remove_storage=True)
 
         spy.assert_called_once_with(
             "aws_teardown.yml",
             [
-                "-e", "aws_resource_name=dev1",
-                "-e", "remove_storage=true",
-                "-e", "aws_region=us-east-1",
+                "-e",
+                "aws_resource_name=dev1",
+                "-e",
+                "remove_storage=true",
+                "-e",
+                "aws_region=us-east-1",
             ],
             verbose=True,
             playbook_dir=providers_aws.PLAYBOOK_DIR,
@@ -406,18 +410,19 @@ class TestTeardown:
         from remo_cli.models.host import KnownHost
 
         spy = mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)
-        entry = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1"
-        )
+        entry = KnownHost(type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1")
 
         providers_aws.teardown(entry)
 
         spy.assert_called_once_with(
             "aws_teardown.yml",
             [
-                "-e", "aws_resource_name=dev1",
-                "-e", "remove_storage=false",
-                "-e", "aws_region=us-east-1",
+                "-e",
+                "aws_resource_name=dev1",
+                "-e",
+                "remove_storage=false",
+                "-e",
+                "aws_region=us-east-1",
             ],
             verbose=False,
             playbook_dir=providers_aws.PLAYBOOK_DIR,
@@ -427,9 +432,7 @@ class TestTeardown:
         from remo_cli.models.host import KnownHost
 
         mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)
-        entry = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1"
-        )
+        entry = KnownHost(type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1")
 
         providers_aws.teardown(entry, remove_storage=True)
 
@@ -443,18 +446,19 @@ class TestTeardown:
 
         monkeypatch.setenv("AWS_REGION", "eu-central-1")
         spy = mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)
-        entry = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo", region=""
-        )
+        entry = KnownHost(type="ec2", name="dev1", host="1.2.3.4", user="remo", region="")
 
         providers_aws.teardown(entry)
 
         spy.assert_called_once_with(
             "aws_teardown.yml",
             [
-                "-e", "aws_resource_name=dev1",
-                "-e", "remove_storage=false",
-                "-e", "aws_region=eu-central-1",
+                "-e",
+                "aws_resource_name=dev1",
+                "-e",
+                "remove_storage=false",
+                "-e",
+                "aws_region=eu-central-1",
             ],
             verbose=False,
             playbook_dir=providers_aws.PLAYBOOK_DIR,
@@ -465,9 +469,7 @@ class TestTeardown:
         from remo_cli.models.host import KnownHost
 
         mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=1)
-        entry = KnownHost(
-            type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1"
-        )
+        entry = KnownHost(type="ec2", name="dev1", host="1.2.3.4", user="remo", region="us-east-1")
 
         with pytest.raises(OperationFailedError, match="rc=1"):
             providers_aws.teardown(entry)

@@ -24,9 +24,7 @@ def _server(server_id: int = 42, name: str = "dev1", labels: dict | None = None)
 class TestApplyManagedLabel:
     def test_already_labelled_is_a_noop_no_put(self, mocker):
         get_response = {"servers": [_server(labels={"remo": "true"})]}
-        api = mocker.patch.object(
-            providers_hetzner, "_hetzner_api", side_effect=[get_response]
-        )
+        api = mocker.patch.object(providers_hetzner, "_hetzner_api", side_effect=[get_response])
 
         ok, err = providers_hetzner._apply_managed_label("dev1")
 
@@ -38,9 +36,7 @@ class TestApplyManagedLabel:
 
     def test_merge_preserves_unrelated_labels(self, mocker):
         get_response = {"servers": [_server(labels={"env": "prod"})]}
-        api = mocker.patch.object(
-            providers_hetzner, "_hetzner_api", side_effect=[get_response, {}]
-        )
+        api = mocker.patch.object(providers_hetzner, "_hetzner_api", side_effect=[get_response, {}])
 
         ok, err = providers_hetzner._apply_managed_label("dev1")
 
@@ -54,9 +50,7 @@ class TestApplyManagedLabel:
 
     def test_no_prior_labels_still_writes_remo_true(self, mocker):
         get_response = {"servers": [_server(labels={})]}
-        api = mocker.patch.object(
-            providers_hetzner, "_hetzner_api", side_effect=[get_response, {}]
-        )
+        api = mocker.patch.object(providers_hetzner, "_hetzner_api", side_effect=[get_response, {}])
 
         ok, err = providers_hetzner._apply_managed_label("dev1")
 
@@ -98,9 +92,7 @@ class TestTag:
 
     def test_untagged_server_gets_exactly_one_label_write(self, mocker):
         server = _server(labels={})
-        mocker.patch.object(
-            providers_hetzner, "_get_server_by_name", return_value=server
-        )
+        mocker.patch.object(providers_hetzner, "_get_server_by_name", return_value=server)
         apply_label = mocker.patch.object(
             providers_hetzner, "_apply_managed_label", return_value=(True, "")
         )
@@ -129,9 +121,7 @@ class TestTag:
         mocker.patch.object(
             providers_hetzner, "_get_server_by_name", return_value=_server(labels={})
         )
-        mocker.patch.object(
-            providers_hetzner, "_apply_managed_label", return_value=(False, "boom")
-        )
+        mocker.patch.object(providers_hetzner, "_apply_managed_label", return_value=(False, "boom"))
 
         with pytest.raises(OperationFailedError) as exc:
             providers_hetzner.tag(name="dev1")
@@ -147,12 +137,8 @@ class TestUpgradeNeverTouchesTheLabel:
 
     def test_upgrade_never_calls_apply_managed_label(self, mocker):
         apply_label = mocker.patch.object(providers_hetzner, "_apply_managed_label")
-        mocker.patch.object(
-            providers_hetzner, "_lookup_hetzner_host", return_value="1.2.3.4"
-        )
-        run_playbook = mocker.patch.object(
-            providers_hetzner, "run_playbook", return_value=0
-        )
+        mocker.patch.object(providers_hetzner, "_lookup_hetzner_host", return_value="1.2.3.4")
+        run_playbook = mocker.patch.object(providers_hetzner, "run_playbook", return_value=0)
 
         providers_hetzner.upgrade(name="dev1")
 
@@ -161,12 +147,8 @@ class TestUpgradeNeverTouchesTheLabel:
 
     def test_update_entry_never_calls_apply_managed_label(self, mocker):
         apply_label = mocker.patch.object(providers_hetzner, "_apply_managed_label")
-        mocker.patch.object(
-            providers_hetzner, "_lookup_hetzner_host", return_value="1.2.3.4"
-        )
-        run_playbook = mocker.patch.object(
-            providers_hetzner, "run_playbook", return_value=0
-        )
+        mocker.patch.object(providers_hetzner, "_lookup_hetzner_host", return_value="1.2.3.4")
+        run_playbook = mocker.patch.object(providers_hetzner, "run_playbook", return_value=0)
 
         entry = KnownHost(type="hetzner", name="dev1", host="1.2.3.4", user="remo")
         providers_hetzner.update_entry(entry)

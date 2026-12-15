@@ -45,9 +45,7 @@ class TestUpdateEntry:
     def test_update_failure_propagates(self, mocker):
         mocker.patch(
             "remo_provider_hetzner.provider.upgrade",
-            side_effect=OperationFailedError(
-                "Failed to update tools on 'dev1' (playbook rc=1)."
-            ),
+            side_effect=OperationFailedError("Failed to update tools on 'dev1' (playbook rc=1)."),
         )
         with pytest.raises(OperationFailedError, match="Failed to update tools"):
             providers_hetzner.update_entry(_entry())
@@ -60,30 +58,18 @@ class TestUpdateEntry:
 
 class TestEntrySnapshotCreate:
     def test_success_returns_none(self, mocker):
-        spy = mocker.patch(
-            "remo_provider_hetzner.provider.snapshot_create_legacy", return_value=0
-        )
-        result = providers_hetzner.snapshot_create(
-            _entry(), "snap1", description="before x"
-        )
+        spy = mocker.patch("remo_provider_hetzner.provider.snapshot_create_legacy", return_value=0)
+        result = providers_hetzner.snapshot_create(_entry(), "snap1", description="before x")
         assert result is None
-        spy.assert_called_once_with(
-            server_name="dev1", snap_name="snap1", description="before x"
-        )
+        spy.assert_called_once_with(server_name="dev1", snap_name="snap1", description="before x")
 
     def test_default_description_empty(self, mocker):
-        spy = mocker.patch(
-            "remo_provider_hetzner.provider.snapshot_create_legacy", return_value=0
-        )
+        spy = mocker.patch("remo_provider_hetzner.provider.snapshot_create_legacy", return_value=0)
         providers_hetzner.snapshot_create(_entry(), "snap1")
-        spy.assert_called_once_with(
-            server_name="dev1", snap_name="snap1", description=""
-        )
+        spy.assert_called_once_with(server_name="dev1", snap_name="snap1", description="")
 
     def test_failure_raises_operation_failed(self, mocker):
-        mocker.patch(
-            "remo_provider_hetzner.provider.snapshot_create_legacy", return_value=1
-        )
+        mocker.patch("remo_provider_hetzner.provider.snapshot_create_legacy", return_value=1)
         with pytest.raises(OperationFailedError, match="Failed to create snapshot"):
             providers_hetzner.snapshot_create(_entry(), "snap1")
 
@@ -95,19 +81,13 @@ class TestEntrySnapshotCreate:
 
 class TestEntrySnapshotRestore:
     def test_success_returns_none_and_always_confirms(self, mocker):
-        spy = mocker.patch(
-            "remo_provider_hetzner.provider.snapshot_restore_legacy", return_value=0
-        )
+        spy = mocker.patch("remo_provider_hetzner.provider.snapshot_restore_legacy", return_value=0)
         result = providers_hetzner.snapshot_restore(_entry(), "snap1")
         assert result is None
-        spy.assert_called_once_with(
-            server_name="dev1", snap_name="snap1", auto_confirm=True
-        )
+        spy.assert_called_once_with(server_name="dev1", snap_name="snap1", auto_confirm=True)
 
     def test_failure_raises_operation_failed(self, mocker):
-        mocker.patch(
-            "remo_provider_hetzner.provider.snapshot_restore_legacy", return_value=1
-        )
+        mocker.patch("remo_provider_hetzner.provider.snapshot_restore_legacy", return_value=1)
         with pytest.raises(OperationFailedError, match="Failed to restore snapshot"):
             providers_hetzner.snapshot_restore(_entry(), "snap1")
 
@@ -119,19 +99,13 @@ class TestEntrySnapshotRestore:
 
 class TestEntrySnapshotDelete:
     def test_success_returns_none_and_always_confirms(self, mocker):
-        spy = mocker.patch(
-            "remo_provider_hetzner.provider.snapshot_delete_legacy", return_value=0
-        )
+        spy = mocker.patch("remo_provider_hetzner.provider.snapshot_delete_legacy", return_value=0)
         result = providers_hetzner.snapshot_delete(_entry(), "snap1")
         assert result is None
-        spy.assert_called_once_with(
-            server_name="dev1", snap_name="snap1", auto_confirm=True
-        )
+        spy.assert_called_once_with(server_name="dev1", snap_name="snap1", auto_confirm=True)
 
     def test_failure_raises_operation_failed(self, mocker):
-        mocker.patch(
-            "remo_provider_hetzner.provider.snapshot_delete_legacy", return_value=1
-        )
+        mocker.patch("remo_provider_hetzner.provider.snapshot_delete_legacy", return_value=1)
         with pytest.raises(OperationFailedError, match="Failed to delete snapshot"):
             providers_hetzner.snapshot_delete(_entry(), "snap1")
 

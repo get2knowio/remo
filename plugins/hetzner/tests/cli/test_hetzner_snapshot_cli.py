@@ -57,9 +57,7 @@ class TestSnapshotCreateCLI:
 
     def test_invalid_name(self, runner, mocker, hetzner_entry):
         spy = mocker.patch("remo_provider_hetzner.provider.snapshot_create")
-        result = runner.invoke(
-            hetzner, ["snapshot", "create", "dev1", "--name", "bad name!"]
-        )
+        result = runner.invoke(hetzner, ["snapshot", "create", "dev1", "--name", "bad name!"])
         assert result.exit_code == 2
         spy.assert_not_called()
 
@@ -136,9 +134,7 @@ class TestDestroyCLI:
 
     def test_full_flow_confirms_and_tears_down(self, runner, mocker, hetzner_entry):
         mocker.patch("remo_provider_hetzner.provider.snapshot_list_legacy", return_value=[])
-        run_playbook = mocker.patch(
-            "remo_provider_hetzner.provider.run_playbook", return_value=0
-        )
+        run_playbook = mocker.patch("remo_provider_hetzner.provider.run_playbook", return_value=0)
         mocker.patch("remo_cli.core.lifecycle.confirm", return_value=True)
         remove_known_host = mocker.patch("remo_cli.core.lifecycle.remove_known_host")
 

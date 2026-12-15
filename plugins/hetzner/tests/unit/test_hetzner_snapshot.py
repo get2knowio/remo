@@ -49,9 +49,7 @@ def _img(
 def api(mocker):
     """Patch the _hetzner_api transport. Returns the mock so tests set
     return-value or side-effect per call."""
-    return mocker.patch(
-        "remo_provider_hetzner.provider._hetzner_api", autospec=True
-    )
+    return mocker.patch("remo_provider_hetzner.provider._hetzner_api", autospec=True)
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +94,7 @@ class TestSnapshotCreate:
     def test_happy_path_async_hint(self, mocker, api, capsys):
         api.side_effect = [
             SERVER_RESPONSE,  # GET /servers?name=dev1
-            {"images": []},   # GET /images?... (existing list)
+            {"images": []},  # GET /images?... (existing list)
             {"action": {"id": 1}},  # POST create_image
         ]
         rc = providers_hetzner.snapshot_create_legacy(
@@ -117,9 +115,7 @@ class TestSnapshotCreate:
 
     def test_unknown_server(self, mocker, api, capsys):
         api.side_effect = [{"servers": []}]
-        rc = providers_hetzner.snapshot_create_legacy(
-            server_name="ghost", snap_name="pre-x"
-        )
+        rc = providers_hetzner.snapshot_create_legacy(server_name="ghost", snap_name="pre-x")
         assert rc == 1
         err = capsys.readouterr().err
         assert "No Hetzner server found" in err
@@ -129,9 +125,7 @@ class TestSnapshotCreate:
             SERVER_RESPONSE,
             {"images": [_img(snap_name="pre-x")]},
         ]
-        rc = providers_hetzner.snapshot_create_legacy(
-            server_name="dev1", snap_name="pre-x"
-        )
+        rc = providers_hetzner.snapshot_create_legacy(server_name="dev1", snap_name="pre-x")
         assert rc == 1
         err = capsys.readouterr().err
         assert "already exists" in err
@@ -188,11 +182,9 @@ class TestSnapshotRestore:
         api.side_effect = [
             SERVER_RESPONSE,
             {"images": [_img(snap_id=100, status="available")]},
-            {"action": {"id": 7}},   # POST rebuild
+            {"action": {"id": 7}},  # POST rebuild
         ]
-        mocker.patch(
-            "remo_provider_hetzner.provider._wait_for_action", return_value=True
-        )
+        mocker.patch("remo_provider_hetzner.provider._wait_for_action", return_value=True)
         rc = providers_hetzner.snapshot_restore_legacy(
             server_name="dev1", snap_name="pre-x", auto_confirm=True
         )
@@ -210,9 +202,7 @@ class TestSnapshotRestore:
             {"images": [_img()]},
             {"action": {"id": 7}},
         ]
-        mocker.patch(
-            "remo_provider_hetzner.provider._wait_for_action", return_value=False
-        )
+        mocker.patch("remo_provider_hetzner.provider._wait_for_action", return_value=False)
         rc = providers_hetzner.snapshot_restore_legacy(
             server_name="dev1", snap_name="pre-x", auto_confirm=True
         )
@@ -310,8 +300,10 @@ class TestTeardown:
         spy.assert_called_once_with(
             "hetzner_teardown.yml",
             [
-                "-e", "hetzner_server_name=dev1",
-                "-e", "remove_volume=true",
+                "-e",
+                "hetzner_server_name=dev1",
+                "-e",
+                "remove_volume=true",
             ],
             verbose=True,
             # The plugin's own playbooks, never remo's ansible/ directory.
@@ -329,8 +321,10 @@ class TestTeardown:
         spy.assert_called_once_with(
             "hetzner_teardown.yml",
             [
-                "-e", "hetzner_server_name=dev1",
-                "-e", "remove_volume=false",
+                "-e",
+                "hetzner_server_name=dev1",
+                "-e",
+                "remove_volume=false",
             ],
             verbose=False,
             # The plugin's own playbooks, never remo's ansible/ directory.

@@ -155,9 +155,7 @@ class TestDestroyCLI:
 
     def test_full_flow_confirms_and_tears_down(self, runner, mocker, aws_entry):
         mocker.patch("remo_provider_ec2.provider.snapshot_list_legacy", return_value=[])
-        run_playbook = mocker.patch(
-            "remo_provider_ec2.provider.run_playbook", return_value=0
-        )
+        run_playbook = mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)
         mocker.patch("remo_cli.core.lifecycle.confirm", return_value=True)
         remove_known_host = mocker.patch("remo_cli.core.lifecycle.remove_known_host")
 
@@ -193,13 +191,9 @@ class TestDestroyCLI:
 
     def test_remove_storage_flag_forwarded(self, runner, mocker, aws_entry):
         mocker.patch("remo_provider_ec2.provider.snapshot_list_legacy", return_value=[])
-        run_playbook = mocker.patch(
-            "remo_provider_ec2.provider.run_playbook", return_value=0
-        )
+        run_playbook = mocker.patch("remo_provider_ec2.provider.run_playbook", return_value=0)
 
-        result = runner.invoke(
-            ec2, ["destroy", "--name", "dev1", "-y", "--remove-storage"]
-        )
+        result = runner.invoke(ec2, ["destroy", "--name", "dev1", "-y", "--remove-storage"])
 
         assert result.exit_code == 0, result.output
         extra_vars = run_playbook.call_args.args[1]

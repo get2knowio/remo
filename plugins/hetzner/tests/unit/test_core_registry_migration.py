@@ -41,7 +41,13 @@ class TestHetznerFieldVariants:
         assert "hetzner" in report.migrated_types
 
         e = _entry(tmp_config_dir, "hetzner", "h1")
-        assert e == {"type": "hetzner", "name": "h1", "host": "4.4.4.1", "user": "remo", "access": "direct"}
+        assert e == {
+            "type": "hetzner",
+            "name": "h1",
+            "host": "4.4.4.1",
+            "user": "remo",
+            "access": "direct",
+        }
 
         e = _entry(tmp_config_dir, "hetzner", "h2")
         assert "hetzner" not in e  # extra fields silently ignored, no error
