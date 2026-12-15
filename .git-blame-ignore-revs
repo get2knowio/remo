@@ -1,0 +1,6 @@
+# Commits `git blame` should skip: mechanical, behavior-free changes only.
+# GitHub's blame view reads this file automatically. Locally:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# chore(plugins): apply ruff format and enforce it in CI (#326)
+fce1fe8746dbfc301955633121be3f65dc05f735
