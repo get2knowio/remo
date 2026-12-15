@@ -71,9 +71,10 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    # Room for the 10-min snapshot poll AND a teardown that waits out a
-    # still-pending snapshot -- a job timeout mid-teardown orphans it.
-    timeout-minutes: 40
+    # Room for the 10-min snapshot poll, the failure-only SSM diagnostics
+    # (capped at 12 min) AND a teardown that waits out a still-pending
+    # snapshot -- a job timeout mid-teardown orphans it.
+    timeout-minutes: 55
     env:
       INSTANCE_NAME: ci-${{ github.run_id }}-aws
 
@@ -223,6 +224,54 @@ jobs:
             echo "FAIL: snapshot still present after delete"; exit 1
           fi
           echo "ec2 snapshot delete: PASS"
+
+      # Intermittently the SSM agent stops answering right after Docker
+      # installs and starts ("TargetNotConnected" on the next connection),
+      # and teardown then destroys the only evidence. On failure only, wait
+      # for SSM to come back -- how long it takes is itself the finding --
+      # and print what the instance saw. Never fails the job further.
+      - name: Diagnose SSM connectivity (on failure)
+        if: failure()
+        timeout-minutes: 12
+        run: |
+          REGION=us-west-2
+          ID=$(aws ec2 describe-instances --region "$REGION" \
+            --filters "Name=tag:Name,Values=remo-$INSTANCE_NAME" "Name=instance-state-name,Values=pending,running" \
+            --query 'Reservations[0].Instances[0].InstanceId' --output text || true)
+          if [ -z "$ID" ] || [ "$ID" = None ]; then echo "No live instance to diagnose."; exit 0; fi
+          echo "instance: $ID"
+          aws ec2 describe-instances --region "$REGION" --instance-ids "$ID" \
+            --query 'Reservations[0].Instances[0].[ImageId,LaunchTime]' --output text || true
+          aws ssm describe-instance-information --region "$REGION" \
+            --filters "Key=InstanceIds,Values=$ID" \
+            --query 'InstanceInformationList[0].[PingStatus,LastPingDateTime,AgentVersion]' --output text || true
+          SSH=(ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=60 -o BatchMode=yes
+               -o "ProxyCommand=aws ssm start-session --region $REGION --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p"
+               -i ~/.ssh/id_rsa "ubuntu@$ID")
+          echo "first probe at $(date -u +%T)"
+          REACHED=""
+          for attempt in $(seq 1 30); do
+            if "${SSH[@]}" true 2>/dev/null; then
+              REACHED=yes; echo "SSM reachable at $(date -u +%T) after $attempt attempt(s)"; break
+            fi
+            echo "SSM not reachable ($attempt/30) at $(date -u +%T)"; sleep 20
+          done
+          [ -n "$REACHED" ] || { echo "SSM never came back; nothing more to collect."; exit 0; }
+          "${SSH[@]}" 'bash -s' <<'EOS' || true
+          set -x
+          date -u; uptime -s; last -x reboot | head -5
+          snap list amazon-ssm-agent 2>&1; snap changes 2>&1
+          sudo journalctl -b -o short-iso --no-pager -u docker -u containerd | head -15
+          sudo journalctl -b -o short-iso --no-pager -k | tail -60
+          sudo journalctl -b -o short-iso --no-pager -u systemd-networkd -u systemd-resolved | tail -40
+          L=/var/snap/amazon-ssm-agent/common/amazon-ssm-agent.log
+          sudo test -f "$L" || L=/var/log/amazon/ssm/amazon-ssm-agent.log
+          sudo grep -E 'ERROR|WARN' "$L" | grep -v 'file watcher remove error' | head -100
+          sudo journalctl -b -o short-iso --no-pager -u 'snap.amazon-ssm-agent.amazon-ssm-agent.service' \
+            | grep -E 'ERROR|WARN|onnect|ebsocket|Stopp|Starting Core' | head -100
+          ip -br addr; ip route
+          sudo tail -n 20 /var/log/apt/history.log
+          EOS
 
       - name: Teardown
         if: always()
