@@ -353,3 +353,98 @@ drift between providers by accident. A new `OptionSpec` in your own
 descriptor module is for anything genuinely provider-specific — Hetzner's
 `--type`/`server_type`, Incus's `--network-type` — that no other provider
 exposes.
+
+## Destroy and data safety
+
+This section is for users as much as for provider authors: it says what
+`destroy` keeps, what it removes, and what to do when the provider cannot be
+reached. Its behaviour is shared by every provider through
+`core/lifecycle.run_destroy` (spec 036).
+
+### A failed destroy keeps the registry entry
+
+`remo <type> destroy` removes the registry entry only after the provider
+teardown succeeds. If the teardown fails or is interrupted — the provider API
+or hypervisor host is unreachable, the credentials were revoked, the instance
+lookup was denied — the entry stays, and remo prints how to finish:
+
+- re-run `remo <type> destroy` once the provider is reachable again, or
+- if the instance really no longer exists, run `remo remove NAME --forget`.
+
+An unreadable answer is never treated as "already gone". A teardown that cannot
+tell whether the instance exists fails and destroys nothing; only a clear
+"not found" from the provider is an idempotent no-op. Provider authors: your
+teardown must keep this distinction (raise `OperationFailedError` on an
+inaccessible lookup; succeed quietly on a definite not-found).
+
+### `remo remove NAME --forget`
+
+`remo remove` normally refuses a provider-managed entry, because removing it
+does not delete anything. `--forget` lifts that refusal and drops the entry from
+the **local registry only**: remo does not contact the provider, the instance
+(if it still exists) keeps running and keeps billing, and `remo <type> sync
+--all` can adopt it again. It asks for confirmation (default No; `--yes` skips the
+prompt) and refuses to guess when the same name is registered under more than
+one provider type.
+
+### Where persistent data lives, and what destroy removes
+
+| Provider | Your home and project data | Plain `destroy` | Opt-in removal flag |
+|---|---|---|---|
+| Incus | Inside the container's root filesystem, plus any host directories mounted into it | Deletes the container and its root filesystem; host mount directories are kept | `--remove-storage` also deletes the host mount directories |
+| Proxmox | Inside the container's rootfs on the node's storage | Deletes the container and its rootfs (always) | `--purge` also removes it from backup, replication and HA job configs |
+| Hetzner | `/home/remo` on a separate Hetzner volume (`<name>-home`) | Deletes the server; the volume is kept (and still billed) | `--remove-volume` also deletes the volume |
+| AWS EC2 | `/home/remo` on a separate, tagged EBS volume; the root volume holds the system | Terminates the instance (the root volume goes with it); the home volume is kept (and still billed) | `--remove-storage` also deletes the home volume |
+
+Destroy also lists the instance's snapshots and offers to delete them; with
+`--yes` (or if you decline) they are kept.
+
+### What a snapshot captures
+
+A snapshot of a **running** instance is crash-consistent: it is what the disk
+held at that instant, as after a power cut. Stop the instance (or quiesce the
+application) first when you need application consistency.
+
+| Provider | A snapshot captures |
+|---|---|
+| Incus, Proxmox | The container's root filesystem (not host directories mounted into it) |
+| Hetzner | The server's own disk image — **not** the `<name>-home` volume holding `/home/remo` |
+| AWS EC2 | The root EBS volume — **not** the separate EBS volume holding `/home/remo` |
+
+On Hetzner and EC2, your home directory is protected from destroy by the
+separate volume, not by snapshots; restoring a snapshot leaves that volume as
+it is.
+
+### Registry backup and recovery
+
+The registry is one file, `~/.config/remo/registry.json`. A copy of it is a
+complete backup: put the copy back to restore. If the file is unreadable
+(truncated, not JSON, or written by a newer remo), remo refuses to read or
+write it and leaves it byte-for-byte unchanged, so nothing is lost while you
+recover:
+
+1. Move the damaged `registry.json` aside (keep it for inspection).
+2. If you upgraded from a pre-registry release, rename `known_hosts.v1.bak`
+   back to `known_hosts` in the same directory; remo migrates it again on the
+   next run. Otherwise restore your copy of `registry.json`.
+3. Run `remo <type> sync` (add `--all` to adopt unmarked instances) to rebuild
+   the provider-managed entries from what actually exists.
+
+The registry never stores secrets: API tokens and keys stay in your
+environment or provider configuration.
+
+### Provider and verb support
+
+| Verb | Incus | Proxmox | Hetzner | AWS EC2 |
+|---|---|---|---|---|
+| create / destroy / info / list | yes | yes | yes | yes |
+| upgrade (tools refresh) | yes | yes | yes | yes |
+| resize | disk, CPU, memory | rootfs, CPU, memory | volume (grow only) | home volume (grow only) |
+| snapshot create / list / restore / delete | yes | yes (snapshot-capable storage) | yes | yes |
+| sync | per host | per node | per project | per region |
+| stop / start / reboot | — | — | — | yes (`remo shell` auto-starts a stopped instance) |
+
+Proxmox support is limited in scope: remo reaches the node over SSH and needs
+read access to `/etc/pve` there; it has no CI lane. The evidence behind this
+table — which steps are covered by which test lane, and what was not run — is
+recorded in `specs/036-provider-lifecycle-qualification/evidence.md`.

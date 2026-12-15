@@ -13,6 +13,25 @@
 - name: Set container exists fact
   ansible.builtin.set_fact:
     incus_teardown_container_exists: "{{ container_exists_check.rc | default(1) == 0 }}"
+    # Absent ONLY on incus's own "Error: [Instance ]not found" (spec 036
+    # FR-003), anchored so a shell's "incus: command not found" is not
+    # absence. Any other failure (daemon down, permission denied, remote
+    # error) means we could not ask, and must never be reported as "nothing
+    # to tear down": that would let destroy drop the registry entry of a
+    # container that still exists.
+    incus_teardown_container_absent: >-
+      {{ (container_exists_check.rc | default(1) != 0)
+         and ((container_exists_check.stderr | default(''))
+              is search('(?im)^error: *(instance +)?not found *$')) }}
+
+- name: Fail when the container's existence cannot be determined
+  ansible.builtin.fail:
+    msg: >-
+      Cannot determine whether container '{{ incus_container_name }}' exists:
+      {{ container_exists_check.stderr | default('incus info failed') | trim }}
+  when:
+    - not (incus_teardown_container_exists | bool)
+    - not (incus_teardown_container_absent | bool)
 
 # Skip remaining tasks if container doesn't exist
 - name: Skip teardown if container does not exist

@@ -56,7 +56,7 @@ from remo_cli.core.reconcile import (
 from remo_cli.core.snapshot import (
     validate_name as validate_snapshot_name,
 )
-from remo_cli.core.ssh import require_session_manager_plugin
+from remo_cli.core.ssh import require_session_manager_plugin, wait_for_tcp_port
 from remo_cli.core.validation import parse_volume_size, validate_name
 from remo_cli.models.host import KnownHost
 from remo_cli.models.snapshot import Snapshot, SnapshotStatus
@@ -84,6 +84,29 @@ def get_aws_region(name: str) -> str:
             return host.region
 
     return os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-west-2"
+
+
+#: sshd readiness wait after starting a direct-access instance (#10).
+_AUTO_START_SSH_PORT = 22
+_AUTO_START_SSH_TIMEOUT = 120.0
+
+
+def _wait_for_direct_ssh(access_mode: str, new_ip: str) -> None:
+    """After a start, wait for sshd on *new_ip* when access is direct (#10).
+
+    "running" only means the hypervisor booted the instance, so the first SSH
+    attempt can race sshd. SSM access is covered by the agent-online wait and
+    never probes a port. A timeout warns and carries on: the caller connects
+    anyway, and SSH's own error is the better diagnostic.
+    """
+    if access_mode == "ssm" or not new_ip:
+        return
+    print_info(f"Waiting for SSH on {new_ip}:{_AUTO_START_SSH_PORT}...")
+    if not wait_for_tcp_port(new_ip, _AUTO_START_SSH_PORT, timeout=_AUTO_START_SSH_TIMEOUT):
+        print_warning(
+            f"SSH on {new_ip}:{_AUTO_START_SSH_PORT} did not answer within "
+            f"{int(_AUTO_START_SSH_TIMEOUT)}s; connecting anyway."
+        )
 
 
 def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
@@ -177,6 +200,9 @@ def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
 
         print_success(f"Instance {host.instance_id} started successfully.")
 
+        access_mode = host.access_mode or "ssm"
+        _wait_for_direct_ssh(access_mode, new_ip)
+
         # Update known_hosts with new IP
         updated_host = KnownHost(
             type="ec2",
@@ -184,7 +210,7 @@ def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
             host=new_ip or host.instance_id,
             user=host.user,
             instance_id=host.instance_id,
-            access_mode=host.access_mode or "ssm",
+            access_mode=access_mode,
             region=region,
         )
         save_known_host(updated_host)
@@ -1065,6 +1091,7 @@ def start(name: str = "") -> None:
     # Determine access mode from tags.
     tags = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
     access_mode = tags.get("remo_access_mode", "ssm")
+    _wait_for_direct_ssh(access_mode, new_ip)
 
     # Update known_hosts with new IP.
     save_known_host(
@@ -1234,26 +1261,53 @@ def info(name: str = "") -> None:
 # ---------------------------------------------------------------------------
 
 
-def _get_root_volume_info(ec2, instance_id: str) -> tuple[str, int, str, str, str]:
+#: Waits between root-mapping re-describes (spec 036, #288): about 23 s in
+#: total over six attempts. A just-launched or just-started instance can be
+#: described before EC2 attaches its root mapping.
+_ROOT_VOLUME_BACKOFF = (1, 2, 4, 8, 8)
+
+
+def _get_root_volume_info(
+    ec2,
+    instance_id: str,
+    *,
+    attempts: int = len(_ROOT_VOLUME_BACKOFF) + 1,
+    sleep=None,
+) -> tuple[str, int, str, str, str]:
     """Return ``(volume_id, size_gib, az, device_name, volume_type)`` for the
     instance's root EBS volume.
 
-    Raises :class:`RuntimeError` if the lookup fails.
+    A *live* instance (``_LIVE_INSTANCE_STATES``) described without its root
+    mapping is re-described up to *attempts* times with backoff; any other
+    state fails at once, since a terminated instance never regains one.
+
+    Raises :class:`RuntimeError` if the lookup fails; the message names the
+    instance and its state.
     """
-    resp = ec2.describe_instances(InstanceIds=[instance_id])
-    instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
-    if not instances:
-        raise RuntimeError(f"No EC2 instance found for id {instance_id}")
-    inst = instances[0]
-    root_device = inst.get("RootDeviceName")
-    az = inst.get("Placement", {}).get("AvailabilityZone", "")
-    volume_id = ""
-    for mapping in inst.get("BlockDeviceMappings", []):
-        if mapping.get("DeviceName") == root_device:
-            volume_id = mapping.get("Ebs", {}).get("VolumeId", "")
+    sleep = sleep if sleep is not None else time.sleep
+    attempts = max(1, attempts)
+    for attempt in range(attempts):
+        resp = ec2.describe_instances(InstanceIds=[instance_id])
+        instances = [inst for r in resp.get("Reservations", []) for inst in r.get("Instances", [])]
+        if not instances:
+            raise RuntimeError(f"No EC2 instance found for id {instance_id}")
+        inst = instances[0]
+        root_device = inst.get("RootDeviceName")
+        az = inst.get("Placement", {}).get("AvailabilityZone", "")
+        state = inst.get("State", {}).get("Name", "") or "unknown"
+        volume_id = ""
+        for mapping in inst.get("BlockDeviceMappings", []):
+            if mapping.get("DeviceName") == root_device:
+                volume_id = mapping.get("Ebs", {}).get("VolumeId", "")
+                break
+        if volume_id:
             break
-    if not volume_id:
-        raise RuntimeError(f"Could not locate root volume for instance {instance_id}")
+        if state not in _LIVE_INSTANCE_STATES or attempt == attempts - 1:
+            tried = f" after {attempts} attempts" if state in _LIVE_INSTANCE_STATES else ""
+            raise RuntimeError(
+                f"Could not locate root volume for instance {instance_id} (state: {state}){tried}"
+            )
+        sleep(_ROOT_VOLUME_BACKOFF[min(attempt, len(_ROOT_VOLUME_BACKOFF) - 1)])
     vol_resp = ec2.describe_volumes(VolumeIds=[volume_id])
     volumes = vol_resp.get("Volumes", [])
     if not volumes:

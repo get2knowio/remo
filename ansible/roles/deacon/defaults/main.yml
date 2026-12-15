@@ -15,3 +15,7 @@ deacon_sha256:
     x86_64: bcd93552c8fa7ca01e108d72441953d1a97c5997c88eb01553111f143d519f65
     aarch64: 633a78d47c06fa3809d5122aa00b397fb86bcfba3b343f61f36f6165ef5628b0
 deacon_binary_path: /usr/local/bin/deacon
+# Fixed download/extract staging directory (#288). Under /var/tmp, not /tmp,
+# so it survives a reboot during configuration; versioned so two pins never
+# share an archive. Removed after every install attempt.
+deacon_staging_dir: "/var/tmp/remo-deacon-{{ deacon_version }}"

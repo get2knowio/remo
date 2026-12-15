@@ -185,7 +185,7 @@ Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`
 |---------|-------------|
 | **EBS Storage** | `/home/remo` on persistent block volume, survives instance termination |
 | **SSM Access** | Zero-inbound-port access via AWS SSM Session Manager |
-| **Stop/Start** | Pause compute billing without destroying the instance; `remo shell` auto-starts stopped instances |
+| **Stop/Start** | Pause compute billing without destroying the instance; `remo shell` auto-starts stopped instances. After a start (explicit or automatic), a direct-access instance is given up to 120 s for SSH to answer on its new IP before remo connects; SSM access waits for the agent instead |
 | **Spot Instances** | Optional spot pricing for ~70% cost savings |
 | **Multi-user** | Resources namespaced by `--name` for shared AWS accounts |
 | **Patch Manager** | Automatic OS security patching via AWS SSM Patch Manager — daily scan, weekly install (Sunday 4 AM UTC) with auto-reboot |

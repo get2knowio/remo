@@ -120,6 +120,21 @@ in-guest filesystem). It never runs the dev-tools refresh play.
 | `NAME` | Positional, required. Server name. |
 | `-v` | Verbose output |
 
+Resize semantics:
+
+- **Grow only.** Hetzner volumes cannot shrink, so a smaller `--volume-size`
+  is refused. The server type (CPU and memory) is not changed by `resize`.
+- **Order-independent.** `resize` and `destroy` work on an existing server
+  whatever ran before them, from any remo installation with the Hetzner
+  plugin. They do not depend on the environment that ran `create` (the
+  `hcloud` library comes from the plugin's own dependency).
+- **Destroy keeps the volume** unless you pass `--remove-volume`; a resized
+  volume is kept at its new size.
+
+The paid smoke lane (push to `main`, weekly and manual runs, never pull
+requests) grows the volume, then repeats `resize` and runs `destroy` from a
+fresh interpreter that never ran `create`.
+
 ### Tag
 
 `remo hetzner tag` writes the remo-managed API label only. If the server is

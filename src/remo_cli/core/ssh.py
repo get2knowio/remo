@@ -827,3 +827,50 @@ def shell_connect(
                 if proof.returncode == 0:
                     on_connect()
         return returncode
+
+
+# ---------------------------------------------------------------------------
+# TCP readiness (spec 036, #10)
+# ---------------------------------------------------------------------------
+
+
+def wait_for_tcp_port(
+    host: str,
+    port: int = DEFAULT_SSH_PORT,
+    timeout: float = 120.0,
+    *,
+    interval: float = 2.0,
+    connect: Callable[..., Any] | None = None,
+    sleep: Callable[[float], Any] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> bool:
+    """Return True once *host*:*port* accepts a TCP connection, False after
+    *timeout* seconds without one.
+
+    Provider-neutral: used after a provider starts a stopped host so the first
+    SSH attempt does not race sshd. Connection errors (``OSError``) retry every
+    *interval* seconds; no sleep ever extends past the deadline. The seams
+    (*connect*, *sleep*, *clock*) are injectable for tests and resolved at call
+    time, so patching ``socket``/``time`` also works.
+    """
+    import socket
+    import time
+
+    connect = connect if connect is not None else socket.create_connection
+    sleep = sleep if sleep is not None else time.sleep
+    clock = clock if clock is not None else time.monotonic
+
+    deadline = clock() + max(0.0, timeout)
+    while True:
+        remaining = deadline - clock()
+        try:
+            conn = connect((host, port), timeout=max(0.1, min(interval, remaining)))
+        except OSError:
+            pass
+        else:
+            conn.close()
+            return True
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return False
+        sleep(min(interval, remaining))

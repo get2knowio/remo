@@ -86,6 +86,25 @@ remo incus info --name dev1
 | `--cores <n>` | (profile default) | Set CPU core limit (`limits.cpu`) |
 | `--memory <MiB>` | (profile default) | Set memory limit (`limits.memory`) |
 
+#### Memory limit
+
+A container without a memory limit can use all of the host's memory, so one
+runaway build or container workload can push the host (and every other
+container on it) into swapping or the out-of-memory killer. Setting a limit
+contains that to the one container:
+
+```bash
+remo incus create dev1 --memory 6144     # limits.memory = 6144MiB, applied right after create
+remo incus resize dev1 --memory 8192     # change it later; live on cgroup v2
+```
+
+`--memory` is in MiB. Without it the container gets the profile's default
+(usually no limit). If applying the limit fails after the container was
+created, `create` says so ("was created but resizing failed"); the container
+exists and you can re-run `remo incus resize`. Raise a limit freely; before
+lowering one below what the container is using, stop the workload first. The
+free Incus smoke lane checks both steps on every pull request.
+
 ### Upgrade Options
 
 `remo incus upgrade` refreshes dev tools only. It makes zero provider-side

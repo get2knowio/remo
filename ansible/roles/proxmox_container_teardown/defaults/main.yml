@@ -4,6 +4,10 @@
 # Container hostname (REQUIRED). Looked up to VMID via /etc/pve/lxc/*.conf.
 # proxmox_container_name: ""
 
+# The node's container config directory (pmxcfs). Overridable only so tests
+# can point the lookup at a fixture directory.
+proxmox_pve_lxc_dir: /etc/pve/lxc
+
 # Optional explicit VMID; bypasses hostname-to-VMID lookup when set.
 proxmox_container_vmid_input: ""
 

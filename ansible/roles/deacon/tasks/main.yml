@@ -46,38 +46,59 @@
           No vetted Deacon archive for v{{ deacon_version }} on {{ deacon_arch | default('unknown', true) }}.
           Use a supported architecture and version with a pinned SHA-256.
 
-    - name: Create temporary directory for download
-      ansible.builtin.tempfile:
+    # A fixed staging directory under /var/tmp, not an ansible tempfile under
+    # /tmp (#288): the tempfile directory vanished between the download and
+    # the extraction on a cloud host (a reboot or tmp cleaning during
+    # configuration). /var/tmp survives a reboot on systemd hosts, and the
+    # directory is re-ensured immediately before extraction, so a vanished
+    # directory is recreated rather than fatal. get_url with a checksum
+    # re-downloads a missing or mismatched archive, so the digest pin holds.
+    - name: Create the Deacon staging directory
+      ansible.builtin.file:
+        path: "{{ deacon_staging_dir }}"
         state: directory
-      register: deacon_temp_dir
+        mode: '0755'
 
     - name: Download deacon tarball
       ansible.builtin.get_url:
         url: >-
           https://github.com/get2knowio/deacon/releases/download/v{{ deacon_version }}/deacon-v{{ deacon_version }}-{{ deacon_arch }}-unknown-linux-musl.tar.gz
-        dest: "{{ deacon_temp_dir.path | default('') }}/deacon.tar.gz"
+        dest: "{{ deacon_staging_dir }}/deacon.tar.gz"
+        mode: '0644'
+        checksum: "sha256:{{ deacon_release_checksums[deacon_arch] }}"
+
+    - name: Re-ensure the Deacon staging directory before extraction
+      ansible.builtin.file:
+        path: "{{ deacon_staging_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Re-verify the Deacon archive before extraction
+      ansible.builtin.get_url:
+        url: >-
+          https://github.com/get2knowio/deacon/releases/download/v{{ deacon_version }}/deacon-v{{ deacon_version }}-{{ deacon_arch }}-unknown-linux-musl.tar.gz
+        dest: "{{ deacon_staging_dir }}/deacon.tar.gz"
         mode: '0644'
         checksum: "sha256:{{ deacon_release_checksums[deacon_arch] }}"
 
     - name: Extract deacon binary
       ansible.builtin.unarchive:
-        src: "{{ deacon_temp_dir.path | default('') }}/deacon.tar.gz"
-        dest: "{{ deacon_temp_dir.path | default('') }}"
+        src: "{{ deacon_staging_dir }}/deacon.tar.gz"
+        dest: "{{ deacon_staging_dir }}"
         remote_src: true
 
     - name: Install deacon to /usr/local/bin
       ansible.builtin.copy:
-        src: "{{ deacon_temp_dir.path | default('') }}/deacon"
+        src: "{{ deacon_staging_dir }}/deacon"
         dest: "{{ deacon_binary_path }}"
         mode: '0755'
         remote_src: true
 
   always:
-    - name: Clean up temporary directory
+    - name: Clean up the Deacon staging directory
       ansible.builtin.file:
-        path: "{{ deacon_temp_dir.path | default('') }}"
+        path: "{{ deacon_staging_dir }}"
         state: absent
-      when: deacon_temp_dir.path | default('') | length > 0
 
 - name: Verify deacon installation
   ansible.builtin.command: deacon --version

@@ -1,4 +1,5 @@
-"""Shared destroy template (contracts/lifecycle-templates.md).
+"""Shared destroy template (contracts/lifecycle-templates.md; registry
+retention on a failed teardown per specs/036-provider-lifecycle-qualification).
 
 ``run_destroy`` is the single implementation of the guard -> snapshot
 pre-cleanup -> confirm -> teardown -> registry-removal sequence. Providers
@@ -40,8 +41,13 @@ def run_destroy(
     2. Snapshot pre-cleanup (``core.snapshot.handle_destroy_snapshot_cleanup``).
     3. Confirmation unless *auto_confirm* -> ``UserAbortedError`` (exit 3) on decline.
     4. ``teardown()`` — the only provider-specific step.
-    5. Best-effort registry removal — always runs, even if teardown failed;
-       removal failures warn but never mask a real teardown failure.
+    5. Registry removal — only once ``teardown()`` has returned. If teardown
+       raises or is interrupted, the entry is KEPT (Spec 036 FR-002, which
+       supersedes Spec 018's "best-effort removal always"): a failed or
+       unreachable teardown is not evidence that the resource is gone, and
+       dropping the entry would leave a possibly billable resource with no
+       record in remo. A removal failure after a successful teardown warns
+       but never fails the command.
     """
     guard_not_added_ssh_host(display_name, type_name)
     guard_not_local_host(display_name, type_name)
@@ -80,8 +86,17 @@ def run_destroy(
 
     try:
         teardown()
-    finally:
-        try:
-            remove_known_host(type_name, entry.name)
-        except Exception as e:  # noqa: BLE001 — best-effort, never masks teardown's own error
-            print_warning(f"Could not remove '{entry.name}' from the registry: {e}")
+    except BaseException:
+        # Includes KeyboardInterrupt: an interrupted teardown leaves the
+        # resource in an unknown state, so the entry must survive for a re-run.
+        print_warning(
+            f"'{display_name}' is still registered. Re-run 'remo {type_name} destroy' "
+            f"once {provider_label} is reachable, or run "
+            f"'remo remove {entry.name} --forget' if it no longer exists."
+        )
+        raise
+
+    try:
+        remove_known_host(type_name, entry.name)
+    except Exception as e:  # noqa: BLE001 — teardown succeeded; removal is best-effort
+        print_warning(f"Could not remove '{entry.name}' from the registry: {e}")

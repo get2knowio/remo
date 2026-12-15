@@ -84,3 +84,71 @@ def test_registered_accesses_are_defensive() -> None:
         for line in text.splitlines():
             if needle in line:
                 assert "default(" in line, line
+
+
+# ---------------------------------------------------------------------------
+# Spec 036 (FR-017, #288): the download/extract staging directory must survive
+# a vanished /tmp directory between the download and the extraction.
+# ---------------------------------------------------------------------------
+
+
+def _install_block() -> list[dict[str, Any]]:
+    return _task("Install deacon from binary release")["block"]
+
+
+def _module(task: dict[str, Any]) -> str:
+    return next(key for key in task if key.startswith("ansible.builtin."))
+
+
+def test_no_ansible_tempfile_remains() -> None:
+    text = (ROLE / "tasks" / "main.yml").read_text()
+    assert "ansible.builtin.tempfile" not in text
+    assert "deacon_temp_dir" not in text
+
+
+def test_staging_dir_is_fixed_under_var_tmp_and_versioned() -> None:
+    staging = DEFAULTS["deacon_staging_dir"]
+    assert staging.startswith("/var/tmp/"), staging
+    assert "{{ deacon_version }}" in staging, staging
+
+
+def test_staging_dir_is_ensured_before_download_and_again_before_extraction() -> None:
+    block = _install_block()
+    modules = [_module(t) for t in block]
+    download = modules.index("ansible.builtin.get_url")
+    extract = modules.index("ansible.builtin.unarchive")
+
+    def ensures_staging(task: dict[str, Any]) -> bool:
+        spec = task.get("ansible.builtin.file", {})
+        return spec.get("path") == "{{ deacon_staging_dir }}" and spec.get("state") == "directory"
+
+    assert any(ensures_staging(t) for t in block[:download]), "no directory before get_url"
+    # Re-ensured after the download, with only a checksum re-verify (a no-op
+    # when the archive is intact, a re-download when it vanished) in between.
+    between = block[download + 1 : extract]
+    assert any(ensures_staging(t) for t in between), "directory not re-ensured before unarchive"
+    last_ensure = max(i for i, t in enumerate(between) if ensures_staging(t))
+    for task in between[last_ensure + 1 :]:
+        assert _module(task) == "ansible.builtin.get_url", task
+        assert task["ansible.builtin.get_url"]["checksum"].startswith("sha256:"), task
+
+
+def test_every_download_keeps_the_checksum_pin_and_stages_under_the_fixed_dir() -> None:
+    downloads = [t for t in _install_block() if _module(t) == "ansible.builtin.get_url"]
+    assert downloads
+    for task in downloads:
+        spec = task["ansible.builtin.get_url"]
+        assert spec["checksum"] == "sha256:{{ deacon_release_checksums[deacon_arch] }}"
+        assert spec["dest"] == "{{ deacon_staging_dir }}/deacon.tar.gz"
+    extract = next(t for t in _install_block() if _module(t) == "ansible.builtin.unarchive")
+    assert extract["ansible.builtin.unarchive"]["src"] == "{{ deacon_staging_dir }}/deacon.tar.gz"
+    assert extract["ansible.builtin.unarchive"]["dest"] == "{{ deacon_staging_dir }}"
+
+
+def test_always_cleanup_removes_the_staging_dir() -> None:
+    always = _task("Install deacon from binary release")["always"]
+    assert any(
+        t.get("ansible.builtin.file", {}).get("path") == "{{ deacon_staging_dir }}"
+        and t["ansible.builtin.file"].get("state") == "absent"
+        for t in always
+    )

@@ -247,7 +247,9 @@ class TestDestroyCLI:
         assert "manually-registered SSH host" in result.output
         assert "remo remove" in result.output
 
-    def test_playbook_failure_still_removes_from_registry(self, runner, mocker, incus_entry):
+    def test_playbook_failure_keeps_the_registry_entry(self, runner, mocker, incus_entry):
+        """Spec 036 FR-002: a failed teardown is not evidence the container is
+        gone, so the entry survives and the output says how to proceed."""
         from remo_cli.core.known_hosts import get_known_hosts
 
         mocker.patch(
@@ -260,7 +262,23 @@ class TestDestroyCLI:
 
         assert result.exit_code == 1
         assert "Failed to destroy Incus container 'dev1'" in result.output
-        # Best-effort registry removal still runs even though teardown failed.
+        assert [h.name for h in get_known_hosts(type_filter="incus")] == [incus_entry.name]
+        assert "is still registered" in result.output
+        assert "remo incus destroy" in result.output
+        assert f"remo remove {incus_entry.name} --forget" in result.output
+
+    def test_playbook_success_removes_the_registry_entry(self, runner, mocker, incus_entry):
+        from remo_cli.core.known_hosts import get_known_hosts
+
+        mocker.patch(
+            "remo_cli.providers.incus._list_snapshots_for_container", return_value=[]
+        )
+        mocker.patch("remo_cli.providers.incus.run_playbook", return_value=0)
+        mocker.patch("remo_cli.core.lifecycle.confirm", return_value=True)
+
+        result = runner.invoke(incus, ["destroy", "--name", "dev1"])
+
+        assert result.exit_code == 0, result.output
         assert get_known_hosts(type_filter="incus") == []
 
 

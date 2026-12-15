@@ -374,6 +374,23 @@ Common choices (download then pass to `--template`):
 | Identifier | Name | VMID (numeric); hostname stored separately |
 | Bootstrap | Installs Incus | Verify-only + template download |
 
+## Support scope
+
+Proxmox support is **limited in scope**:
+
+- remo drives the node over SSH (`pct` and `/etc/pve/lxc/*.conf`), as a user
+  that can run `pct` and read `/etc/pve` — normally `root`. The node's host
+  key is verified like any other SSH host ([ssh-host-trust.md](ssh-host-trust.md)). A
+  REST-API backend with a narrower token is tracked separately (#75); it is
+  a least-privilege improvement, not a prerequisite for secure use.
+- There is no automated test lane against a real Proxmox node. The roles are
+  tested against fake `pct` commands; a real-node checklist is in
+  `specs/036-provider-lifecycle-qualification/quickstart.md`.
+- `destroy` fails closed: if the node's container configs cannot be read
+  (for example `pve-cluster` is down, or the SSH user lacks access to
+  `/etc/pve`), it fails, destroys nothing and keeps the registry entry. Only a
+  readable node that has no container of that name counts as "already gone".
+
 ## Troubleshooting
 
 **`Bridge 'vmbr0' not found`**

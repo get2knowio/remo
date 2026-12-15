@@ -92,17 +92,24 @@ def add(
     default=False,
     help="Skip the confirmation prompt.",
 )
-def remove(name: str, assume_yes: bool) -> None:
+@click.option(
+    "--forget",
+    is_flag=True,
+    default=False,
+    help="Also allow a provider-managed entry: drop it from the local registry "
+    "only; never contacts the provider (for an instance that no longer exists).",
+)
+def remove(name: str, assume_yes: bool, forget: bool) -> None:
     """Deregister a manually-added SSH host (NAME).
 
     Deletes only the local registry entry; the remote environment is never
     contacted or modified (unlike a provider 'destroy'). Refuses to act on a
-    provider-managed host.
+    provider-managed host unless --forget is given.
     """
     from remo_cli.core.web_drift import emit_out_of_date_notice  # noqa: PLC0415
     from remo_cli.providers.added import remove as provider_remove  # noqa: PLC0415
 
-    rc = provider_remove(name=name, assume_yes=assume_yes)
+    rc = provider_remove(name=name, assume_yes=assume_yes, forget=forget)
     if rc:
         raise SystemExit(rc)
     emit_out_of_date_notice()  # 017 US2: a registered SSH host was removed

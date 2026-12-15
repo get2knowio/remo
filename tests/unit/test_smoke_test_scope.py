@@ -136,3 +136,94 @@ class TestPathFilters:
         # plugins/** carries first-party provider plugins (Hetzner) and their playbooks.
         for required in ("src/remo_cli/**", "ansible/**", "plugins/**", "pyproject.toml", "uv.lock"):
             assert required in paths, f"{required} no longer triggers smoke tests"
+
+
+# ---------------------------------------------------------------------------
+# Spec 036: lifecycle steps the lanes must keep (#96 on the paid Hetzner lane,
+# #19 on the free Incus PR lane). Adding them must not move any job's trigger,
+# which the classes above already pin.
+# ---------------------------------------------------------------------------
+
+
+def _steps(job: str) -> list[dict]:
+    import yaml
+
+    workflow = yaml.safe_load(SMOKE_YML.read_text(encoding="utf-8"))
+    return workflow["jobs"][job]["steps"]
+
+
+def _step(job: str, name: str) -> dict:
+    matches = [s for s in _steps(job) if s.get("name") == name]
+    assert len(matches) == 1, f"expected one {name!r} step in the {job} job"
+    return matches[0]
+
+
+def _step_index(job: str, name: str) -> int:
+    return [s.get("name") for s in _steps(job)].index(name)
+
+
+class TestHetznerLifecycleCoverage:
+    FRESH = "$RUNNER_TEMP/remo-fresh"
+
+    def test_resize_grows_the_volume_and_checks_info(self) -> None:
+        run = _step("hetzner", "Resize — grow volume")["run"]
+        assert 'remo hetzner resize "$INSTANCE_NAME" --volume-size 21' in run
+        assert "Volume: +21 GB" in run
+
+    def test_fresh_interpreter_installs_only_remo_and_the_plugin(self) -> None:
+        run = _step("hetzner", "Fresh interpreter — no create in this environment")["run"]
+        assert f'uv venv "{self.FRESH}"' in run
+        assert f'uv pip install --python "{self.FRESH}/bin/python" . ./plugins/hetzner' in run
+        assert "import hcloud" in run
+        # Never `create` here: hcloud must come from the declared dependency.
+        assert "create" not in run.replace("no create", "")
+
+    def test_resize_and_destroy_run_from_the_fresh_interpreter(self) -> None:
+        resize = _step("hetzner", "Resize from the fresh interpreter")["run"]
+        assert f'"{self.FRESH}/bin/remo" hetzner resize "$INSTANCE_NAME" --volume-size 22' in resize
+        assert "Volume: +22 GB" in resize
+        destroy = _step("hetzner", "Destroy from the fresh interpreter")["run"]
+        assert (
+            f'"{self.FRESH}/bin/remo" hetzner destroy --name "$INSTANCE_NAME" --yes --remove-volume'
+            in destroy
+        )
+        assert "registry.json" in destroy
+        assert "still registered" in destroy
+
+    def test_order_keeps_the_snapshot_steps_and_the_always_teardown(self) -> None:
+        order = [
+            "Snapshot — delete",
+            "Resize — grow volume",
+            "Fresh interpreter — no create in this environment",
+            "Resize from the fresh interpreter",
+            "Destroy from the fresh interpreter",
+            "Teardown",
+        ]
+        indices = [_step_index("hetzner", name) for name in order]
+        assert indices == sorted(indices)
+        teardown = _step("hetzner", "Teardown")
+        assert teardown["if"] == "always()"
+        assert "|| true" in teardown["run"]
+
+
+class TestIncusMemoryCoverage:
+    def test_create_sets_a_memory_limit(self) -> None:
+        run = _step("incus", "Create container")["run"]
+        assert "remo incus create --name $CONTAINER_NAME --memory 6144" in run
+
+    def test_limit_is_asserted_at_create_and_after_resize(self) -> None:
+        at_create = _step("incus", "Memory limit — set at create")["run"]
+        assert "incus config get $CONTAINER_NAME limits.memory" in at_create
+        assert '"6144MiB"' in at_create
+        resize = _step("incus", "Memory limit — resize")["run"]
+        assert "remo incus resize $CONTAINER_NAME --memory 8192" in resize
+        assert '"8192MiB"' in resize
+        assert _step_index("incus", "Memory limit — resize") < _step_index(
+            "incus", "Verify dev tools"
+        )
+
+
+class TestSsmDiagnosisStepUntouched:
+    def test_aws_failure_only_diagnosis_is_still_present(self) -> None:
+        step = _step("aws", "Diagnose SSM connectivity (on failure)")
+        assert step["if"].strip() == "failure()"
