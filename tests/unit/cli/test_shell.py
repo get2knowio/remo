@@ -428,8 +428,80 @@ class TestShellProjectLaunchFlags:
         assert kwargs["exec_cmd"] is None
 
 
+@pytest.mark.usefixtures("_patch_shell_deps")
+class TestTerminalSelection:
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (["--new"], "require -p"),
+            (["--terminal", "1"], "require -p"),
+            (["-p", "app", "--new", "--exec", ""], "--exec or --detach"),
+            (["-p", "app", "--terminal", "1", "--detach"], "--exec or --detach"),
+            (["-p", "app", "--new", "--terminal", "1"], "mutually exclusive"),
+        ],
+    )
+    def test_invalid_options_never_contact_the_host(self, runner, mocker, args, message):
+        resolve = mocker.patch("remo_cli.core.ssh.resolve_remo_host")
+        result = runner.invoke(shell, args)
+        assert result.exit_code == 2, result.output
+        assert message in result.output
+        resolve.assert_not_called()
+
+    @pytest.mark.parametrize("multiplexer", ["zellij", "tmux"])
+    def test_pending_and_slice_one_hosts_refuse_without_an_upgrade_prompt(
+        self, runner, mocker, multiplexer
+    ):
+        from remo_cli.models.host_info import HostInfo
+
+        probe = mocker.patch(
+            "remo_cli.core.ssh.probe_host_tools",
+            return_value=_probe("6.0.0", info=HostInfo(multiplexer=multiplexer)),
+        )
+        confirm = mocker.patch("remo_cli.core.output.confirm")
+        connect = mocker.patch("remo_cli.core.ssh.shell_connect")
+        result = runner.invoke(shell, ["-p", "app", "--new", "--no-update-check"])
+        assert result.exit_code == 1, result.output
+        assert "remo fixture upgrade webserver" in result.output
+        probe.assert_called_once()
+        confirm.assert_not_called()
+        connect.assert_not_called()
+
+    def test_transport_failure_reports_the_probe_error(self, runner, mocker):
+        mocker.patch("remo_cli.core.ssh.probe_host_tools", return_value=_probe(None, "Host key verification failed."))
+        connect = mocker.patch("remo_cli.core.ssh.shell_connect")
+        result = runner.invoke(shell, ["-p", "app", "--terminal", "main"])
+        assert result.exit_code == 1, result.output
+        assert "Host key verification failed." in result.output
+        connect.assert_not_called()
+
+    @pytest.mark.parametrize(("option", "kwargs"), [(["--new"], {"new": True}), (["--terminal", "main"], {"terminal": "main"})])
+    def test_capable_host_passes_requested_selection_and_propagates_failure(
+        self, runner, mocker, option, kwargs
+    ):
+        from remo_cli.models.host_info import HostInfo
+
+        mocker.patch(
+            "remo_cli.core.ssh.probe_host_tools",
+            return_value=_probe("6.0.0", info=HostInfo.parse("multiplexer=tmux\nterminal_selection=1")),
+        )
+        connect = mocker.patch("remo_cli.core.ssh.shell_connect", return_value=4)
+        result = runner.invoke(shell, ["-p", "app", *option])
+        assert result.exit_code == 4, result.output
+        assert all(connect.call_args.kwargs[key] == value for key, value in kwargs.items())
+
+
 class TestBuildProjectLaunchRemoteCmd:
     """Tests for the SSH remote-command string builder."""
+
+    def test_terminal_flags(self):
+        import shlex
+
+        from remo_cli.core.ssh import build_project_launch_remote_cmd
+
+        base = ["~/.local/bin/project-launch", "--project", "app"]
+        assert shlex.split(build_project_launch_remote_cmd("app", False, None, new=True)) == [*base, "--new"]
+        name = "quoted ' terminal"
+        assert shlex.split(build_project_launch_remote_cmd("app", False, None, terminal=name)) == [*base, "--terminal", name]
 
     def test_project_only(self):
         from remo_cli.core.ssh import build_project_launch_remote_cmd

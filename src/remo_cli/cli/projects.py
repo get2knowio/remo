@@ -23,7 +23,7 @@ def projects() -> None:
 @click.argument("host")
 @provider_command
 def list_(host: str) -> None:
-    """List HOST's projects."""
+    """List HOST's projects and their open terminal counts."""
     from remo_cli.providers import projects as provider  # noqa: PLC0415
 
     target = provider.resolve_host(host)

@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from jinja2 import Environment
 
-from tests.unit.test_session_shell import approve_reference
+from tests.unit.test_session_shell import approve_reference, tool_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "ansible" / "roles" / "user_setup" / "templates"
@@ -350,6 +350,86 @@ def test_list_json_shape(host: Host, tmp_path: Path) -> None:
     assert host.host("projects", "list").returncode == 2
 
 
+def _install_count_shims(host: Host, dirs: list[Path]) -> None:
+    tools = host.home / ".local/share/remo/container-tools"
+    tools.mkdir(parents=True)
+    (tools / "CURRENT").write_text("3.8-r1\n")
+    trust = host.index.parent / "reference-trusted-workspaces"
+    trust.parent.mkdir(parents=True)
+    trust.write_text("".join(f"{path.resolve()}\n" for path in dirs))
+
+
+@pytest.mark.parametrize("verb", ["projects", "sessions"])
+def test_ten_terminal_counts_run_in_parallel(tmp_path: Path, verb: str) -> None:
+    root = tmp_path / "projects"
+    dirs = [root / f"app{i}" for i in range(10)]
+    for path in dirs:
+        (path / ".devcontainer").mkdir(parents=True)
+    host = Host(tmp_path, root)
+    _install_count_shims(host, dirs)
+    host._shim("docker", '[ "$1" = ps ] && echo running')
+    host._shim("devcontainer", '[ "$1" = exec ] || exit 1\nsleep 0.5\necho 3')
+    start = time.monotonic()
+    result = host.host(verb, "list", "--json")
+    duration = time.monotonic() - start
+    assert result.returncode == 0, result.stderr
+    projects = json.loads(result.stdout)["projects"]
+    assert [p["terminals"] for p in projects] == [3] * 10
+    assert duration < 2, f"ten project counts took {duration:.2f}s"
+
+
+@pytest.mark.parametrize("portable_timeout", [False, True], ids=["system", "watchdog"])
+def test_terminal_counts_share_a_timeout_across_container_lookup_and_exec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, portable_timeout: bool,
+) -> None:
+    root = tmp_path / "projects"
+    dirs = [root / name for name in ("slow-ps", "slow-both", "slow-exec", "running", "stopped")]
+    for path in dirs:
+        (path / ".devcontainer").mkdir(parents=True)
+    host = Host(tmp_path, root)
+    if portable_timeout:
+        tools = tool_path(tmp_path / "tools")
+        env = {**host.env(), "PATH": f"{host.shims}:{tools}"}
+        monkeypatch.setattr(host, "env", lambda: env)
+    _install_count_shims(host, dirs)
+    host._shim("docker", '''case "$4" in
+        *=*/slow-ps) sleep 5 ;;
+        *=*/slow-both) sleep 1.2 ;;
+        *=*/stopped) exit 0 ;;
+    esac
+    echo running''')
+    host._shim("devcontainer", '''[ "$1" = exec ] || exit 1
+    case "$3" in
+        */slow-both) sleep 1.2 ;;
+        */slow-exec) bash -c 'set -m; sleep 4 & wait' ;;
+    esac
+    echo 03''')
+    start = time.monotonic()
+    result = host.host("projects", "list", "--json")
+    duration = time.monotonic() - start
+    assert result.returncode == 0, result.stderr
+    assert {p["name"]: p["terminals"] for p in json.loads(result.stdout)["projects"]} == {
+        "slow-ps": None, "slow-both": None, "slow-exec": None, "running": 3, "stopped": 0,
+    }
+    assert duration < 3, f"timed-out list took {duration:.2f}s"
+
+
+@pytest.mark.parametrize("output", [r"0\n1\n", r"0\000\n", r"0\n\n"])
+def test_invalid_count_reply_does_not_report_an_empty_project(host: Host, output: str) -> None:
+    assert host.projects_dir is not None
+    path = host.projects_dir / "c"
+    (path / ".devcontainer").mkdir()
+    _install_count_shims(host, [path])
+    host._shim("docker", '[ "$1" = ps ] && echo running')
+    host._shim("devcontainer", f"printf '{output}'")
+    result = host.host("sessions", "list", "--json")
+    assert result.returncode == 0, result.stderr
+    row = json.loads(result.stdout)["projects"][0]
+    assert row["devcontainer_running"] == "running"
+    assert row["terminals"] is None
+    assert row["zellij_state"] == "active"
+
+
 # ---------------------------------------------------------------------------
 # existing verbs through the resolver
 # ---------------------------------------------------------------------------
@@ -523,13 +603,13 @@ def _menu(host: Host, selections: list[tuple[str, str]], stdin: str = "") -> sub
     counter.write_text("0")
     host._shim(
         "fzf",
-        f'cat >/dev/null\nn=$(cat "{counter}")\necho $((n + 1)) >"{counter}"\n'
+        f'echo "$*" >"{host.root}/menu-args"\n'
+        f'cat >"{host.root}/menu-options"\nn=$(cat "{counter}")\necho $((n + 1)) >"{counter}"\n'
         f'[ -f "{answers}/$n" ] || exit 1\nprintf "%s" "$(cat "{answers}/$n")"',
     )
     shell = host.bin / "remo-session-shell"
     shell.write_text(f'#!/bin/sh\necho "remo-session-shell $*" >>"{host.root}/zellij.log"\nexit 0\n')
     shell.chmod(0o755)
-    host._shim("sleep", "exit 0")
     assert BASH is not None
     return subprocess.run(
         [BASH, str(menu)], capture_output=True, text=True, env=host.env(), input=stdin, timeout=60
@@ -558,3 +638,57 @@ def test_menu_launches_a_project_whose_name_contains_shadowed(host: Host) -> Non
     assert "hidden by an index entry" not in result.stdout
     log = (host.root / "zellij.log").read_text()
     assert "remo-session-shell --project shadowed-realm" in log
+
+
+def test_menu_names_terminal_counts_without_changing_the_selected_name(host: Host) -> None:
+    assert host.projects_dir is not None
+    path = host.projects_dir / "demo [7 terminals]"
+    (path / ".devcontainer").mkdir(parents=True)
+    _install_count_shims(host, [path])
+    host._shim("docker", '[ "$1" = ps ] && echo running')
+    host._shim("devcontainer", "exit 1")
+    result = _menu(host, [("", f"{path.name} [? terminals]")])
+    assert result.returncode == 1, result.stderr
+    options = (host.root / "menu-options").read_text()
+    assert f"{path.name} \033[32m[? terminals]" in options
+    assert "c \033[32m[0 terminals]" in options
+    assert (host.root / "zellij.log").read_text().splitlines() == [
+        f"remo-session-shell --project {path.name}"
+    ]
+
+
+@pytest.mark.parametrize("portable_timeout", [False, True], ids=["system", "watchdog"])
+def test_menu_delete_confirmation_names_the_count(
+    host: Host, monkeypatch: pytest.MonkeyPatch, portable_timeout: bool,
+) -> None:
+    assert host.projects_dir is not None
+    path = host.projects_dir / "c"
+    (path / ".devcontainer").mkdir()
+    _install_count_shims(host, [path])
+    if portable_timeout:
+        tools = tool_path(host.root / "tools")
+        env = {**host.env(), "PATH": f"{host.shims}:{tools}"}
+        monkeypatch.setattr(host, "env", lambda: env)
+    host._shim("docker", '[ "$1" = ps ] && echo running')
+    host._shim("devcontainer", "echo 3")
+    result = _menu(host, [("d", "c [3 terminals]")], stdin="no\n")
+    assert path.exists()
+    assert "Open terminals: 3 (they will be ended)" in result.stdout
+
+
+def test_menu_treats_project_names_as_distinct_from_its_controls(host: Host) -> None:
+    assert host.projects_dir is not None
+    path = host.projects_dir / "[Legend: build]"
+    (path / ".devcontainer").mkdir(parents=True)
+    _install_count_shims(host, [path])
+    host._shim("docker", '[ "$1" = ps ] && echo running')
+    host._shim("devcontainer", "echo 1")
+    row = f"{path.name} [1 terminal] ● ⇡"
+    result = _menu(host, [("", row), ("d", row)], stdin="no\n")
+    assert path.exists()
+    assert f"{path.name} \033[32m[1 terminal]" in (host.root / "menu-options").read_text()
+    assert "c:pos(4)+accept" in (host.root / "menu-args").read_text()
+    assert "Open terminals: 1 (they will be ended)" in result.stdout
+    assert (host.root / "zellij.log").read_text().splitlines() == [
+        f"remo-session-shell --project {path.name}"
+    ]

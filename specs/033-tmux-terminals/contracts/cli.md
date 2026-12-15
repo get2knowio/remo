@@ -18,7 +18,7 @@
 | Command | Change |
 | --- | --- |
 | `remo shell [HOST] -p P --new` | New terminal, shown; refused without `-p` or with `--exec`/`--detach`, and on a pending or older host with the upgrade command (FR-071, US6.6). Host argv: `project-launch --project P --new`. |
-| `remo shell [HOST] -p P --terminal N\|NAME` | Show that terminal or fail listing existing ones (FR-071). Host argv: `--terminal <quoted>`. |
+| `remo shell [HOST] -p P --terminal N\|NAME` | Show that terminal or fail listing existing ones without starting a container, rebuilding it or recording an attach. Same prerequisites as `--new` (FR-071, US6.3, US6.6). Host argv: `--terminal <quoted>`. |
 | `remo projects list HOST` | Adds a `TERMINALS` column (`?` when unknown) (FR-073). |
 | Project menu | Shows the count in place of ⚡ (FR-073); delete confirmation names the count (FR-092). |
 

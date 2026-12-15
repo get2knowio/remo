@@ -67,6 +67,7 @@ __all__ = [
     "get_job_status",
     "list_sessions",
     "lookup_tab",
+    "parse_terminal_count",
     "run_remo_host_json",
     "start_project_clone",
     "start_project_rebuild",
@@ -562,7 +563,7 @@ def get_capabilities(
         raise MalformedResponseError(f"capabilities response invalid: {e}") from e
 
 
-def _coerce_terminals(value: object) -> int | None:
+def parse_terminal_count(value: object) -> int | None:
     """A terminal count from the host: a non-negative int, else None (unknown)."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
@@ -628,7 +629,7 @@ def list_sessions(
                     has_devcontainer=bool(raw.get("has_devcontainer", False)),
                     zellij_state=ZellijState(raw["zellij_state"]),
                     devcontainer_running=DevcontainerRunning(raw["devcontainer_running"]),
-                    terminals=_coerce_terminals(raw.get("terminals")),
+                    terminals=parse_terminal_count(raw.get("terminals")),
                     git_tracked=bool(raw.get("git_tracked", False)),
                     git_dirty=bool(raw.get("git_dirty", False)),
                     git_ahead=_coerce_count(raw.get("git_ahead")),

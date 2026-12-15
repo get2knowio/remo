@@ -326,7 +326,7 @@ laptop can share one (the other viewer shows a cropped picture with filler).
 The `fzf`-powered menu shows your projects from `~/projects`:
 
 - **Arrow keys** or **1-9**: Select a project
-- **Enter**: Launch/attach to the project's tmux session (the ⚡ mark means it has terminals)
+- **Enter**: Launch or attach to the project's tmux session. Each row shows its open terminal count, or `?` when the count is unavailable.
 - **c**: Clone a new repository
 - **x**: Exit to shell
 
@@ -340,6 +340,19 @@ remo shell -p my-app
 
 Review the project's configuration before granting
 [Dev Container workspace trust](docs/workspace-trust.md).
+
+Use `--new` to open another terminal without interrupting the others, or
+`--terminal` to open one that already exists by number or name.
+
+```bash
+remo shell -p my-app --new
+remo shell -p my-app --terminal 2
+remo shell -p my-app --terminal build
+```
+
+Both flags require `-p` and are incompatible with `--exec` and `--detach`.
+If the host tools need an upgrade, `remo shell` prints the command to run.
+Use `remo projects list HOST` to see open terminal counts without attaching.
 
 See [When remo stops a project's devcontainer](#when-remo-stops-a-projects-devcontainer).
 

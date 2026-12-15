@@ -142,3 +142,19 @@ results in the pull request description (Constitution VI asks which conditional
 paths were exercised). After both slices merge, repeat the installer and
 upgrade checks against the exact combined release-please candidate before
 approving publication.
+
+### B3. Slice 2 on a real host (before merging slice 2)
+
+Use the slice 2 client and upgrade a scratch host to the matching host scripts.
+With an active program in the first terminal, run `remo shell HOST -p
+term-scratch --new` from a second tab and verify both terminals stay live.
+Use `--terminal 1` and the first terminal's name to return to it. Select a
+missing terminal and verify the list appears, the command fails, and the
+container, active program and previous tab record stay intact. Repeat on a
+slice 1 host and confirm the client names the upgrade command before attaching.
+
+For US7 and SC-008, compare the project menu, `remo projects list HOST` and
+`remo-host sessions list --json` with `remo-term count` for ten projects.
+Include a stopped container (count `0`, no start) and an unavailable count
+(`?` in the menu and CLI). Record the list latency and confirm deletion of a
+scratch project names the number of terminals it will end.

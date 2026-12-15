@@ -21,6 +21,7 @@ class HostInfo:
     menu_command: bool = False
     installed_by: str | None = None
     multiplexer: str = "zellij"
+    terminal_selection: bool = False
 
     @property
     def is_local_managed(self) -> bool:
@@ -32,6 +33,7 @@ class HostInfo:
         menu_command = False
         installed_by: str | None = None
         multiplexer = "zellij"
+        terminal_selection = False
         for raw in (text or "").splitlines():
             key, sep, value = raw.strip().partition("=")
             if not sep:
@@ -46,4 +48,6 @@ class HostInfo:
                 installed_by = value or None
             elif key == "multiplexer" and value == "tmux":
                 multiplexer = "tmux"
-        return cls(host_kind, menu_command, installed_by, multiplexer)
+            elif key == "terminal_selection":
+                terminal_selection = value == "1"
+        return cls(host_kind, menu_command, installed_by, multiplexer, terminal_selection)

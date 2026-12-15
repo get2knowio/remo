@@ -250,6 +250,54 @@ def test_plain_project_exec_and_mouse_marker(session: Session, tmp_path: Path) -
     assert call.endswith("--socket-dir " + f"{session.home}/.local/state/remo/tmux --mouse off view --exec make")
 
 
+def test_missing_terminal_in_a_plain_project_does_not_create_state(session: Session, tmp_path: Path) -> None:
+    session.project(tmp_path / "plain", devcontainer=False)
+    result = session.run("plain", extra_args=("--terminal", "old name"), extra_env={"TERM_RC": "4"})
+    assert result.returncode == 4, result.stderr
+    assert session.calls()[0].endswith("view --terminal old name")
+    assert not (session.home / ".local/state/remo/tmux").exists()
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_missing_terminal_never_starts_or_rebuilds_a_container(session: Session, tmp_path: Path, running: bool) -> None:
+    path = tmp_path / "demo"
+    session.project(path, devcontainer=True)
+    pending = path / ".devcontainer-rebuild"
+    pending.touch()
+    state = session.home / ".local/state/remo"
+    (state / "reference-trusted-workspaces").write_text(f"{path.resolve()}\n")
+    if running:
+        session._shim("docker", '[ "$1" = ps ] && echo existing')
+        session._shim(
+            "devcontainer",
+            f'printf "%s\\n" "$@" >"{session.log}"\n'
+            'printf "%s\\n" "no terminal missing; existing terminals:" "1 main" >&2\nexit 4',
+        )
+    result = session.run("demo", extra_args=("--terminal", "missing"), stdin="")
+    assert result.returncode == 4, result.stderr
+    assert "no terminal missing" in result.stderr
+    assert pending.exists()
+    assert not (session.home / ".cache/devcontainer-hashes").exists()
+    if running:
+        assert "1 main" in result.stderr
+        calls = session.calls()
+        assert calls[0] == "exec"
+        assert calls[-3:] == ["view", "--terminal", "missing"]
+    else:
+        assert session.calls() == [f"docker ps -q --filter label=devcontainer.local_folder={path}"]
+
+
+def test_portable_timeout_bounds_the_command_and_its_children(session: Session) -> None:
+    lib = session.script.with_name("remo-lib.sh")
+    result = subprocess.run(
+        [BASH, "-c", '. "$1"; remo_timeout 0.2 sh -c "sleep 5; echo late"', "check-timeout", str(lib)],
+        env={"PATH": str(session.tools), "HOME": str(session.home)},
+        capture_output=True, text=True, timeout=2,
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+
+
 def test_plain_project_without_remo_tools_says_how_to_install_them(session: Session, tmp_path: Path) -> None:
     session.project(tmp_path / "plain", devcontainer=False)
     (session.home / ".local" / "share" / "remo" / "container-tools" / "CURRENT").unlink()

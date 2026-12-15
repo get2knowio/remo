@@ -51,6 +51,8 @@ if TYPE_CHECKING:
     default=False,
     help="Run --exec COMMAND detached on the remote and return immediately",
 )
+@click.option("--new", is_flag=True, help="Open a new terminal in the project (requires -p).")
+@click.option("--terminal", metavar="N|NAME", help="Open an existing project terminal (requires -p).")
 def shell(
     name: str | None,
     tunnels: tuple[str, ...],
@@ -59,6 +61,8 @@ def shell(
     project: str | None,
     exec_cmd: str | None,
     detach: bool,
+    new: bool,
+    terminal: str | None,
 ) -> None:
     """Connect to a remo environment (auto-detects or picker).
 
@@ -76,6 +80,16 @@ def shell(
     """
     from remo_cli.core.output import print_error  # noqa: PLC0415
 
+    selecting_terminal = new or terminal is not None
+    if selecting_terminal:
+        if not project:
+            raise click.UsageError("--new and --terminal require -p/--project")
+        if exec_cmd is not None or detach:
+            raise click.UsageError("--new and --terminal cannot be used with --exec or --detach")
+        if new and terminal is not None:
+            raise click.UsageError("--new and --terminal are mutually exclusive")
+        if terminal == "":
+            raise click.BadParameter("provide a terminal number or name", param_hint="--terminal")
     if detach and not exec_cmd:
         print_error(
             "--detach requires --exec COMMAND (e.g., "
@@ -98,6 +112,7 @@ def shell(
     # --detach is not an interactive attach, so it neither records nor
     # forwards a tab key (spec 028 R11).
     tab_key = None if detach else this_tab_key()
+    record_tab = tab_recorder(tab_key, host.name, project)
     returncode = connect_to_host(
         host,
         tunnels=tunnels,
@@ -107,14 +122,14 @@ def shell(
         exec_cmd=exec_cmd,
         detach=detach,
         tab_key=tab_key,
-        # Written only once ssh is about to run, never before a check or a
-        # prompt that can still stop the connection (issue #248).
-        on_connect=tab_recorder(tab_key, host.name, project),
+        new=new,
+        terminal=terminal,
+        # Terminal selections gate this callback on the attachment receipt.
+        on_connect=record_tab,
     )
-    if exec_cmd and isinstance(returncode, int) and returncode != 0:
-        # Only --exec's own failure is the user's exit status, on every host
-        # (#279): leaving the project menu with Esc ends project-menu with 1,
-        # which is not a failed `remo shell`.
+    if (exec_cmd or selecting_terminal) and isinstance(returncode, int) and returncode != 0:
+        # Explicit commands report their status. Esc leaving the project
+        # menu still ends project-menu with 1 without failing `remo shell`.
         raise SystemExit(returncode)
 
 
@@ -230,6 +245,8 @@ def connect_to_host(
     tab_key: str | None = None,
     auto_started: bool = False,
     on_connect: Callable[[], None] | None = None,
+    new: bool = False,
+    terminal: str | None = None,
 ) -> int | None:
     """Everything `remo shell` does once the host is resolved.
 
@@ -242,6 +259,7 @@ def connect_to_host(
     pre-connect check and prompt has passed (issue #248).
     """
     from remo_cli.core.config import LOCAL_HOST_TYPE  # noqa: PLC0415
+    from remo_cli.core.errors import OperationFailedError, PreconditionError  # noqa: PLC0415
     from remo_cli.core.ssh import probe_host_tools, shell_connect  # noqa: PLC0415
     from remo_cli.core.output import confirm, print_error, print_warning  # noqa: PLC0415
     from remo_cli.core.version import get_current_version, version_is_newer  # noqa: PLC0415
@@ -265,7 +283,16 @@ def connect_to_host(
     menu_command = False
     pending_switch = False
     pending_host_kind: str | None = None
-    if not no_update_check:
+    if new or terminal is not None:
+        probe = probe_host_tools(host)
+        if probe.error is not None:
+            raise OperationFailedError(f"Could not check terminal selection on '{host.name}': {probe.error}")
+        if probe.info.multiplexer != "tmux" or not probe.info.terminal_selection:
+            command = upgrade_command_hint(host, host_kind=probe.info.host_kind)
+            raise PreconditionError(
+                f"Host '{host.name}' does not support terminal selection yet. Run: {command}"
+            )
+    elif not no_update_check:
         local_version = get_current_version()
         # The probe also carries the host-info record (spec 030), so it runs
         # even when the local version is unknown; only the comparison is skipped.
@@ -302,8 +329,6 @@ def connect_to_host(
                 # Unlike an added SSH host (a plain box by choice), the local
                 # host's scripts ARE remo's: no marker means setup never
                 # completed, and `remo shell` cannot work without them.
-                from remo_cli.core.errors import PreconditionError  # noqa: PLC0415
-
                 raise PreconditionError(
                     "remo local setup has not completed on this machine — "
                     "run: remo local setup"
@@ -377,6 +402,8 @@ def connect_to_host(
         tab_key=tab_key,
         on_connect=on_connect,
         menu_command=menu_command,
+        new=new,
+        terminal=terminal,
     )
 
 

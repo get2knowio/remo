@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import signal
 import shutil
 import stat
 import subprocess
@@ -58,7 +59,9 @@ class Term:
         home = root / "home"
         home.mkdir(exist_ok=True)
         (home / ".profile").write_text(
-            'env > "$REMO_TEST_OUT/env.$REMO_TERMINAL"\npwd > "$REMO_TEST_OUT/pwd.$REMO_TERMINAL"\n',
+            'env > "$REMO_TEST_OUT/env.$REMO_TERMINAL" && '
+            'pwd > "$REMO_TEST_OUT/pwd.$REMO_TERMINAL" && '
+            ': > "$REMO_TEST_OUT/ready.$REMO_TERMINAL"\n',
             encoding="utf-8",
         )
         # The login shell is a real binary, not a symlink to it, and not /bin/sh:
@@ -228,9 +231,12 @@ def test_idle_is_yes_only_when_the_server_is_certainly_gone(term: Term) -> None:
     try:
         listener.bind(str(sock))  # bound, never listening: "no server running"
         assert term.run("idle").returncode == 0
+        assert term.lines("count") == ["0"]
         sock.chmod(0)  # "error connecting ... (Permission denied)"
         r = term.run("idle")
         assert r.returncode not in (0, 1), r.stderr
+        count = term.run("count")
+        assert count.returncode == 7 and not count.stdout
     finally:
         listener.close()
         sock.unlink(missing_ok=True)
@@ -241,8 +247,10 @@ def test_idle_counts_a_terminal_held_only_by_a_viewer_session(term: Term) -> Non
     session gone, a viewer's grouped session still holds the windows."""
     assert term.run("new", "--", "sleep 100").returncode == 0
     term.tmuxcmd("new-session", "-d", "-t", "=remo", "-s", "v-00000001")
+    assert term.lines("count") == ["1"]  # one shared window in two sessions
     term.tmuxcmd("kill-session", "-t", "=remo")
     assert term.tmuxcmd("list-windows", "-a", "-F", "#{window_index}").split() == ["1"]
+    assert term.lines("count") == ["1"]
     assert term.run("idle").returncode == 1
 
 
@@ -498,7 +506,7 @@ def test_every_tmux_call_names_remo_socket_and_config(term: Term) -> None:
 def test_view_creates_terminal_1_with_the_terminal_environment_and_it_outlives_the_viewer(term: Term) -> None:
     viewer = term.viewer("view")
     try:
-        wait_for(lambda: (term.out / "env.1").exists(), what="terminal 1's shell to start")
+        wait_for(lambda: (term.out / "ready.1").exists(), what="terminal 1's fixture files to finish")
         env = dict(line.split("=", 1) for line in (term.out / "env.1").read_text().splitlines() if "=" in line)
         assert env["REMO_TERMINAL"] == "1"
         assert env["REMO_PROJECT"] == "demo"
@@ -811,3 +819,35 @@ def test_a_killed_server_is_reported_and_terminal_1_is_created_again(term: Term)
     assert "ended with their tmux server" in r.stderr
     assert term.lines() == ["1"]
     term.kill()
+
+
+def test_terminal_selection_receipt_proves_live_attach_and_is_single_use() -> None:
+    with short_dir() as root:
+        term = Term(root)
+        assert term.run("new").returncode == 0
+        missing = "a" * 32
+        assert term.run("view", "--terminal", "absent", "--receipt", missing).returncode == 4
+        assert term.run("check-receipt", missing).returncode == 1
+        receipt = "b" * 32
+        viewer = term.viewer("view", "--terminal", "1", "--receipt", receipt)
+        try:
+            option = "@remo_receipt_" + receipt
+            wait_for(lambda: term.tmuxcmd("show-options", "-gv", option).strip() == "1")
+            # No age check: even an old server and an overlapping second tab
+            # must preserve the first receipt until its own control lookup.
+            os.utime(term.sock(), (1, 1))
+            second_nonce = "c" * 32
+            second = term.viewer("view", "--terminal", "1", "--receipt", second_nonce)
+            try:
+                wait_for(lambda: term.tmuxcmd("show-options", "-gv", "@remo_receipt_" + second_nonce).strip() == "1")
+                assert term.run("check-receipt", second_nonce).returncode == 0
+                # A closed PTY is a lost transport, not a clean detach.
+                os.kill(viewer.pid, signal.SIGHUP)
+                viewer.wait_exit()
+                assert term.run("check-receipt", receipt).returncode == 0
+            finally:
+                second.close()
+            assert term.run("check-receipt", receipt).returncode == 1
+            assert len(term.lines()) == 1
+        finally:
+            viewer.close()

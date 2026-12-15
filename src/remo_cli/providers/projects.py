@@ -22,6 +22,7 @@ from remo_cli.core.output import print_success
 from remo_cli.core.remo_host_client import (
     RemoHostClientError,
     RemoHostCommandError,
+    parse_terminal_count,
     run_remo_host_json,
 )
 from remo_cli.models.host import KnownHost
@@ -106,12 +107,17 @@ def render_projects(projects: list[dict[str, Any]], host: KnownHost | None = Non
         status = str(p.get("status", "ok"))
         if status == "missing":
             status = f"missing — re-add: {add} <new-path> --name {p.get('name', '')}"
-        rows.append((str(p.get("name", "")), str(p.get("path", "")), source, status))
+        count = parse_terminal_count(p.get("terminals"))
+        rows.append((str(p.get("name", "")), str(p.get("path", "")), source, "?" if count is None else str(count), status))
     if not rows:
         return f"No projects yet. Add one with: {add} PATH"
     w1 = max(len("NAME"), *(len(r[0]) for r in rows))
     w2 = max(len("PATH"), *(len(r[1]) for r in rows))
     w3 = max(len("SOURCE"), *(len(r[2]) for r in rows))
-    lines = [f"{'NAME':<{w1}}  {'PATH':<{w2}}  {'SOURCE':<{w3}}  STATUS"]
-    lines += [f"{a:<{w1}}  {b:<{w2}}  {c:<{w3}}  {d}" for a, b, c, d in rows]
+    w4 = max(len("TERMINALS"), *(len(r[3]) for r in rows))
+    lines = [f"{'NAME':<{w1}}  {'PATH':<{w2}}  {'SOURCE':<{w3}}  {'TERMINALS':>{w4}}  STATUS"]
+    lines += [
+        f"{name:<{w1}}  {path:<{w2}}  {source:<{w3}}  {count:>{w4}}  {status}"
+        for name, path, source, count, status in rows
+    ]
     return "\n".join(lines)

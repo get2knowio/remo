@@ -575,3 +575,99 @@ class TestShellConnectTabKey:
         assert "-tt" in argv
         assert any("project-launch" in a and "A" in a for a in argv)
         assert run.call_args.kwargs["env"]["REMO_TAB_KEY"] == "f" * 32
+
+    @pytest.mark.parametrize(
+        ("status", "receipt_status", "recorded"), [(255, 0, True), (255, 1, False), (4, 0, False)]
+    )
+    def test_terminal_selection_records_only_confirmed_receipt(
+        self, run, hetzner_host, status, receipt_status, recorded, monkeypatch, tmp_path
+    ):
+        from remo_cli.core.ssh import shell_connect
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        callback = MagicMock()
+        run.side_effect = [MagicMock(returncode=status), MagicMock(returncode=receipt_status)]
+        assert shell_connect(
+            hetzner_host, [], True, project="A", terminal="main",
+            tab_key="f" * 32, on_connect=callback,
+        ) == status
+        assert callback.called is recorded
+        interactive = run.call_args_list[0].args[0][-1]
+        token = interactive.rsplit("--receipt ", 1)[1]
+        if status == 4:
+            assert run.call_count == 1
+        else:
+            control = run.call_args_list[1]
+            assert "--check-receipt " + token in control.args[0][-1]
+            assert "-tt" not in control.args[0]
+            assert control.kwargs["timeout"] == 5
+
+    def test_tab_attachment_lock_remains_held_during_receipt(
+        self, run, hetzner_host, monkeypatch, tmp_path
+    ):
+        from remo_cli.core.ssh import shell_connect
+        from remo_cli.core.tab_records import TabRecordError, attachment_lock
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        key = "a" * 32
+
+        def probe(*args, **kwargs):
+            # A separate file descriptor in the same process, just as an
+            # overlapping CLI process, cannot acquire this tab during proof.
+            with pytest.raises(TabRecordError, match="already has"):
+                with attachment_lock(key):
+                    pytest.fail("overlapping attach acquired the same tab")
+            with attachment_lock("b" * 32):
+                pass  # A distinct tab is independent.
+            return MagicMock(returncode=0 if kwargs.get("timeout") else 255)
+
+        run.side_effect = probe
+        callback = MagicMock()
+        assert shell_connect(
+            hetzner_host, [], True, project="A", terminal="main",
+            tab_key=key, on_connect=callback,
+        ) == 255
+        callback.assert_called_once()
+        with attachment_lock(key):
+            pass
+
+    @pytest.mark.parametrize("terminal", [None, "main"])
+    def test_attachment_lock_io_failure_connects_without_resume(
+        self, run, hetzner_host, mocker, monkeypatch, tmp_path, terminal
+    ):
+        from remo_cli.core.ssh import shell_connect
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        monkeypatch.setenv("REMO_TAB_KEY", "b" * 32)
+        (tmp_path / "tab-attachments").write_text("not a directory")
+        warning = mocker.patch("remo_cli.core.ssh.print_warning")
+        callback = MagicMock()
+        run.return_value = MagicMock(returncode=0)
+        assert shell_connect(
+            hetzner_host, [], True, project="A", terminal=terminal,
+            tab_key="a" * 32, on_connect=callback,
+        ) == 0
+        callback.assert_not_called()
+        warning.assert_called_once()
+        run.assert_called_once()
+        argv = run.call_args.args[0]
+        assert "SendEnv=REMO_TAB_KEY" not in argv
+        assert "REMO_TAB_KEY" not in run.call_args.kwargs["env"]
+        assert "--receipt" not in argv[-1]
+
+    def test_busy_tab_does_not_launch_second_connection(
+        self, run, hetzner_host, monkeypatch, tmp_path
+    ):
+        from remo_cli.core.errors import PreconditionError
+        from remo_cli.core.ssh import shell_connect
+        from remo_cli.core.tab_records import attachment_lock
+
+        monkeypatch.setenv("REMO_HOME", str(tmp_path))
+        callback = MagicMock()
+        key = "a" * 32
+        with attachment_lock(key), pytest.raises(PreconditionError, match="already has"):
+            shell_connect(
+                hetzner_host, [], True, project="A", terminal="main", tab_key=key, on_connect=callback
+            )
+        run.assert_not_called()
+        callback.assert_not_called()
