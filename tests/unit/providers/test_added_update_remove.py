@@ -6,6 +6,8 @@ network — SC-004), and FR-009 (remove refuses provider-managed hosts).
 
 from __future__ import annotations
 
+import pytest
+
 from remo_cli.models.host import KnownHost
 from remo_cli.providers import added
 
@@ -197,6 +199,24 @@ class TestRemoveForget:
         assert rc == 1
         rm.assert_not_called()
         assert "ec2, hetzner" in err.call_args.args[0]
+
+    @pytest.mark.parametrize("provider_first", [True, False])
+    def test_forget_refuses_a_name_shared_by_an_added_host_and_a_provider(
+        self, mocker, provider_first: bool
+    ) -> None:
+        """Which entry --forget drops must never depend on registry order
+        (FR-010): an added host and a provider entry named alike is ambiguous."""
+        provider = KnownHost(type="ec2", name="box", host="1.1.1.1", user="remo")
+        hosts = [provider, _ssh()] if provider_first else [_ssh(), provider]
+        mocker.patch("remo_cli.providers.added.get_known_hosts", return_value=hosts)
+        rm = mocker.patch("remo_cli.providers.added.remove_known_host")
+        err = mocker.patch("remo_cli.providers.added.print_error")
+
+        rc = added.remove(name="box", assume_yes=True, forget=True)
+
+        assert rc == 1
+        rm.assert_not_called()
+        assert "ec2, ssh" in err.call_args.args[0]
 
     def test_forget_on_an_added_ssh_host_behaves_as_today(self, mocker) -> None:
         mocker.patch("remo_cli.providers.added.get_known_hosts", return_value=[_ssh()])

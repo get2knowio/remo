@@ -43,7 +43,7 @@ Each new test was run with the production change stashed, then restored.
 
 | Issue | Fix | Test | Before fix | After fix |
 |---|---|---|---|---|
-| #288a deacon staging dir vanished | fixed `/var/tmp/remo-deacon-<version>`, re-ensured and checksum re-verified before `unarchive`, removed in `always` | `tests/ansible/test_deacon_role.py` (5 new) | 5 failed | 10 passed |
+| #288a deacon staging dir vanished | fixed root-owned `/var/cache/remo-deacon-<version>` (0700; never a world-writable dir), re-ensured and checksum re-verified before `unarchive`, removed in `always` | `tests/ansible/test_deacon_role.py` (5 new) | 5 failed | 10 passed |
 | #288b "Could not locate root volume" | bounded retry for live instances (6 describes, backoff 1, 2, 4, 8, 8 s, injectable `sleep`); dead instances fail at once; message names id and state. The re-run cause (terminated twin) was already fixed by #325 | `plugins/ec2/tests/unit/test_ec2_root_volume.py` | failed (no `sleep`/`attempts` parameters; message lacked state) | 10 passed |
 | #12 `hetzner_volume_result` deep access | `| default()` on every registered-result access in `hetzner_server`, plus asserts with a clear message for a missing IP or volume id | `plugins/hetzner/tests/ansible/test_hetzner_server_defaults.py` (real `ansible-playbook` render with skipped results) | failed (undefined attribute) | 5 passed |
 | #10 SSH readiness after auto-start | provider-neutral `core/ssh.wait_for_tcp_port`; EC2 waits up to 120 s for port 22 on the new IP after auto-start **and** after explicit `remo ec2 start`, for direct access only; warns and continues on timeout | `tests/unit/core/test_ssh_wait.py` (7), `plugins/ec2/tests/unit/test_ec2_auto_start.py` (9) | errors (no `wait_for_tcp_port` to patch) | passed |

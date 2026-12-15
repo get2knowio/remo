@@ -7,6 +7,9 @@
 # The node's container config directory (pmxcfs). Overridable only so tests
 # can point the lookup at a fixture directory.
 proxmox_pve_lxc_dir: /etc/pve/lxc
+# Every cluster node's container configs, consulted before "absent" is
+# believed (a container on another node is not gone). Overridable for tests.
+proxmox_pve_nodes_dir: /etc/pve/nodes
 
 # Optional explicit VMID; bypasses hostname-to-VMID lookup when set.
 proxmox_container_vmid_input: ""

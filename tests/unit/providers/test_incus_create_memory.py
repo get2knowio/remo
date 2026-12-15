@@ -85,6 +85,11 @@ def test_resize_playbook_sets_limits_memory_in_mib(tmp_path: Path):
         "ANSIBLE_LOCAL_TEMP": str(home / ".ansible" / "tmp"),
         "ANSIBLE_HOME": str(home / ".ansible"),
         "ANSIBLE_RETRY_FILES_ENABLED": "0",
+        # ansible/ansible.cfg sets become=True; on a non-root runner sudo
+        # resets PATH to secure_path and drops the shims dir, so the fakes
+        # are never found. Privilege escalation means nothing against
+        # fakes on localhost.
+        "ANSIBLE_BECOME": "False",
     }
     proc = subprocess.run(
         [

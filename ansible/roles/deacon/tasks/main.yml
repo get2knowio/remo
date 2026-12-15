@@ -46,18 +46,22 @@
           No vetted Deacon archive for v{{ deacon_version }} on {{ deacon_arch | default('unknown', true) }}.
           Use a supported architecture and version with a pinned SHA-256.
 
-    # A fixed staging directory under /var/tmp, not an ansible tempfile under
+    # A fixed staging directory under /var/cache, not an ansible tempfile under
     # /tmp (#288): the tempfile directory vanished between the download and
     # the extraction on a cloud host (a reboot or tmp cleaning during
-    # configuration). /var/tmp survives a reboot on systemd hosts, and the
-    # directory is re-ensured immediately before extraction, so a vanished
-    # directory is recreated rather than fatal. get_url with a checksum
-    # re-downloads a missing or mismatched archive, so the digest pin holds.
+    # configuration). /var/cache survives a reboot, and the directory is
+    # re-ensured immediately before extraction, so a vanished directory is
+    # recreated rather than fatal. get_url with a checksum re-downloads a
+    # missing or mismatched archive, so the digest pin holds. The parent is
+    # root-owned and the directory root-only (0700): a fixed path in a
+    # world-writable directory could be pre-created by another user, who would
+    # then own what root extracts and installs (see defaults/main.yml).
     - name: Create the Deacon staging directory
       ansible.builtin.file:
         path: "{{ deacon_staging_dir }}"
         state: directory
-        mode: '0755'
+        owner: root
+        mode: '0700'
 
     - name: Download deacon tarball
       ansible.builtin.get_url:
@@ -71,7 +75,8 @@
       ansible.builtin.file:
         path: "{{ deacon_staging_dir }}"
         state: directory
-        mode: '0755'
+        owner: root
+        mode: '0700'
 
     - name: Re-verify the Deacon archive before extraction
       ansible.builtin.get_url:

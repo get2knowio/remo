@@ -40,6 +40,9 @@ FAKE_PCT = """\
 echo "pct $*" >> "{log}"
 case "$1" in
   status) echo "status: stopped" ;;
+  destroy)
+    # Like the real pct: a VMID with no config on this node is an error.
+    [ -e "{lxc}/$2.conf" ] || {{ echo "Configuration file 'nodes/pve/lxc/$2.conf' does not exist" >&2; exit 2; }} ;;
 esac
 exit 0
 """
@@ -75,6 +78,11 @@ def _run(tmp_path: Path, playbook: Path, *extra: str) -> subprocess.CompletedPro
         "ANSIBLE_HOME": str(home / ".ansible"),
         "ANSIBLE_ROLES_PATH": str(ANSIBLE_DIR / "roles"),
         "ANSIBLE_RETRY_FILES_ENABLED": "0",
+        # ansible/ansible.cfg sets become=True; on a non-root runner sudo
+        # resets PATH to secure_path and drops the shims dir, so the fakes
+        # are never found. Privilege escalation means nothing against
+        # fakes on localhost.
+        "ANSIBLE_BECOME": "False",
     }
     return subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(playbook), *extra],
@@ -150,14 +158,23 @@ def test_incus_unanswerable_info_fails_instead_of_reporting_absent(
 
 
 def _proxmox(
-    tmp_path: Path, shims: Path, lxc_dir: Path
+    tmp_path: Path,
+    shims: Path,
+    lxc_dir: Path,
+    *,
+    vmid: str = "",
+    nodes_dir: Path | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     log = tmp_path / "calls.log"
     log.touch()
-    _shim(shims, "pct", FAKE_PCT.format(log=log))
+    _shim(shims, "pct", FAKE_PCT.format(log=log, lxc=lxc_dir))
     play = tmp_path / "proxmox_play.yml"
     play.write_text(PROXMOX_PLAY)
-    result = _run(tmp_path, play, "-e", f"container_name=dev1 proxmox_pve_lxc_dir={lxc_dir}")
+    nodes = nodes_dir if nodes_dir is not None else tmp_path / "nodes"
+    extra = f"container_name=dev1 proxmox_pve_lxc_dir={lxc_dir} proxmox_pve_nodes_dir={nodes}"
+    if vmid:
+        extra += f" proxmox_container_vmid_input={vmid}"
+    result = _run(tmp_path, play, "-e", extra)
     return result, log.read_text()
 
 
@@ -220,4 +237,109 @@ def test_proxmox_unreadable_config_fails_closed(tmp_path: Path, shims: Path) -> 
 
     assert result.returncode != 0, result.stdout
     assert "Nothing to teardown" not in result.stdout
+    assert "pct destroy" not in calls
+
+
+# A registered Proxmox entry records its VMID, so `remo proxmox destroy` passes
+# it explicitly and skips the hostname lookup: this is the path every real
+# destroy takes, and it must meet the same contract (FR-003, FR-005).
+
+
+def test_proxmox_supplied_vmid_with_matching_config_is_destroyed(
+    tmp_path: Path, shims: Path
+) -> None:
+    lxc = tmp_path / "lxc"
+    lxc.mkdir()
+    (lxc / "105.conf").write_text("arch: amd64\nhostname: dev1\n")
+
+    result, calls = _proxmox(tmp_path, shims, lxc, vmid="105")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pct destroy 105" in calls
+
+
+def test_proxmox_supplied_vmid_already_gone_is_an_idempotent_no_op(
+    tmp_path: Path, shims: Path
+) -> None:
+    """A re-run after a destroy that completed but was interrupted (or a
+    container deleted in the Proxmox UI) must succeed, so the entry goes."""
+    lxc = tmp_path / "lxc"
+    lxc.mkdir()
+    (lxc / "101.conf").write_text("hostname: other\n")
+
+    result, calls = _proxmox(tmp_path, shims, lxc, vmid="105")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "not found. Nothing to teardown" in result.stdout
+    assert "pct destroy" not in calls
+
+
+def test_proxmox_supplied_vmid_reused_by_another_container_is_never_destroyed(
+    tmp_path: Path, shims: Path
+) -> None:
+    """FR-005: the recorded VMID now names someone else's container."""
+    lxc = tmp_path / "lxc"
+    lxc.mkdir()
+    (lxc / "105.conf").write_text("arch: amd64\nhostname: someone-else\n")
+
+    result, calls = _proxmox(tmp_path, shims, lxc, vmid="105")
+
+    assert result.returncode != 0, result.stdout
+    assert "someone-else" in result.stdout
+    assert "Nothing to teardown" not in result.stdout
+    assert "pct destroy" not in calls
+
+
+def test_proxmox_supplied_vmid_on_another_cluster_node_is_not_absent(
+    tmp_path: Path, shims: Path
+) -> None:
+    lxc = tmp_path / "lxc"
+    lxc.mkdir()
+    other = tmp_path / "nodes" / "pve2" / "lxc"
+    other.mkdir(parents=True)
+    (other / "105.conf").write_text("hostname: dev1\n")
+
+    result, calls = _proxmox(tmp_path, shims, lxc, vmid="105")
+
+    assert result.returncode != 0, result.stdout
+    assert "pve2" in result.stdout
+    assert "Nothing to teardown" not in result.stdout
+    assert "pct destroy" not in calls
+
+
+def test_proxmox_hostname_on_another_cluster_node_is_not_absent(
+    tmp_path: Path, shims: Path
+) -> None:
+    lxc = tmp_path / "lxc"
+    lxc.mkdir()
+    other = tmp_path / "nodes" / "pve2" / "lxc"
+    other.mkdir(parents=True)
+    (other / "107.conf").write_text("hostname: dev1\n")
+
+    result, calls = _proxmox(tmp_path, shims, lxc)
+
+    assert result.returncode != 0, result.stdout
+    assert "pve2" in result.stdout
+    assert "Nothing to teardown" not in result.stdout
+    assert "pct destroy" not in calls
+
+
+def test_proxmox_supplied_vmid_with_unreadable_config_dir_fails_closed(
+    tmp_path: Path, shims: Path
+) -> None:
+    result, calls = _proxmox(tmp_path, shims, tmp_path / "not-mounted" / "lxc", vmid="105")
+
+    assert result.returncode != 0, result.stdout
+    assert "Cannot read" in result.stdout
+    assert "Nothing to teardown" not in result.stdout
+    assert "pct destroy" not in calls
+
+
+def test_proxmox_non_numeric_supplied_vmid_is_refused(tmp_path: Path, shims: Path) -> None:
+    lxc = tmp_path / "lxc"
+    lxc.mkdir()
+
+    result, calls = _proxmox(tmp_path, shims, lxc, vmid="105;touch")
+
+    assert result.returncode != 0, result.stdout
     assert "pct destroy" not in calls

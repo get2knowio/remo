@@ -35,6 +35,7 @@ Required tests:
 | `local` | unchanged | identical to without |
 | provider-managed | refused, exit 1 (unchanged message, plus a hint naming `--forget`) | confirm (`default=False`) with the warning below, then deregister, exit 0. Decline: exit 1, nothing written. |
 | not found | exit 1 (unchanged) | exit 1 |
+| name registered under more than one type (any mix of `ssh`, `local`, providers) | unchanged | refused, exit 1, nothing written: which entry is dropped must never depend on registry order (FR-010) |
 
 Warning text (it must contain these elements): the name and type, "local
 registry only", "will not contact", "keeps running (and billing)", and

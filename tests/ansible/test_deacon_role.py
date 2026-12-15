@@ -106,10 +106,37 @@ def test_no_ansible_tempfile_remains() -> None:
     assert "deacon_temp_dir" not in text
 
 
-def test_staging_dir_is_fixed_under_var_tmp_and_versioned() -> None:
+#: World-writable (sticky) directories: any local user can pre-create a fixed
+#: path in them and keep owning it, then swap what root extracts and installs.
+_WORLD_WRITABLE = ("/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/")
+
+
+def test_staging_dir_is_fixed_reboot_safe_and_versioned() -> None:
     staging = DEFAULTS["deacon_staging_dir"]
-    assert staging.startswith("/var/tmp/"), staging
+    assert staging.startswith("/"), staging
+    assert not staging.startswith("/tmp/"), "/tmp does not survive a reboot (#288)"
     assert "{{ deacon_version }}" in staging, staging
+
+
+def test_staging_dir_is_never_in_a_world_writable_directory() -> None:
+    staging = DEFAULTS["deacon_staging_dir"]
+    assert not staging.startswith(_WORLD_WRITABLE), staging
+    # Its parent must be a root-owned system directory, so no other user can
+    # pre-create the fixed path.
+    assert staging.rsplit("/", 1)[0] in ("/var/cache", "/var/lib", "/root"), staging
+
+
+def test_every_staging_ensure_is_root_only() -> None:
+    ensures = [
+        t["ansible.builtin.file"]
+        for t in _install_block()
+        if t.get("ansible.builtin.file", {}).get("path") == "{{ deacon_staging_dir }}"
+        and t["ansible.builtin.file"].get("state") == "directory"
+    ]
+    assert len(ensures) >= 2, ensures
+    for spec in ensures:
+        assert spec.get("owner") == "root", spec
+        assert spec.get("mode") == "0700", spec
 
 
 def test_staging_dir_is_ensured_before_download_and_again_before_extraction() -> None:

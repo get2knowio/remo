@@ -212,7 +212,8 @@ passes after the fix.
 - [X] T018 [P] [US4] Extend tests/ansible/test_deacon_role.py (FR-017,
   #288a) to assert:
   - no `ansible.builtin.tempfile` task remains
-  - a fixed staging path under `/var/tmp` that includes `deacon_version`
+  - a fixed staging path under a root-owned, reboot-safe directory (never
+    `/tmp`/`/var/tmp`; review fix) that includes `deacon_version`
     is defined
   - a `file: state=directory` task precedes both `get_url` and
     `unarchive`, and re-ensures the directory immediately before
@@ -258,8 +259,8 @@ passes after the fix.
 
 - [X] T024 [P] [US4] Rework the download block of
   ansible/roles/deacon/tasks/main.yml (research.md R1):
-  - set `deacon_staging_dir: "/var/tmp/remo-deacon-{{ deacon_version }}"`
-  - add `file: state=directory mode=0755` before `get_url`
+  - set `deacon_staging_dir: "/var/cache/remo-deacon-{{ deacon_version }}"`
+  - add `file: state=directory owner=root mode=0700` before `get_url`
   - re-ensure the directory immediately before `unarchive`
   - in the `always` block, remove `deacon_staging_dir`
   - remove the `tempfile` task, and update `| default()` uses

@@ -509,6 +509,18 @@ def remove(*, name: str, assume_yes: bool = False, forget: bool = False) -> int:
         )
         return 1
 
+    if forget:
+        # Which entry --forget drops must never depend on registry order
+        # (FR-010): a name registered under several types is ambiguous, even
+        # when one of them is an added or the local host.
+        types = sorted({h.type for h in matches})
+        if len(types) > 1:
+            print_error(
+                f"'{name}' is registered under more than one type "
+                f"({', '.join(types)}); refusing to guess which entry to forget."
+            )
+            return 1
+
     if existing.type == LOCAL_HOST_TYPE:
         # Spec 029: the local host deregisters like an added one; its scripts,
         # state and project list stay on disk (re-run `remo local setup`).

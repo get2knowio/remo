@@ -390,6 +390,9 @@ Proxmox support is **limited in scope**:
   (for example `pve-cluster` is down, or the SSH user lacks access to
   `/etc/pve`), it fails, destroys nothing and keeps the registry entry. Only a
   readable node that has no container of that name counts as "already gone".
+  A registered container's recorded VMID is checked, not trusted: if that VMID
+  now holds a container with another hostname, or the container's config is on
+  another cluster node, destroy refuses and touches nothing.
 
 ## Troubleshooting
 

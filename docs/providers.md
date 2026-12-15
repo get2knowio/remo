@@ -385,7 +385,7 @@ the **local registry only**: remo does not contact the provider, the instance
 (if it still exists) keeps running and keeps billing, and `remo <type> sync
 --all` can adopt it again. It asks for confirmation (default No; `--yes` skips the
 prompt) and refuses to guess when the same name is registered under more than
-one provider type.
+one type (two providers, or a provider and an added or local host).
 
 ### Where persistent data lives, and what destroy removes
 

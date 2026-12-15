@@ -20,10 +20,13 @@ The source audit was done on `main` at `bc1c32a`.
   fits a reboot or tmp cleaning on the EC2 host during configuration,
   which is the same window as the SSM `TargetNotConnected` drop under
   investigation (#328, out of scope). **Decision**: download and extract
-  into a fixed staging directory, `/var/tmp/remo-deacon-<version>`. Create
+  into a fixed staging directory, `/var/cache/remo-deacon-<version>`
+  (review fix: originally `/var/tmp`, where any local user could pre-create
+  the fixed path and keep owning what root extracts and installs; the parent
+  must be root-owned and the directory root-only, `0700`). Create
   it with `file: state=directory` before the download, *re-assert* it
-  immediately before `unarchive`, and remove it in `always:`. `/var/tmp`
-  survives reboot on systemd hosts. Re-asserting the directory makes a
+  immediately before `unarchive`, and remove it in `always:`. `/var/cache`
+  survives reboot. Re-asserting the directory makes a
   vanished directory recoverable. `get_url` with `checksum` re-downloads a
   file that is missing or does not match. Keep the digest pin.
 - **Alternatives**: `retries:` on `unarchive` alone cannot recreate the

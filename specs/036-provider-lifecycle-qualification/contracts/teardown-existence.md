@@ -17,7 +17,13 @@ always a failure.
   On failure: `Cannot read /etc/pve/lxc as <ansible_user>; Proxmox teardown needs root (or a user that can read pmxcfs) on the node — see #75.`
 - The lookup runs grep without `|| true`. rc 0 means a match, rc 1 means
   absent, and rc ≥ 2 fails.
-- An explicit `proxmox_container_vmid_input` skips the lookup (unchanged).
+- An explicit `proxmox_container_vmid_input` (every registered entry has
+  one) skips the hostname lookup but is checked, not trusted (review fix):
+  it must be numeric; the precheck above applies; `<vmid>.conf` missing on
+  the node means absent; a config whose `hostname:` is not the container's
+  fails the play (the VMID was reused; FR-005) and nothing is destroyed.
+- Before either path reports absent, `/etc/pve/nodes/*/lxc/` is searched:
+  a config for the container on another cluster node fails the play.
 
 ## Hetzner, EC2
 
