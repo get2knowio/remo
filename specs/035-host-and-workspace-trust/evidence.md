@@ -40,9 +40,16 @@ Local checks ran on Linux with Python 3.12 and OpenSSH 10.0p2.
   bridge. The loopback test provides live OpenSSH coverage here. The branch
   still requires the GitHub CI matrix and the Incus pull-request smoke job.
 - Fresh EC2 and Hetzner instances need a verified host key before the
-  configuration stage. Their unattended paid smoke jobs still assume a
-  single create command. Qualify an authenticated bootstrap for those jobs
-  before merging this change.
+  configuration stage. This change merged without that bootstrap, and the
+  paid EC2 and Hetzner smoke jobs on `main` failed at provisioning from its
+  merge onward. The follow-up gives each new server a one-time host key
+  through cloud-init, pins it, and replaces it with the server's own key over
+  the first verified connection (docs/ssh-host-trust.md). A loopback OpenSSH
+  run of the shared tasks verified the bootstrap pin, the promotion, the
+  retirement of the bootstrap key, the replacement of a stale pin for a
+  reused address, and a resumed run. A manually dispatched paid smoke run on
+  the follow-up's branch qualifies live EC2 and Hetzner provisioning before
+  it merges.
 - [Deacon v0.5.0](https://github.com/get2knowio/deacon/releases/tag/v0.5.0)
   predates the [upstream dependency updates](https://github.com/get2knowio/deacon/pull/810) for
   RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Validation of the

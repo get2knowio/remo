@@ -101,6 +101,12 @@
   register: default_subnets_for_ec2
   when: not aws_instance_exists
 
+# A new instance gets a one-time host key through cloud-init, so the first SSH
+# connection is verified without a console step (docs/ssh-host-trust.md).
+- name: Prepare the bootstrap host key for the new instance
+  ansible.builtin.include_tasks: "{{ remo_core_ansible_dir }}/tasks/cloud_host_key_bootstrap.yml"
+  when: not (aws_instance_exists | bool)
+
 - name: Create EC2 instance (on-demand)
   delegate_to: localhost
   become: false
@@ -114,6 +120,7 @@
     vpc_subnet_id: "{{ default_subnets_for_ec2.subnets[0].subnet_id }}"
     region: "{{ aws_region }}"
     iam_instance_profile: "{{ aws_iam_instance_profile if aws_iam_instance_profile else omit }}"
+    user_data: "{{ remo_cloud_host_user_data }}"
     network_interfaces:
       - assign_public_ip: false
         device_index: 0
@@ -151,6 +158,7 @@
     vpc_subnet_id: "{{ default_subnets_for_ec2.subnets[0].subnet_id }}"
     region: "{{ aws_region }}"
     iam_instance_profile: "{{ aws_iam_instance_profile if aws_iam_instance_profile else omit }}"
+    user_data: "{{ remo_cloud_host_user_data }}"
     network_interfaces:
       - assign_public_ip: false
         device_index: 0
@@ -217,6 +225,12 @@
 - name: Set instance ID fact
   ansible.builtin.set_fact:
     aws_instance_id: "{{ aws_ec2_result.instances[0].instance_id }}"
+
+- name: Pin the bootstrap host key for the new instance
+  ansible.builtin.include_tasks: "{{ remo_core_ansible_dir }}/tasks/cloud_host_key_pin.yml"
+  vars:
+    remo_cloud_host: "{{ aws_instance_id }}"
+  when: not (aws_instance_exists | bool)
 
 - name: Get instance public IP
   delegate_to: localhost
@@ -300,14 +314,36 @@
       retries: 3
       delay: 5
       until: ssh_test_ssm_result.rc | default(1) == 0
+
+    - name: Replace a bootstrap pin with the instance's own host key
+      ansible.builtin.include_tasks: "{{ remo_core_ansible_dir }}/tasks/cloud_host_key_promote.yml"
+      vars:
+        remo_cloud_host: "{{ aws_instance_id }}"
+        remo_cloud_host_ssh:
+          - ssh
+          - -o
+          - StrictHostKeyChecking=yes
+          - -o
+          - ControlPath=none
+          - -o
+          - ConnectTimeout=10
+          - -o
+          - BatchMode=yes
+          - -o
+          - "ProxyCommand=aws ssm start-session --region {{ aws_region }} --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p"
+          - -i
+          - "{{ aws_ssh_private_key_path | expanduser }}"
+          - "ubuntu@{{ aws_instance_id }}"
   rescue:
     - name: Stop provisioning when the verified SSH connection fails
       ansible.builtin.fail:
         msg: >-
           Could not open a verified SSH connection to {{ aws_instance_id }}.
-          Compare its host key using the EC2 console or authenticated SSM session
-          and enroll it in OpenSSH before retrying with the same server name.
-          See docs/ssh-host-trust.md. The existing server and volumes are retained.
+          Re-run create with the same name: an instance remo created keeps its
+          bootstrap pin until its own host key is pinned. If remo did not create
+          it, compare its host key using the EC2 console or an authenticated SSM
+          session and enroll it in OpenSSH first. See docs/ssh-host-trust.md.
+          The existing server and volumes are retained.
 
 - name: Add new instance to inventory
   delegate_to: localhost

@@ -58,7 +58,12 @@ for name in ("local_setup.yml",
              "roles/tmux/defaults/main.yml",
              "tasks/multiplexer_switch_probe.yml",
              "tasks/multiplexer_switch_deferred.yml",
-             "roles/user_setup/files/zellij-legacy.sha256"):
+             "roles/user_setup/files/zellij-legacy.sha256",
+             # the EC2 and Hetzner plugins' first-connection host key trust
+             "tasks/cloud_host_key_bootstrap.yml",
+             "tasks/cloud_host_key_pin.yml",
+             "tasks/cloud_host_key_promote.yml",
+             "tasks/cloud_host_key_pins.py"):
     assert (core / name).is_file(), f"{name} missing from the remo-cli wheel ({core})"
 assert not (core / "roles" / "zellij").exists(), f"the zellij role is still in the remo-cli wheel ({core})"
 print(f"OK: local-host playbook and templates are in the wheel ({core})")

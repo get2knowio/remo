@@ -149,12 +149,14 @@ jobs:
           done
 
           echo "Testing SSH via SSM to $USER@$INSTANCE_ID..."
+          # Strict: create pinned the instance's own host key under its ID
+          # (docs/ssh-host-trust.md), so this also proves that pin.
           # The provision playbook ends with a reboot when kernel updates were
           # applied; the SSM agent reports Online again quickly via heartbeat,
           # but its session-handler can take 3-5 minutes to accept fresh
           # start-session calls. Retry generously to cover that window.
           for attempt in $(seq 1 18); do
-            if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            if ssh -o StrictHostKeyChecking=yes \
                 -o ConnectTimeout=60 \
                 -o "ProxyCommand=aws ssm start-session --region ${REGION} --target %h --document-name AWS-StartSSHSession --parameters 'portNumber=%p'" \
                 -i ~/.ssh/id_rsa \
@@ -312,7 +314,8 @@ jobs:
             "https://api.hetzner.cloud/v1/servers?name=${INSTANCE_NAME}" \
             | python3 -c "import sys,json; s=json.load(sys.stdin)['servers']; print(s[0]['public_net']['ipv4']['ip'])")
           echo "Testing SSH to remo@$HOST..."
-          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          # Strict: create pinned the server's own host key (docs/ssh-host-trust.md).
+          ssh -o StrictHostKeyChecking=yes \
               -o ConnectTimeout=30 -o BatchMode=yes \
               -i ~/.ssh/id_rsa \
               "remo@$HOST" echo "connection-ok" | grep -q "connection-ok"

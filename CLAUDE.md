@@ -225,6 +225,7 @@ ansible/                   # Ansible playbooks (invoked by Python via subprocess
 │           ├── remo-session-shell.sh.j2  # `--project NAME [--exec CMD]`: brings the devcontainer up (read-only tools mount on create, tar stream into a running one), runs `remo-term view` INSIDE it, then the stop rule; a plain project runs it on the host (029, 033)
 │           └── remo-host.sh.j2   # Versioned `remo-host` command (capabilities incl. `tmux`/`terminals.*`; sessions list adds `terminals` and runs the stop rule for containers with none left; projects.rebuild advertised for the reference CLI and deacon; internal unadvertised `sessions record` for per-tab resume records, 028)
 ├── tasks/
+│   ├── cloud_host_key_bootstrap.yml / cloud_host_key_pin.yml / cloud_host_key_promote.yml + cloud_host_key_pins.py  # new EC2/Hetzner hosts: a one-time host key given to cloud-init and pinned, then replaced by the host's own Ed25519 key over the first verified connection (docs/ssh-host-trust.md)
 │   ├── multiplexer_switch_probe.yml  # live Zellij sessions of projects defer the switch to tmux; sets remo_switch_deferred (033)
 │   ├── multiplexer_switch_deferred.yml  # the deferral warning, included only when deferred
 │   └── resolve_devcontainer_runtime.yml  # `auto` → effective runtime: explicit > marker > legacy CLI > nested-overlayfs > deacon (026)
