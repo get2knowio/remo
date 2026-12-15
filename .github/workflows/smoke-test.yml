@@ -224,6 +224,42 @@ jobs:
           fi
           echo "ec2 snapshot delete: PASS"
 
+      # DIAGNOSTIC (temporary branch, not for merge): why does the SSM agent
+      # disconnect a few minutes after launch? Collect snap/agent/apt/reboot
+      # history from the instance once SSM is reachable again, pass or fail.
+      - name: Diagnose SSM agent disconnects
+        if: always()
+        run: |
+          REGION=us-west-2
+          ID=$(aws ec2 describe-instances --region "$REGION" \
+            --filters "Name=tag:Name,Values=remo-$INSTANCE_NAME" "Name=instance-state-name,Values=pending,running" \
+            --query 'Reservations[0].Instances[0].InstanceId' --output text)
+          echo "instance: $ID"
+          [ -n "$ID" ] && [ "$ID" != None ] || { echo "no live instance"; exit 0; }
+          aws ec2 describe-instances --region "$REGION" --instance-ids "$ID" \
+            --query 'Reservations[0].Instances[0].[ImageId,LaunchTime]' --output text
+          SSH=(ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=60 -o BatchMode=yes
+               -o "ProxyCommand=aws ssm start-session --region $REGION --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p"
+               -i ~/.ssh/id_rsa "ubuntu@$ID")
+          for attempt in $(seq 1 30); do
+            "${SSH[@]}" true 2>/dev/null && break
+            echo "waiting for SSM ($attempt/30)"; sleep 20
+          done
+          "${SSH[@]}" 'bash -s' <<'EOS' || true
+          set -x
+          date -u; uptime -s; last -x reboot shutdown | head
+          snap list amazon-ssm-agent snapd core22 core24 2>&1
+          snap changes 2>&1
+          for c in $(snap changes 2>/dev/null | awk 'NR>1 && /amazon-ssm-agent|snapd|core/ {print $1}'); do snap tasks "$c" 2>&1 | head -40; done
+          sudo journalctl -b -o short-iso --no-pager -u snapd -u 'snap.amazon-ssm-agent.amazon-ssm-agent.service' | grep -i -E 'refresh|restart|stopp|start|auto-connect|seeded|exit' | head -80
+          sudo journalctl -b -o short-iso --no-pager | grep -i -E 'needrestart|Restarting|amazon-ssm-agent.*(Stopp|Start)|reboot' | head -60
+          sudo tail -n 60 /var/log/apt/history.log
+          ls -la /run/reboot-required* 2>&1; cat /run/reboot-required.pkgs 2>&1
+          sudo cat /etc/needrestart/conf.d/* 2>/dev/null; dpkg -l needrestart unattended-upgrades 2>&1 | tail -2
+          sudo journalctl -b -o short-iso --no-pager -u unattended-upgrades -u apt-daily.service -u apt-daily-upgrade.service | tail -30
+          sudo tail -n 80 /var/snap/amazon-ssm-agent/common/amazon-ssm-agent.log 2>/dev/null || sudo tail -n 80 /var/log/amazon/ssm/amazon-ssm-agent.log
+          EOS
+
       - name: Teardown
         if: always()
         timeout-minutes: 15
