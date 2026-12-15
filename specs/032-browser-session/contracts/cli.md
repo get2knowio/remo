@@ -1,0 +1,29 @@
+# Contract: `remo ide` (slice 2, design)
+
+Implements FR-001 to FR-007. Not built in slice 1; this records the shape
+slice 2 implements and tests.
+
+    remo ide [HOST] [-p PROJECT] [--no-open] [--port N]
+    remo ide HOST --stop
+    remo ide HOST --logout
+
+- HOST and PROJECT resolve as for `remo shell` (registry, `remo projects`),
+  with the same pre-connect steps (host trust, SSM proxy, start on demand).
+- One host call, `remo-host ide open --project NAME --json`
+  ([remo-host-protocol.md](remo-host-protocol.md)), then the forward
+  `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:<port>:<door socket>`
+  built by `build_ssh_base_cmd` (research R12).
+- The browser is opened on `http://<label>.<host id>.localhost:<port>/_remo/login?s=<secret>`;
+  the terminal shows the address without the login path. The secret is
+  never printed, logged or written to disk (FR-012). `--no-open` mints
+  nothing.
+- The command stays in the foreground until Ctrl-C, which closes the
+  forward only (FR-005).
+- `--stop` runs `remo-host ide stop`; `--logout` runs `remo-host ide logout`.
+- Errors (all from `core/errors.py`, one exit boundary): no marker
+  (`PreconditionError`, naming `touch <dir>/.remo-ide`); reference CLI
+  runtime (`PreconditionError`, naming `--devcontainer-runtime deacon`);
+  forward refused (`OperationFailedError`, naming
+  `AllowStreamLocalForwarding`); `ide` capability missing
+  (`PreconditionError`, naming `remo <provider> configure`); no local
+  browser (prints the address, exit 0).

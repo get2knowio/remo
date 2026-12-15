@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-03
 
-**Status**: Draft (rewritten 2026-12-05)
+**Status**: Draft (rewritten 2026-12-05; reconciled and owner questions answered 2026-12-15)
 
 **Input**: User description: "Remo browser IDE: build it session-first, so the browser shows the project's real remo session through one front door per host, with the editor added second and 'a new dev container' as its own command." (Approved direction, owner decision of 2026-12-03.) Revised by the owner's decisions of 2026-12-05: remo switches from Zellij to tmux and a project's session holds several terminals (spec [033-tmux-terminals](../033-tmux-terminals/spec.md)); there is no separate plain browser view, because "I can hide the side bars and maximize the terminal window in the web ide and get essentially the same thing".
 
@@ -118,7 +118,10 @@ Read in the code on `main` (commit 79e9f41) unless marked as spec 033:
   `remo-host capabilities --json` advertises the operations a host supports.
 - **Downloaded binaries.** The `deacon` role downloads a pinned release tarball
   with `get_url` and **does not check a digest** (issue #306). This feature's
-  downloads must not follow that precedent (FR-060).
+  downloads must not follow that precedent (FR-060). *(Amended 2026-12-15,
+  reconciliation: #306 is closed; `roles/deacon` and `roles/tmux` now refuse a
+  download without a committed SHA-256 or with a different one, and this
+  feature follows that pattern.)*
 - **Existing command names.** `remo` has `shell`, `resume`, `cp`, `add`,
   `remove`, `configure`, `local`, `projects`, `web` (the deprecated console),
   `connector`, `providers`, `self-update`, `completion` and one group per
@@ -282,11 +285,144 @@ the engine socket.
   a plain view is added only if a component remo already ships provides it at
   no extra cost.
 
+### Session 2026-12-15 (reconciliation with shipped work)
+
+This spec was drafted on 2026-12-05. Specs 033 (all three slices), 034 and 035
+were planned and built after it. Every claim in **How remo works**,
+**Dependencies** and **Assumptions** was checked against the code on `main`
+at `bc1c32a` (2026-12-15). Superseded clauses are amended in place below and
+marked *(Amended 2026-12-15, reconciliation)*; nothing is deleted.
+Requirements this section does not name keep their original force.
+
+**What shipped underneath**
+
+| Change | Where | Effect on this spec |
+| --- | --- | --- |
+| `remo-term` with every verb this spec uses, including `attach N --bare` (status row off) | `ansible/roles/tmux/templates/remo-term.sh.j2` (`cmd_attach`, `attach_viewer`); contract `specs/033-tmux-terminals/contracts/remo-term.md` | FR-040 and FR-046 need nothing new from spec 033: editor viewers run `remo-term attach N --bare`. |
+| remo's container tools at `~/.local/share/remo/container-tools/<release>/`, mounted read-only at `/opt/remo` by Deacon when it creates a container, else streamed by tar into `/tmp/remo-tools/<release>/` | `remo-lib.sh.j2` (`remo_tools_dir`, `_remo_container_script`, `remo_container_tools_stream`); `remo-session-shell.sh.j2` (`_up_mount`); spec 033 research R4 | The reference Dev Containers CLI 0.92.0 rejects `--mount …,readonly`, so only Deacon can add a read-only mount. Ruling 3. |
+| The stop rule with "no exec session" and "no terminal" conditions | `remo-lib.sh.j2` `remo_stop_rule_check`, `remo_sess_has_exec_sessions` | FR-050 holds as written: a running editor is an exec session, so the container stays up while it runs. |
+| Workspace trust: every runtime call goes through `remo_prepare_runtime` (Deacon with remo's own user-data folder and its native trust check; the reference CLI only for an approved workspace) | `remo-lib.sh.j2:35`; `docs/workspace-trust.md`; spec 035 | Ruling 4: the editor's launcher uses the same gate. |
+| A typed EOF rule: an unanswered prompt never consents | `core/output.confirm`; spec 035 FR-002 | Ruling 5 (FR-020). |
+| Deacon's download is verified against a committed SHA-256 (issue #306 closed) | `ansible/roles/deacon/tasks/main.yml` (pinned checksum); spec 035 | The "must not follow that precedent" sentence is now history; FR-060 matches the shared pattern (`roles/tmux`, `roles/deacon`). |
+| Project names may hold spaces and most characters (not control characters, `/` or a leading `.`) | `remo-lib.sh.j2` `validate_project_name`; spec 033 contract amendment of 2026-12-06 | Ruling 6: a project's loopback host name cannot be its name. |
+| `remo projects`, terminal counts, `host-info` `multiplexer=tmux` and `terminal_selection=1` | `providers/projects.py`, `models/host_info.py`, `remo-host.sh.j2`; specs 030 and 033 | FR-001 lists enabled projects through the host's project index; FR-002's "switched to tmux" is `HostInfo.multiplexer == "tmux"`. |
+| SSH host trust for every connection remo makes, including cloud host-key bootstrap | `core/ssh.build_ssh_base_cmd`; #320, #324 | `remo ide` builds its forward with the same builder, so it inherits host-key checking; no new trust path. |
+| Release readiness: planned capabilities are kept apart from current ones in the README | spec 034 FR-004 | The README keeps saying `remo ide` is planned until the slice that ships the command (plan, Delivery). |
+
+**Rulings** (editorial; none changes the architecture the owner approved)
+
+1. **FR-040, FR-046.** Spec 033 shipped the verbs; the extension uses
+   `remo-term list`, `new`, `attach N --bare`, `end N` and `busy N` exactly as
+   the remo-term contract defines them, and reads only `list` lines matching
+   that contract's pattern.
+2. **How remo works, "Downloaded binaries".** Amended below: Deacon is now
+   verified, and this feature's downloads follow the same pattern.
+3. **FR-021, FR-031 (new), User Story 4 scenario 6.** FR-031 was referenced
+   but never written; it is added below. The editor's own folder is given to
+   the container read-only by `<runtime> up --mount …,readonly`, which only
+   Deacon accepts (spec 033 R4). With the reference runtime, `remo ide` refuses
+   with a typed error that names the reason and the runtime switch; terminals
+   over ssh are unaffected. A writable shared editor folder is not acceptable
+   (one container could plant code in every project's editor). A per-container
+   copy for the reference runtime is follow-up work (tasks.md, Deferred). The
+   mounts are added by every `up` that can create or recreate an enabled
+   project's container, including a rebuild started by `remo shell`, so a
+   rebuild never drops them.
+4. **FR-024 (amended).** Every `up` and `exec` the editor's launcher runs goes
+   through `remo_prepare_runtime`: the spec 035 workspace-trust gate applies to
+   the editor exactly as to a terminal.
+5. **FR-020 (amended).** The marker prompt uses remo's shared confirmation:
+   end of input is "no", and only `--yes` or an answer creates the marker.
+6. **FR-016 (amended).** The loopback host name of a project is derived, not
+   its name: `p<12 lowercase hex of SHA-256 of the project name>.<host id>.localhost`,
+   where the host id (`h<10 lowercase hex>`) is drawn at random by the door
+   on its first start and kept on the host, so every workstation sees the
+   same one whatever it calls the host. The door keeps the reverse map;
+   nothing from a Host header becomes a path.
+7. **FR-019 (amended, design detail of the owner's OQ-3 decision).** A check
+   made by the helper before Caddy connects to a path in a folder the
+   container can write is a race a hostile container can win (it swaps the
+   socket for a link between the check and the connect). The launcher therefore
+   *adopts* the editor's socket: after `lstat` shows a socket owned by the
+   remo user and not a link, it renames it (rename never follows a link) into
+   a host-only 0700 folder the container cannot see; Caddy connects only there,
+   and the helper repeats the `lstat` check on every request. **Tested**
+   (2026-12-15, code-server 4.150.0 on x86_64 Linux): code-server kept serving
+   (HTTP 200) through its socket after the file was renamed to another folder.
+8. **Evidence, deacon settings fragment.** Spec 033 adds its mount with `up
+   --mount` rather than a configuration fragment, which sidesteps the Deacon
+   0.5.0 `exec --workspace-folder` problem with `~/.deacon/settings.json`. This
+   feature does the same; no fragment and no `--merge-config` are used.
+   Validation item 2 is amended accordingly.
+9. **Versions.** code-server's current release is 4.150.0 (2026-12-15; the
+   explorations used 4.146.0); Caddy 2.11.9 is still current. The pinned
+   SHA-256 values must be computed from the GitHub release assets; that is a
+   task of its own (tasks.md), and the installer refuses to run while any pin is
+   unset.
+
+**Dependencies still verified good** (2026-12-15, `main` at `bc1c32a`):
+`core/host_access.py` (`SshAccess.supports_tunnels()` true, `LocalAccess`
+false); `core/ssh.shell_connect` `-L` handling; `descriptor.connection.pre_connect_hook`
+and `proxy_hook` (EC2); `core/ssh.probe_host_tools` and `HostInfo`;
+`remo-host capabilities --json` (protocol 1, additive operations);
+`remo_stop_rule_check` and the keep-running markers; `remo-term` exit statuses
+(0, 1, 2, 3, 4, 5, 6); `docs/web-session-interface.md` and `README.md` still
+announce `remo ide` as planned; no `ide` or `open` command exists
+(`cli/main.py`); nothing of this feature is built yet (no `code-server`,
+`caddy` or `.remo-ide` anywhere outside this spec).
+
+### Session 2026-12-15 (owner decisions)
+
+- **OQ-2 (local hosts)**: accepted as recommended. A loopback (127.0.0.1) door
+  on Linux and macOS local hosts, with a loopback port published by the
+  container on macOS, behind the door. A local host reached over ssh from
+  another workstation uses the socket as any remote host does.
+- **OQ-7 (editor)**: accepted as recommended. code-server with Open VSX,
+  pinned per architecture with SHA-256 committed.
+- **OQ-3 (proxy)**: Caddy (pinned with digests, FR-060) as the door, plus a
+  small remo-owned helper called through Caddy's `forward_auth` for the two
+  checks static Caddy cannot do: the single-use, 120-second login link
+  (FR-012) and refusing anything in a project's socket folder that is not a
+  socket, including symbolic links (FR-019). A gate in front of code-server is
+  required regardless: code-server's own password would live inside the
+  container; it has no one-time link; one door routes many containers with
+  per-project origins (FR-016); and the socket-folder check must run on the
+  host.
+
+### Session 2026-12-15 (clarify, answers chosen by the pipeline)
+
+The owner was not available interactively; each answer is the recommended
+option, encoded below.
+
+- Q: How does a browser log in when `remo ide` runs with `--no-open`? → A: No
+  login link is minted with `--no-open`; the printed address (never a
+  secret) works only in a browser that already holds that project's door
+  cookie, and the command says so. (FR-005, FR-012)
+- Q: Does one browser login open every project on the host, or does each
+  project need its own? → A: Each project origin gets its own cookie, from
+  its own login link minted by a `remo ide -p PROJECT` run; a cookie for one
+  project never opens another (FR-016). The door, the forward and the host
+  login are shared. (User Story 1 scenario 3, FR-013, FR-017)
+- Q: Is the editor for a project without a dev container part of this
+  feature? → A: Yes: it runs on the host as the remo user, from the host's
+  editor folder, on a socket in the project's socket folder, behind the same
+  door, with the host-side terminals of spec 033; nothing is mounted. (Edge
+  Cases, FR-021)
+- Q: Should remo cap the number of editors running at once on a host? → A:
+  No cap beyond one editor per project; the idle stop (FR-052) and
+  `remo ide HOST --stop` bound the cost, and `remo ide` prints how many
+  editors are running on the host. (FR-052, SC-009)
+- Q: How long does the editor wait with no browser connected before it
+  stops? → A: 30 minutes (code-server's idle timeout, 1800 seconds). (FR-052)
+
 ## Open Questions for the Owner
 
 The spec is written with each recommendation in place; `/speckit-clarify`
 records the answers. Closed: OQ-1 (answered by spec 033), OQ-4 and OQ-5 (no
-Zellij), OQ-6 (no plain browser view, decided 2026-12-05).
+Zellij), OQ-6 (no plain browser view, decided 2026-12-05). *(Amended
+2026-12-15: OQ-2, OQ-3 and OQ-7 are answered by the owner; see Clarifications,
+Session 2026-12-15 (owner decisions). The text below is kept as the record of
+what was asked.)*
 
 - **OQ-2: Local hosts.** On a local host there is no ssh connection to carry
   the browser to a unix socket, and a browser cannot open a unix socket
@@ -345,7 +481,9 @@ works.
 3. **Given** a second enabled project on the same host, **When** the person
    opens it, **Then** it uses the same door and the same browser login, and a
    second editor runs in that project's container; nothing new listens on the
-   network.
+   network. *(Clarified 2026-12-15: "the same browser login" means the same
+   door and forward; the second project's origin gets its own cookie from the
+   login link of its own `remo ide` run, FR-016.)*
 4. **Given** the person closes the browser and stops the command, **Then** no
    terminal ends; the editor keeps running until its idle timeout (FR-052).
 5. **Given** the browser is reloaded, **Then** the editor comes back with its
@@ -593,7 +731,7 @@ borrowed machine.
 - **Projects without a dev container.** The editor would run on the host as the
   remo user, on a socket in the project's socket folder, with the host-side
   terminals of spec 033 (**Inferred**). Its language tooling is then the
-  host's.
+  host's. *(Clarified 2026-12-15: in scope; see FR-021.)*
 - **The dev container fails to start**: `remo ide` shows the runtime's error and
   the log location, and starts nothing else.
 - **No container engine running**: as `remo shell`, `remo ide` says how to start
@@ -646,6 +784,9 @@ borrowed machine.
   the address without the secret.
 - **FR-005**: `remo ide` MUST keep the forward open in the foreground until
   interrupted, saying so, and MUST support `--no-open` and `--port PORT`.
+  *(Clarified 2026-12-15: with `--no-open` no login link is minted; the
+  printed address opens the editor only in a browser that already holds that
+  project's cookie, and the command says so.)*
 - **FR-006**: `remo ide HOST --stop` MUST stop the door and every editor on that
   host and nothing else; `remo ide HOST --logout` MUST invalidate every door
   cookie issued on that host.
@@ -659,7 +800,9 @@ borrowed machine.
 
 - **FR-010**: On every remote host the door MUST listen only on a unix socket,
   never on a TCP port. On a local host it MUST listen only on a loopback port
-  (127.0.0.1) (OQ-2).
+  (127.0.0.1) (OQ-2). *(Amended 2026-12-15: OQ-2 answered as recommended; on
+  a local macOS host the editor publishes a loopback port from the container,
+  reached only through the door.)*
 - **FR-011**: The door's socket MUST be mode 0600, owned by the remo user, in a
   folder of mode 0700 owned by the remo user, under the remo user's home. The
   door MUST refuse to start if the folder exists with another owner or wider
@@ -681,7 +824,10 @@ borrowed machine.
   item 6), with its own cookie scope, so script served by one project's editor
   cannot use another project's routes. The door MUST reject every websocket
   upgrade, and every request that changes state, whose `Origin` is not exactly
-  that project's own origin.
+  that project's own origin. *(Amended 2026-12-15, reconciliation ruling 6:
+  the label is derived, `p<12 hex of SHA-256 of the project name>`, because a
+  project name may hold characters a host name cannot; the host id is a
+  random value the door keeps on the host.)*
 - **FR-017**: The door's routes MUST be only: the login path, an index of the
   host's enabled projects, and each enabled project's editor. Pages MUST be
   framable only by their own origin.
@@ -695,7 +841,12 @@ borrowed machine.
   project's socket folder, and MUST NOT follow a symbolic link or connect to
   anything there that is not a socket (the folder is writable from inside the
   container). The door MUST log each refused request (status and path, never a
-  secret or cookie) to a file readable only by the remo user.
+  secret or cookie) to a file readable only by the remo user. *(Amended
+  2026-12-15, reconciliation ruling 7, implementing the owner's OQ-3 decision:
+  the launcher adopts the editor's socket by renaming it, after an `lstat`
+  check, into a host-only 0700 folder; the door connects only to the adopted
+  socket, and the helper refuses any request whose adopted path is not a
+  socket owned by the remo user or is a link.)*
 
 **The editor**
 
@@ -703,11 +854,17 @@ borrowed machine.
   `<project>/.remo-ide`; `remo ide` MUST ask before creating it, accept
   `--yes`, and otherwise refuse with the enabling command. remo SHOULD add the
   marker's name to the repository's local exclude file. A host-wide switch is a
-  later change.
+  later change. *(Amended 2026-12-15, reconciliation ruling 5: the question
+  uses remo's shared confirmation, so end of input is "no" (spec 035 FR-002).)*
 - **FR-021**: The editor MUST run inside the project's dev container, as the
   container's user, from the read-only editor folder, listening only on a unix
   socket (mode 0600) in the project's socket folder, with its own login off
-  (the socket's permissions and the door are the gate).
+  (the socket's permissions and the door are the gate). *(Clarified
+  2026-12-15: a project without a dev container is in scope; its editor runs
+  on the host as the remo user from the host's editor folder, on a socket in
+  the project's socket folder, behind the same door, with nothing mounted.
+  The container's user MUST have the remo user's uid, since the door reaches a
+  0600 socket; `remo ide` refuses otherwise, naming the reason.)*
 - **FR-022**: Nothing in the project's files or image may change to bring the
   editor in.
 - **FR-023**: The editor's settings MUST be injected by remo, not taken from the
@@ -720,7 +877,23 @@ borrowed machine.
   container cannot plant an extension in another).
 - **FR-024**: Neither the door nor the editor may call the container engine.
   The only container access from the host is the devcontainer runtime's `exec`
-  with fixed arguments.
+  with fixed arguments. *(Amended 2026-12-15, reconciliation ruling 4: every
+  `up` and `exec` the launcher runs goes through `remo_prepare_runtime`, so
+  the workspace-trust gate of spec 035 applies to the editor.)*
+
+**The container's mounts** *(added 2026-12-15, reconciliation ruling 3: FR-003
+and User Story 4 referred to FR-031, which had not been written)*
+
+- **FR-031**: For a project with the marker, remo MUST add exactly these
+  mounts, and only when it creates or recreates the container (`up` with
+  `--mount`, never a configuration file of the project): spec 033's read-only
+  tools folder; the read-only editor folder of the pinned code-server version;
+  the project's own socket folder (read-write); and the project's own
+  editor-data folder (read-write). Every `up` remo runs that can create or
+  recreate that project's container MUST add them, so a rebuild through
+  `remo shell` keeps them. A runtime that cannot add a read-only mount (the
+  reference Dev Containers CLI 0.92.0) MUST be refused by `remo ide` with a
+  typed error naming the reason and the runtime switch.
 
 **The terminal panel (the editor extension)**
 
@@ -760,6 +933,8 @@ borrowed machine.
 - **FR-052**: The editor MUST stop after an idle time with no browser connected
   (code-server's idle timeout; 30 minutes unless the plan finds a reason
   otherwise), so an editor nobody looks at does not keep the container up.
+  *(Clarified 2026-12-15: 30 minutes, 1800 seconds; no cap on the number of
+  editors beyond one per project; `remo ide` prints how many run on the host.)*
 
 **Installing the parts**
 
@@ -865,7 +1040,9 @@ back to the owner before implementation goes further.
    including EC2 through its proxy command.
 2. code-server inside the dev container from the read-only folder, on x64 and
    arm64, through `deacon exec`, with the fragment passed on the command line;
-   repeat the deacon 0.5.0 `exec --workspace-folder` check.
+   repeat the deacon 0.5.0 `exec --workspace-folder` check. *(Amended
+   2026-12-15, reconciliation ruling 8: with the mounts added by `up --mount`,
+   not a fragment.)*
 3. Every editor-extension behaviour of User Story 2, with tmux behind
    `remo-term` (the explorations ran them with zmx), including clicking the
    trash icon itself and the busy confirmation (designed, not built).
@@ -892,12 +1069,14 @@ back to the owner before implementation goes further.
 
 - **Spec 033** must ship first: terminals, `remo-term`, the stop rule, the tool
   mount.
-- **code-server 4.146.0** (MIT, Open VSX), pinned per architecture with its
+- **code-server 4.146.0** (MIT, Open VSX) *(Amended 2026-12-15: 4.150.0 is
+  current; chosen by the owner, OQ-7)*, pinned per architecture with its
   SHA-256 committed (the exploration's download matched GitHub's asset digest,
   **Tested**). Needs glibc 2.28 or later (**Read**). About 1.2 GiB per open
   editor (**Tested**).
 - **The proxy.** Caddy 2.11.9 worked (**Tested**), installed pinned with its
-  digests (FR-060). Alternatives, not tested: the distribution's nginx package
+  digests (FR-060). *(Amended 2026-12-15: chosen by the owner (OQ-3), with a
+  remo-owned helper behind `forward_auth` for FR-012 and FR-019.)* Alternatives, not tested: the distribution's nginx package
   (signed by the distribution, but a different configuration per distribution
   and a separate install on macOS); a purpose-built door shipped with remo's
   host scripts (smallest, but remo would own security-critical code). A static

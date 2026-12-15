@@ -219,6 +219,27 @@ def test_busy_and_idle_both_outcomes(term: Term) -> None:
     assert term.lines() == []
 
 
+def test_busy_print_names_the_foreground_program_only_when_busy(term: Term) -> None:
+    """Spec 032 FR-044: the editor asks "End terminal N (PROGRAM) everywhere?".
+    ``busy N --print`` writes the program's name (filtered like a terminal
+    name) only when the answer is "busy"; at a prompt it prints nothing and
+    exits 1; a bad option is a usage error; an unknown terminal is 4."""
+    assert term.run("new").stdout.strip() == "1"
+    term.wait_shell(1)
+    idle = term.run("busy", "1", "--print")
+    assert idle.returncode == 1 and idle.stdout == ""
+    assert term.run("new", "--", "sleep 100").stdout.strip() == "2"
+    wait_for(lambda: term.run("busy", "2").returncode == 0, what="terminal 2 to run its command")
+    busy = term.run("busy", "2", "--print")
+    assert busy.returncode == 0
+    assert busy.stdout.splitlines() == ["sleep"]
+    assert re.fullmatch(r"[A-Za-z0-9._-]{1,32}\n", busy.stdout)
+    assert term.run("busy", "2", "--name").returncode == 2
+    assert term.run("busy", "9", "--print").returncode == 4
+    assert term.run("end", "1").returncode == 0
+    assert term.run("end", "2").returncode == 0
+
+
 def test_idle_is_yes_only_when_the_server_is_certainly_gone(term: Term) -> None:
     """FR-040: only "no terminal exists" may stop a container. A socket nobody
     listens on is no server (0); a socket that cannot be reached for any other

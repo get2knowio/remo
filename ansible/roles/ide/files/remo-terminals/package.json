@@ -1,0 +1,26 @@
+{
+  "name": "remo-terminals",
+  "displayName": "remo terminals",
+  "description": "The terminal panel is the project's remo session: one native terminal per session terminal (spec 032).",
+  "version": "1.0.0",
+  "publisher": "remo",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onTerminalProfile:remo.sessionTerminal"
+  ],
+  "contributes": {
+    "terminal": {
+      "profiles": [
+        {
+          "id": "remo.sessionTerminal",
+          "title": "remo terminal"
+        }
+      ]
+    }
+  }
+}

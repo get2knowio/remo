@@ -1,0 +1,38 @@
+---
+# The browser editor's host parts (spec 032, contracts/ide-artifacts.md):
+# code-server and Caddy at pinned versions, each download checked against the
+# SHA-256 below BEFORE it is unpacked (FR-060), each version in its own folder
+# (FR-061); the door helper and the packed terminals extension.
+#
+# Slice 1 ships this role without including it in any play: the pins are not
+# set yet (tasks.md T040). The role refuses to run while any pin is not 64
+# lowercase hex characters, and tests/unit/test_ide_pins.py fails if any play
+# or role includes `ide` while a placeholder remains. Never replace
+# verification with a skip.
+
+ide_code_server_version: "4.150.0"
+ide_caddy_version: "2.11.9"
+
+ide_digest_placeholder: "IDE-DIGEST-NOT-SET-SEE-TASKS-T040"
+
+# The SHA-256 of each release asset, computed from the downloaded file and
+# compared with upstream's own published digest before it is committed.
+ide_sha256:
+  code-server:
+    "4.150.0":
+      x86_64: "IDE-DIGEST-NOT-SET-SEE-TASKS-T040"
+      aarch64: "IDE-DIGEST-NOT-SET-SEE-TASKS-T040"
+  caddy:
+    "2.11.9":
+      x86_64: "IDE-DIGEST-NOT-SET-SEE-TASKS-T040"
+      aarch64: "IDE-DIGEST-NOT-SET-SEE-TASKS-T040"
+
+# Assets: <base>/v<version>/code-server-<version>-linux-<amd64|arm64>.tar.gz
+# and <base>/v<version>/caddy_<version>_linux_<amd64|arm64>.tar.gz.
+ide_code_server_download_base: "https://github.com/coder/code-server/releases/download"
+ide_caddy_download_base: "https://github.com/caddyserver/caddy/releases/download"
+
+# The account's home. Remote hosts: /home/<remo_user>; the local machine sets
+# remo_scripts_home (ansible/local_setup.yml).
+ide_home: "{{ remo_scripts_home | default('/home/' ~ (remo_user | default('remo'))) }}"
+ide_root: "{{ ide_home }}/.local/share/remo/ide"
