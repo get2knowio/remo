@@ -78,6 +78,11 @@ jobs:
       - name: Ruff check
         run: uv run --no-sync ruff check plugins/hetzner/src
 
+      # Covers the plugin's tests too; a formatting drift is a diff nobody
+      # reviewed, so it fails here rather than accumulating.
+      - name: Ruff format check
+        run: uv run --no-sync ruff format --check plugins/hetzner
+
       - name: Mypy check
         run: uv run --no-sync mypy plugins/hetzner/src
 
@@ -112,6 +117,11 @@ jobs:
 
       - name: Ruff check
         run: uv run --no-sync ruff check plugins/ec2/src
+
+      # Covers the plugin's tests too; a formatting drift is a diff nobody
+      # reviewed, so it fails here rather than accumulating.
+      - name: Ruff format check
+        run: uv run --no-sync ruff format --check plugins/ec2
 
       - name: Mypy check
         run: uv run --no-sync mypy plugins/ec2/src
