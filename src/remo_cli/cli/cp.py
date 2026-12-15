@@ -58,6 +58,14 @@ def cp(recursive: bool, progress: bool, args: tuple[str, ...]) -> None:
     \b
     Upload:   remo cp ./file.txt :/tmp/
     Download: remo cp :/var/log/app.log ./
+    Folder:   remo cp -r ./site :/srv/      (creates /srv/site)
+              remo cp -r ./site/ :/srv/     (copies the contents of site)
+
+    \b
+    A directory needs -r in both directions; without it the directory is
+    refused by name and the exit status is non-zero (an upload then copies
+    nothing; a download still copies the plain files named alongside).
+    File modes and times are kept; ownership is not.
     """
     # --- Phase 1: Validate positional args (need at least 2) ---
     if len(args) < 2:
@@ -152,6 +160,7 @@ def cp(recursive: bool, progress: bool, args: tuple[str, ...]) -> None:
             dest=f"{ssh_target}:{dest_path}",
             recursive=recursive,
             progress=progress,
+            host_label=host.name,
         )
     else:
         print_info(f"Downloading from {host.type}: {host.name}...")
@@ -163,6 +172,7 @@ def cp(recursive: bool, progress: bool, args: tuple[str, ...]) -> None:
             dest=dest_path,
             recursive=recursive,
             progress=progress,
+            host_label=host.name,
         )
 
     if rc != 0:

@@ -8,6 +8,7 @@ so any drift in the SSH path (FR-007, SC-006) fails here.
 
 from __future__ import annotations
 
+import subprocess
 import termios
 from unittest.mock import MagicMock
 
@@ -63,6 +64,16 @@ CASES = {
 
 PL = "~/.local/bin/project-launch --project A"
 
+#: Deliberate pin change (spec 037 FR-001..FR-003): a session that forwards
+#: ports drops the multiplex block and turns off any connection sharing the
+#: user's ssh_config enables (it must own its forwards), fails on a forward
+#: that cannot bind, and binds the local end to loopback explicitly.
+TUNNEL = [
+    "-o", "ControlPath=none",
+    "-o", "ExitOnForwardFailure=yes",
+    "-L", "127.0.0.1:8080:localhost:80",
+]
+
 
 @pytest.fixture(params=sorted(CASES))
 def case(request):
@@ -80,6 +91,8 @@ def run(mocker, monkeypatch):
     mocker.patch("remo_cli.core.ssh.sys.stdin", MagicMock(fileno=lambda: 0))
     mocker.patch("remo_cli.core.ssh.reset_terminal")
     mocker.patch("remo_cli.core.ssh.shutil.which", return_value=None)
+    # The local-port pre-check binds a real socket; it has its own tests.
+    mocker.patch("remo_cli.core.ssh.check_local_port")
     return mocker.patch("remo_cli.core.ssh.subprocess.run")
 
 
@@ -120,7 +133,7 @@ class TestShellConnectArgv:
         _, host, opts, target = case
         _connect(host, tunnels=["8080:80"], menu_command=True)
         assert run.call_args.args[0] == [
-            "ssh", *MUX, *opts, "-L", "8080:localhost:80", "-tt", target, SSH_MENU_COMMAND,
+            "ssh", *opts, *TUNNEL, "-tt", target, SSH_MENU_COMMAND,
         ]
 
     def test_menu_command_never_changes_project_paths(self, run, case):
@@ -135,7 +148,7 @@ class TestShellConnectArgv:
         assert "-tt" not in run.call_args.args[0]
         _connect(host, project="A", tunnels=["8080:80"], menu_command=True)
         assert run.call_args.args[0] == [
-            "ssh", *MUX, *opts, "-L", "8080:localhost:80", "-tt", target, PL,
+            "ssh", *opts, *TUNNEL, "-tt", target, PL,
         ]
 
     def test_project(self, run, case):
@@ -178,7 +191,7 @@ class TestShellConnectArgv:
         _, host, opts, target = case
         _connect(host, tunnels=["8080:80"], project="A")
         assert run.call_args.args[0] == [
-            "ssh", *MUX, *opts, "-L", "8080:localhost:80", "-tt", target, PL,
+            "ssh", *opts, *TUNNEL, "-tt", target, PL,
         ]
 
 
@@ -232,10 +245,17 @@ class TestResumeArgv:
         from remo_cli.core import resume
 
         prefix = ["ssh", "-o", "BatchMode=yes", *MUX, *opts, target]
+        warm = mocker.patch(
+            "remo_cli.core.resume.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, b"", b""),
+        )
         lookup = mocker.patch("remo_cli.core.resume.lookup_tab", return_value=None)
         listing = mocker.patch("remo_cli.core.resume.list_sessions", return_value=[])
         resume.run_lookup(host, "k" * 32)
         resume.is_project_live(host, "A")
+        # Spec 037 (#246): the lookup's connection is made first over the
+        # same multiplexed prefix, under its own budget.
+        assert warm.call_args.args[0] == [*prefix, "true"]
         assert lookup.call_args.args[0] == prefix
         assert listing.call_args.args[0] == prefix
 

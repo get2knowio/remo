@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 from datetime import UTC, datetime
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,6 +18,8 @@ from remo_cli.core.remo_host_client import (
     ZellijState,
 )
 from remo_cli.core.resume import (
+    CONNECT_TIMEOUT_S,
+    LOOKUP_TIMEOUT_S,
     ResumeReason,
     decide_resume,
     is_project_live,
@@ -208,6 +212,13 @@ def host():
 class TestRunLookup:
     KEY = "0" * 32
 
+    @pytest.fixture(autouse=True)
+    def warm_ok(self, mocker):
+        """The connection warm-up (spec 037) succeeds unless a test says otherwise."""
+        return mocker.patch(
+            "remo_cli.core.resume.subprocess.run", return_value=MagicMock(returncode=0)
+        )
+
     def test_budget_and_batchmode(self, mocker, host):
         base = ["ssh", "-o", "ControlMaster=auto", "remo@1.2.3.4"]
         build = mocker.patch("remo_cli.core.ssh.build_ssh_base_cmd", return_value=base)
@@ -216,7 +227,8 @@ class TestRunLookup:
 
         assert run_lookup(host, self.KEY) == (found, "ok")
 
-        build.assert_called_once_with(host, multiplex=True)
+        # Once for the warm-up, once for the lookup — the same prefix.
+        assert build.call_args_list == [mocker.call(host, multiplex=True)] * 2
         prefix = lookup.call_args.args[0]
         assert prefix[0] == "ssh"
         assert prefix[1:3] == ["-o", "BatchMode=yes"]
@@ -244,6 +256,80 @@ class TestRunLookup:
         mocker.patch("remo_cli.core.ssh.build_ssh_base_cmd", return_value=["ssh", "t"])
         mocker.patch("remo_cli.core.resume.lookup_tab", side_effect=exc)
         assert run_lookup(host, self.KEY) == (None, "failed")
+
+
+class TestWarmConnection:
+    """Spec 037 (#246): the connection is made under its own 30 s budget
+    before the 5 s lookup, which then reuses the multiplexed master."""
+
+    KEY = "0" * 32
+
+    def test_warm_up_precedes_the_lookup_with_its_own_budget(self, mocker, host):
+        base = ["ssh", "-o", "ControlMaster=auto", "remo@1.2.3.4"]
+        mocker.patch("remo_cli.core.ssh.build_ssh_base_cmd", return_value=base)
+        order: list[str] = []
+        run = mocker.patch(
+            "remo_cli.core.resume.subprocess.run",
+            side_effect=lambda *a, **k: order.append("warm") or MagicMock(returncode=0),
+        )
+        found = hit(ZellijState.ACTIVE)
+        lookup = mocker.patch(
+            "remo_cli.core.resume.lookup_tab",
+            side_effect=lambda *a, **k: order.append("lookup") or found,
+        )
+
+        assert run_lookup(host, self.KEY) == (found, "ok")
+        assert order == ["warm", "lookup"]
+        argv = run.call_args.args[0]
+        assert argv == [*lookup.call_args.args[0], "true"]
+        assert run.call_args.kwargs["timeout"] == CONNECT_TIMEOUT_S == 30.0
+        assert run.call_args.kwargs["stdin"] == subprocess.DEVNULL
+        assert run.call_args.kwargs["capture_output"] is True
+        assert lookup.call_args.kwargs["timeout"] == LOOKUP_TIMEOUT_S == 5.0
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [
+            MagicMock(returncode=255),
+            MagicMock(returncode=1),
+            subprocess.TimeoutExpired(["ssh"], 30),
+            OSError("ssh: not found"),
+        ],
+    )
+    def test_failed_warm_up_is_unreachable_without_a_lookup(self, mocker, host, outcome):
+        mocker.patch("remo_cli.core.ssh.build_ssh_base_cmd", return_value=["ssh", "t"])
+        if isinstance(outcome, Exception):
+            mocker.patch("remo_cli.core.resume.subprocess.run", side_effect=outcome)
+        else:
+            mocker.patch("remo_cli.core.resume.subprocess.run", return_value=outcome)
+        lookup = mocker.patch("remo_cli.core.resume.lookup_tab")
+        assert run_lookup(host, self.KEY) == (None, "unreachable")
+        lookup.assert_not_called()
+
+    def test_local_host_skips_the_warm_up(self, mocker):
+        from remo_cli.core.resume import warm_connection
+
+        access = MagicMock(remote=False)
+        mocker.patch("remo_cli.core.resume.get_host_access", return_value=access)
+        run = mocker.patch("remo_cli.core.resume.subprocess.run")
+        assert warm_connection(MagicMock()) is True
+        run.assert_not_called()
+        access.command_prefix.assert_not_called()
+
+    def test_unaddressable_host_is_failed(self, mocker, host):
+        from remo_cli.core.errors import PreconditionError
+
+        access = MagicMock(remote=True)
+        access.command_prefix.side_effect = PreconditionError("run remo local setup")
+        mocker.patch("remo_cli.core.resume.get_host_access", return_value=access)
+        assert run_lookup(host, self.KEY) == (None, "failed")
+
+    def test_liveness_check_makes_no_warm_up_of_its_own(self, mocker, host):
+        mocker.patch("remo_cli.core.ssh.build_ssh_base_cmd", return_value=["ssh", "t"])
+        run = mocker.patch("remo_cli.core.resume.subprocess.run")
+        mocker.patch("remo_cli.core.resume.list_sessions", return_value=[])
+        is_project_live(host, "A")
+        run.assert_not_called()
 
 
 class TestIsProjectLive:

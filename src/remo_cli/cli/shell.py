@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     "-L",
     "tunnels",
     multiple=True,
-    help="Forward port: PORT or LOCAL:REMOTE",
+    help="Forward a local port (loopback only) to the host: PORT or LOCAL:REMOTE",
 )
 @click.option(
     "--no-open",

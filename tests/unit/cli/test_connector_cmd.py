@@ -44,3 +44,24 @@ def test_enroll_help_has_no_activation_code_option_and_mentions_stdin(
     assert result.exit_code == 0
     assert "--activation-code" not in result.output
     assert "stdin" in result.output.lower() or "prompt" in result.output.lower()
+
+
+def test_connector_group_help_says_preview(monkeypatch, tmp_path) -> None:
+    """Spec 037 FR-001: the connector is presented as a preview."""
+    result = _invoke(monkeypatch, tmp_path, "connector", "--help")
+    assert result.exit_code == 0
+    assert "preview" in result.output.lower()
+
+
+def test_attach_output_carries_no_preview_notice(monkeypatch, tmp_path) -> None:
+    """Spec 037 FR-003: the launcher's one-line error contract is unchanged —
+    the preview label is for people reading help and docs, never in the
+    output of `remo connector attach`, which the session document runs."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    result = CliRunner().invoke(cli, ["connector", "attach", "--", "!!not-base64!!"])
+    assert result.exit_code != 0
+    lines = result.output.splitlines()
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("remo-connector-error: ")
+    assert "preview" not in result.output.lower()

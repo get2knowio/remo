@@ -34,7 +34,9 @@ __all__ = [
     "DOCUMENT_VERSION",
     "ERROR_LINE_PREFIX",
     "INSTALL_DIR",
+    "LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT",
     "LAUNCHER_PATH",
+    "PREVIEW_NOTICE",
     "PROJECT_MAX_BYTES",
     "RUN_AS_USER_DEFAULT",
     "STATE_DIR_DEFAULT",
@@ -55,6 +57,8 @@ __all__ = [
     "load_connector_state",
     "load_document_text",
     "load_exposure",
+    "release_predates_contract",
+    "release_version_key",
     "state_dir",
 ]
 
@@ -77,6 +81,51 @@ RUN_AS_USER_DEFAULT = "remo-connector"
 ERROR_LINE_PREFIX = "remo-connector-error:"
 
 _TARGET_PATTERN_RE = re.compile(TARGET_PATTERN)
+
+# ---------------------------------------------------------------------------
+# Preview status and the install pin floor (spec 037, research R11)
+# ---------------------------------------------------------------------------
+
+#: Printed once on stderr when enrollment starts (FR-016). The connector's
+#: live gate has run for one deployment shape only, before the tmux switch.
+PREVIEW_NOTICE = (
+    "The SSM connector is a preview: see 'What has been verified' in "
+    "docs/ssm-connector.md before relying on it."
+)
+
+#: The newest published release known NOT to implement the connector's
+#: install contract (`remo connector host-key-policy`, spec 035). Any pin at
+#: or below it is refused before automation runs; the constant records
+#: history and never needs to move when a release that carries it ships.
+LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT = "5.0.0rc3"
+
+_RELEASE_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:(a|b|rc)([0-9]+)|\.dev([0-9]+))?")
+_PRE_PHASE = {"a": 0, "b": 1, "rc": 2}
+
+
+def release_version_key(version: str) -> tuple[int, int, int, int, int]:
+    """Sort key for the exact versions remo releases use
+    (``N.N.N[aN|bN|rcN|.devN]``), in PEP 440 order: dev < a < b < rc < final.
+
+    Raises :class:`ValueError` for anything else.
+    """
+    match = _RELEASE_VERSION_RE.fullmatch(version)
+    if match is None:
+        raise ValueError(f"expected an exact version such as 5.0.0 or 5.0.0rc1, got {version!r}")
+    major, minor, patch = int(match[1]), int(match[2]), int(match[3])
+    if match[6] is not None:
+        return (major, minor, patch, -1, int(match[6]))
+    if match[4] is not None:
+        return (major, minor, patch, _PRE_PHASE[match[4]], int(match[5]))
+    return (major, minor, patch, 3, 0)
+
+
+def release_predates_contract(version: str) -> bool:
+    """True when *version* is at or below
+    :data:`LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT`."""
+    return release_version_key(version) <= release_version_key(
+        LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT
+    )
 
 
 class ErrorCode(StrEnum):

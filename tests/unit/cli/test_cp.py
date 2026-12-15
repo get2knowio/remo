@@ -418,3 +418,54 @@ class TestLocalHostRefused:
         assert "copy files directly" in result.output
         transfer.assert_not_called()
         build.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Spec 037 (US2): directories, refusals and hint plumbing
+# ---------------------------------------------------------------------------
+
+
+class TestCpQualification:
+    def _remote(self, mocker, rc=0):
+        fake_host = _make_host(name="devbox")
+        mocker.patch("remo_cli.cli.cp.resolve_remo_host", return_value=fake_host)
+        mocker.patch("remo_cli.cli.cp.build_ssh_opts", return_value=([], "remo@192.168.1.100"))
+        return mocker.patch("remo_cli.cli.cp.transfer", return_value=rc)
+
+    def test_download_of_a_directory_without_r_exits_nonzero(self, mocker, tmp_path):
+        """transfer() reports a skipped directory as 1; cp exits with it."""
+        transfer = self._remote(mocker, rc=1)
+        result = CliRunner().invoke(cp, [":/srv/site", str(tmp_path)])
+        assert result.exit_code == 1
+        assert transfer.call_args.kwargs["recursive"] is False
+
+    def test_host_name_is_passed_for_hints(self, mocker, tmp_path):
+        transfer = self._remote(mocker)
+        src = tmp_path / "f.txt"
+        src.write_text("x")
+        assert CliRunner().invoke(cp, [str(src), ":/tmp/"]).exit_code == 0
+        assert transfer.call_args.kwargs["host_label"] == "devbox"
+        assert CliRunner().invoke(cp, [":/tmp/f.txt", str(tmp_path)]).exit_code == 0
+        assert transfer.call_args.kwargs["host_label"] == "devbox"
+
+    def test_upload_of_a_directory_without_r_is_refused_before_transfer(self, mocker, tmp_path):
+        transfer = self._remote(mocker)
+        (tmp_path / "site").mkdir()
+        result = CliRunner().invoke(cp, [str(tmp_path / "site"), ":/srv/"])
+        assert result.exit_code == 1
+        assert "is a directory. Use -r to copy directories." in result.output
+        transfer.assert_not_called()
+
+    def test_unknown_host_is_refused_with_its_name(self, mocker, tmp_path):
+        mocker.patch("remo_cli.core.known_hosts.get_known_hosts", return_value=[])
+        transfer = mocker.patch("remo_cli.cli.cp.transfer", return_value=0)
+        result = CliRunner().invoke(cp, ["nosuch:/tmp/x", str(tmp_path)])
+        assert result.exit_code != 0
+        assert "no environment named 'nosuch'" in result.output
+        transfer.assert_not_called()
+
+    def test_help_documents_directories_and_trailing_slash(self):
+        result = CliRunner().invoke(cp, ["--help"])
+        assert result.exit_code == 0
+        assert "A directory needs -r in both directions" in result.output
+        assert "copies the contents of site" in result.output
