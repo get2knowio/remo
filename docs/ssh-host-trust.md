@@ -30,33 +30,39 @@ SSH verification. Noninteractive jobs require a pre-enrolled key.
 - Incus and Proxmox read the child container's public key through the already
   authenticated management connection and enroll it before child SSH. Trust the
   outer management host first when reaching it over SSH.
-- A newly created Hetzner VM may stop at the first verified SSH connection.
-  Read the host fingerprint from the Hetzner console, enroll it for the reported
-  IP, then re-run create with the same name and options. The existing resources
-  can be reused. Check resource status or tear the server down if abandoning
-  the attempt.
-- For EC2 over Session Manager, the SSH trust identity is the instance ID.
-  Use the EC2 console or an independently authenticated Session Manager
-  shell to verify the host fingerprint. OpenSSH can enroll the verified key
-  through the same AWS-StartSSHSession proxy used by Remo. The CLI proxy plan
-  keeps the selected region and profile. Re-run create with the same name and
-  options after the key is enrolled. Check resource status or tear the instance
-  down if abandoning the attempt.
+- A new Hetzner server or EC2 instance has no authenticated channel for its
+  host key before the first connection, so remo makes one. `create` generates
+  a one-time ECDSA host key on the workstation, gives it to cloud-init in the
+  server's user data, and pins it in `~/.ssh/known_hosts` with the comment
+  `remo-bootstrap` as soon as the provider reports the address (Hetzner) or
+  instance ID (EC2, the trust identity behind the Session Manager proxy). The
+  private key is deleted from the workstation once read and replaced on the
+  server once the server's own key is pinned, so a copy left in the user data
+  or in a verbose Ansible log is of no further use.
+- The first connections are strictly checked against that pin. Over one of
+  them remo generates the server's own host keys, reads its Ed25519 public
+  key and pins it beside the bootstrap pin. It then replaces the bootstrap key
+  on the server, because the user data that carried it stays readable there,
+  over a connection that the Ed25519 pin verifies, and drops the bootstrap pin
+  last. The trust store holds a valid pin at every step: if `create` stops,
+  re-run it with the same name and options to finish. An earlier pin for the
+  address of a server this run created belongs to a previous machine
+  (Hetzner reuses addresses) and is replaced.
+- Only a server that `create` itself creates gets a bootstrap key. For an
+  existing server without a pin, compare its host key using the Hetzner Cloud
+  Console, the EC2 console or an independently authenticated Session Manager
+  shell, and enroll it in OpenSSH before re-running create. Check resource
+  status or tear the server down if abandoning the attempt.
 - The legacy web console uses its own adopted identity and known-hosts store.
   Configure jobs inherit that store. For its boundary and setup, see
   [Web Session Interface](web-session-interface.md).
 
 ## Paid provider smoke checks
 
-The EC2 and Hetzner smoke workflows currently create new hosts in one
-unattended stage. Before these can qualify strictly checked provisioning,
-give the runner a way to retrieve each new host's verified public key through
-the provider's authenticated management plane and enroll it before retrying
-configure. The first stage creates the named infrastructure and reports its
-connection identity. The second stage resumes with the same name after
-enrollment and tests the resulting connection. Keep the normal teardown
-step active even when enrollment fails. A network scan cannot enroll a key
-by itself.
+The EC2 and Hetzner smoke workflows create new hosts unattended through the
+bootstrap key above, then test the resulting connection with strict host key
+checking against the pin that `create` left. Keep the normal teardown step
+active even when provisioning fails.
 
 ## Key rotation
 

@@ -52,6 +52,24 @@
     state: present
   register: hetzner_server_firewall
 
+- name: Check whether the Hetzner Cloud server already exists
+  delegate_to: localhost
+  become: false
+  hetzner.hcloud.server_info:
+    api_token: "{{ hetzner_api_token }}"
+    name: "{{ hetzner_server_name }}"
+  register: hetzner_server_existing
+
+- name: Record whether this run creates the server
+  ansible.builtin.set_fact:
+    hetzner_server_is_new: "{{ (hetzner_server_existing.hcloud_server_info | default([])) | length == 0 }}"
+
+# A new server gets a one-time host key through cloud-init, so the first SSH
+# connection is verified without a console step (docs/ssh-host-trust.md).
+- name: Prepare the bootstrap host key for the new server
+  ansible.builtin.include_tasks: "{{ remo_core_ansible_dir }}/tasks/cloud_host_key_bootstrap.yml"
+  when: hetzner_server_is_new | bool
+
 - name: Create Hetzner Cloud server
   delegate_to: localhost
   become: false
@@ -67,6 +85,7 @@
       - "{{ hetzner_server_name }}-firewall"
     labels:
       remo: "true"
+    user_data: "{{ remo_cloud_host_user_data if hetzner_server_is_new | bool else omit }}"
     state: present
   register: hetzner_server_result
 
@@ -103,6 +122,12 @@
 - name: Set server IP fact
   ansible.builtin.set_fact:
     hetzner_server_ip: "{{ hetzner_server_result.hcloud_server.ipv4_address }}"
+
+- name: Pin the bootstrap host key for the new server
+  ansible.builtin.include_tasks: "{{ remo_core_ansible_dir }}/tasks/cloud_host_key_pin.yml"
+  vars:
+    remo_cloud_host: "{{ hetzner_server_ip }}"
+  when: hetzner_server_is_new | bool
 
 - name: Set volume device fact
   ansible.builtin.set_fact:
@@ -156,14 +181,34 @@
       retries: 3
       delay: 5
       until: ssh_test_result.rc | default(1) == 0
+
+    - name: Replace a bootstrap pin with the server's own host key
+      ansible.builtin.include_tasks: "{{ remo_core_ansible_dir }}/tasks/cloud_host_key_promote.yml"
+      vars:
+        remo_cloud_host: "{{ hetzner_server_ip }}"
+        remo_cloud_host_ssh:
+          - ssh
+          - -o
+          - StrictHostKeyChecking=yes
+          - -o
+          - ControlPath=none
+          - -o
+          - ConnectTimeout=10
+          - -o
+          - BatchMode=yes
+          - -i
+          - "{{ hetzner_server_ssh_private_key_path | default('~/.ssh/id_rsa') | expanduser }}"
+          - "root@{{ hetzner_server_ip }}"
   rescue:
     - name: Stop provisioning when the verified SSH connection fails
       ansible.builtin.fail:
         msg: >-
           Could not open a verified SSH connection to {{ hetzner_server_ip }}.
-          Compare its host key using the Hetzner Cloud Console
-          and enroll it in OpenSSH before retrying with the same server name.
-          See docs/ssh-host-trust.md. The existing server and volumes are retained.
+          Re-run create with the same server name: a server remo created keeps
+          its bootstrap pin until its own host key is pinned. If remo did not
+          create it, compare its host key using the Hetzner Cloud Console and
+          enroll it in OpenSSH first. See docs/ssh-host-trust.md.
+          The existing server and volumes are retained.
 
 - name: Add new server to inventory
   delegate_to: localhost
