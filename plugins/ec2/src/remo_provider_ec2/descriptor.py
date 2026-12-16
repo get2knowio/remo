@@ -80,6 +80,10 @@ DESCRIPTOR = ProviderDescriptor(
     info_options=(),
     snapshot_region_scoped=True,
     snapshot_async=True,
+    snapshot_excludes=(
+        "a snapshot covers the root volume only. /home/remo is on a separate "
+        "EBS volume, which a snapshot does not capture and a restore leaves as it is."
+    ),
     extra_commands=(
         CommandSpec(
             name="stop",

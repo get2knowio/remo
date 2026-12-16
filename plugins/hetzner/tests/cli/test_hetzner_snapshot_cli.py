@@ -184,3 +184,22 @@ class TestSnapshotDeleteCLI:
         assert result.exit_code == 3
         assert "Aborted." in result.output
         spy.assert_not_called()
+
+
+class TestSnapshotExcludesNote:
+    """#329: a Hetzner snapshot is the server image only, and says so."""
+
+    def test_create_names_the_home_volume_it_leaves_out(self, runner, mocker, hetzner_entry):
+        mocker.patch("remo_provider_hetzner.provider.snapshot_create")
+        result = runner.invoke(hetzner, ["snapshot", "create", "dev1"])
+        assert result.exit_code == 0, result.output
+        assert "covers the server's own disk only" in result.output
+        assert "'dev1-home' volume" in result.output
+
+    def test_restore_says_so_before_the_question(self, runner, mocker, hetzner_entry):
+        spy = mocker.patch("remo_provider_hetzner.provider.snapshot_restore")
+        result = runner.invoke(hetzner, ["snapshot", "restore", "dev1", "pre-x"], input="n\n")
+        assert result.exit_code != 0
+        spy.assert_not_called()
+        note = result.output.index("'dev1-home' volume")
+        assert note < result.output.index("Restore snapshot 'pre-x'")

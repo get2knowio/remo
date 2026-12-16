@@ -152,6 +152,16 @@ fails, that's a hard error (unlike `create`'s best-effort label application).
 | `--yes`, `-y` | Skip confirmation prompt |
 | `--remove-volume` | Also delete the persistent volume (destroys all data) |
 
+### Snapshots
+
+`remo hetzner snapshot create|list|restore|delete` work as described in the
+README. A Hetzner snapshot is an image of the server's own disk: Hetzner images
+never include attached volumes, and Hetzner offers no snapshots of volumes. So
+`/home/remo`, which is on the `<name>-home` volume, is not captured, and a
+restore leaves it as it is: a restore rolls the system back and keeps your
+work. `snapshot create` and `snapshot restore` print this as a note. Snapshots
+cost € per GB-month until you delete them.
+
 ### Sync
 
 ```bash

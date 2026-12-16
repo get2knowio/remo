@@ -220,6 +220,8 @@ DESCRIPTOR = ProviderDescriptor(
     extra_commands=(),
     host_commands=(),                       # non-empty mounts a `host` subgroup
     snapshot_region_scoped=False,
+    snapshot_excludes=None,                 # one sentence on what a snapshot leaves out,
+                                            # printed by `snapshot create` and `restore`
 )
 ```
 
@@ -413,7 +415,11 @@ application) first when you need application consistency.
 
 On Hetzner and EC2, your home directory is protected from destroy by the
 separate volume, not by snapshots; restoring a snapshot leaves that volume as
-it is.
+it is. This is the intended scope: a restore rolls the system back and keeps
+the work in your home directory. `snapshot create` and `snapshot restore` say
+so when they run, from the provider descriptor's `snapshot_excludes` sentence.
+On Incus and Proxmox the home directory is part of the snapshot, so a restore
+rolls it back too.
 
 ### Registry backup and recovery
 

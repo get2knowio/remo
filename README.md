@@ -539,10 +539,17 @@ confirm prompt on destructive operations.
 |---|---|---|---|
 | **Incus**   | seconds | in-place rollback (container stopped briefly) | Free; uses native `incus snapshot`. |
 | **Proxmox** | seconds | in-place rollback (container stopped briefly) | Free; requires snapshot-capable rootfs storage (ZFS, LVM-thin, Btrfs, Ceph, NFS, CIFS). `dir` storage is rejected pre-flight. |
-| **AWS**     | async — several minutes | in-place EBS volume swap; stops the instance, swaps the root volume, restarts. Typically 2-5 min downtime. | Costs $ per GB-month in EBS. Pre-restore root volume is preserved as a tagged orphan — delete it manually once you've verified the restore. |
-| **Hetzner** | async — several minutes | server rebuild from the snapshot image, in-place. Typically 1-2 min downtime. | Costs € per GB-month. |
+| **AWS**     | async — several minutes | in-place EBS volume swap; stops the instance, swaps the root volume, restarts. Typically 2-5 min downtime. | Costs $ per GB-month in EBS. Covers the root volume only, not the EBS volume holding `/home/remo`. Pre-restore root volume is preserved as a tagged orphan — delete it manually once you've verified the restore. |
+| **Hetzner** | async — several minutes | server rebuild from the snapshot image, in-place. Typically 1-2 min downtime. | Costs € per GB-month. Covers the server's own disk only, not the `<name>-home` volume holding `/home/remo`. |
 
 `remo` does not estimate storage cost — check your provider's billing console.
+
+On AWS and Hetzner your home directory lives on a separate persistent volume.
+A snapshot does not capture it and a restore leaves it as it is, so a restore
+rolls the system back and keeps your work; `snapshot create` and `snapshot
+restore` say so when they run. On Incus and Proxmox the home directory is
+inside the snapshot, and a restore rolls it back too. For the details see
+[What a snapshot captures](docs/providers.md#what-a-snapshot-captures).
 
 The `destroy` command on each provider checks for existing snapshots first and
 offers to clean them up. Decline and the snapshots remain (you'll be warned

@@ -215,3 +215,34 @@ class TestSnapshotDeleteCLI:
         assert result.exit_code == 3
         assert "Aborted." in result.output
         spy.assert_not_called()
+
+
+class TestSnapshotExcludesNote:
+    """#329: an EC2 snapshot covers the root volume only, and says so."""
+
+    def test_create_names_the_home_volume_it_leaves_out(self, runner, mocker, aws_entry):
+        mocker.patch("remo_provider_ec2.provider.snapshot_create")
+        result = runner.invoke(ec2, ["snapshot", "create", "dev1"])
+        assert result.exit_code == 0, result.output
+        assert "covers the root volume only" in result.output
+        assert "/home/remo" in result.output
+
+    def test_restore_says_so_before_the_question(self, runner, mocker, aws_entry):
+        spy = mocker.patch("remo_provider_ec2.provider.snapshot_restore")
+        result = runner.invoke(ec2, ["snapshot", "restore", "dev1", "pre-x"], input="n\n")
+        assert result.exit_code != 0
+        spy.assert_not_called()
+        note = result.output.index("a restore leaves as it is")
+        assert note < result.output.index("Restore snapshot 'pre-x'")
+
+    def test_restore_with_yes_still_says_so(self, runner, mocker, aws_entry):
+        mocker.patch("remo_provider_ec2.provider.snapshot_restore")
+        result = runner.invoke(ec2, ["snapshot", "restore", "dev1", "pre-x", "-y"])
+        assert result.exit_code == 0, result.output
+        assert "/home/remo" in result.output
+
+    def test_delete_says_nothing_about_it(self, runner, mocker, aws_entry):
+        mocker.patch("remo_provider_ec2.provider.snapshot_delete")
+        result = runner.invoke(ec2, ["snapshot", "delete", "dev1", "pre-x", "-y"])
+        assert result.exit_code == 0, result.output
+        assert "/home/remo" not in result.output

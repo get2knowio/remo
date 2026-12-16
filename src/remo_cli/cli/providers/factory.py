@@ -22,7 +22,7 @@ import click
 from remo_cli.core.errors import PreconditionError, ProviderError, UserAbortedError
 from remo_cli.core.known_hosts import get_known_hosts
 from remo_cli.core.lifecycle import run_destroy
-from remo_cli.core.output import confirm
+from remo_cli.core.output import confirm, print_warning
 from remo_cli.core.provider_registry import (
     ALL_FLAG,
     DRY_RUN,
@@ -427,6 +427,12 @@ def _validate_snapshot_name_cb(
     return value
 
 
+def _note_snapshot_excludes(descriptor: ProviderDescriptor, instance: str) -> None:
+    """Say what this provider's snapshots leave out, if anything (#329)."""
+    if descriptor.snapshot_excludes:
+        print_warning("Note: " + descriptor.snapshot_excludes.format(instance=instance))
+
+
 def _build_snapshot_group(descriptor: ProviderDescriptor) -> click.Group:
     group = click.Group(
         "snapshot",
@@ -455,6 +461,7 @@ def _build_snapshot_group(descriptor: ProviderDescriptor) -> click.Group:
         snap_name = name or generate_default_name()
         module = get_provider(descriptor.type_name)
         module.snapshot_create(entry, snap_name, description=description)
+        _note_snapshot_excludes(descriptor, entry.name)
 
     group.add_command(
         click.Command(
@@ -477,6 +484,9 @@ def _build_snapshot_group(descriptor: ProviderDescriptor) -> click.Group:
 
         def run(instance: str, snap_name: str, auto_confirm: bool, region: str = "") -> None:
             entry = _with_region_override(_resolve_entry(descriptor, instance), region)
+            if verb == "restore":
+                # Before the question, so the answer is given knowing it.
+                _note_snapshot_excludes(descriptor, entry.name)
             if not auto_confirm and not confirm(
                 f"{verb.capitalize()} snapshot '{snap_name}' of '{instance}'?", default=False
             ):

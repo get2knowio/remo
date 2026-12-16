@@ -202,6 +202,12 @@ class ProviderDescriptor:
     supports_managed_marker: bool = False
     snapshot_region_scoped: bool = False
     snapshot_async: bool = False  # True when creation is async and status is meaningful (AWS/Hetzner)
+    # What a snapshot of this type does NOT capture, as one sentence that
+    # `snapshot create` prints after taking one and `snapshot restore` prints
+    # before restoring (#329). ``{instance}`` is replaced by the instance
+    # name. ``None`` (the default) when a snapshot covers all of the
+    # instance's data. Keeps the per-provider wording out of core.
+    snapshot_excludes: str | None = None
     extra_commands: tuple[CommandSpec, ...] = field(default_factory=tuple)
     host_commands: tuple[CommandSpec, ...] = field(default_factory=tuple)
     sdk_extra: str | None = None
