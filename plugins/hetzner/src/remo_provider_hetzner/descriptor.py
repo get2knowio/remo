@@ -55,4 +55,9 @@ DESCRIPTOR = ProviderDescriptor(
     supports_managed_marker=True,
     snapshot_region_scoped=False,
     snapshot_async=True,
+    snapshot_excludes=(
+        "a snapshot covers the server's own disk only. /home/remo is on the "
+        "'{instance}-home' volume, which a snapshot does not capture and a "
+        "restore leaves as it is."
+    ),
 )

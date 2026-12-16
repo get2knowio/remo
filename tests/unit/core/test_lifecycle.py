@@ -1,7 +1,10 @@
 """T039: destroy-ordering regression tests for core/lifecycle.run_destroy.
 
 Ordering is normative (contracts/lifecycle-templates.md): guard -> snapshot
-pre-cleanup -> confirm -> teardown -> best-effort registry removal.
+pre-cleanup -> confirm -> teardown -> registry removal. Since Spec 036 (FR-002,
+specs/036-provider-lifecycle-qualification/contracts/destroy-and-forget.md) the
+registry entry is removed only after teardown returns; a failed or interrupted
+teardown keeps it so the operator can re-run destroy.
 """
 
 from __future__ import annotations
@@ -69,16 +72,67 @@ def test_decline_confirmation_raises_user_aborted_error_exit_3(tmp_config_dir, e
     assert [h.name for h in get_known_hosts(type_filter="incus")] == [entry.name]
 
 
-def test_registry_removal_runs_even_when_teardown_fails(tmp_config_dir, entry, mocker):
+def test_registry_entry_kept_when_teardown_fails(tmp_config_dir, entry, mocker, capsys):
     save_known_host(entry)
     calls: list[str] = []
 
-    with pytest.raises(OperationFailedError):
+    with pytest.raises(OperationFailedError, match="boom"):
         _run(entry, calls=calls, auto_confirm=True, teardown_raises=OperationFailedError("boom"), mocker=mocker)
 
     assert calls == ["list_snapshots", "teardown"]
-    # Best-effort removal still happened despite the teardown failure.
+    # A failed teardown is not evidence the resource is gone (FR-002).
+    assert [h.name for h in get_known_hosts(type_filter="incus")] == [entry.name]
+    out = capsys.readouterr().out
+    assert "'box1' is still registered" in out
+    assert "remo incus destroy" in out
+    assert "remo remove box1 --forget" in out
+
+
+def test_registry_entry_kept_when_teardown_is_interrupted(tmp_config_dir, entry, mocker):
+    save_known_host(entry)
+    calls: list[str] = []
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(entry, calls=calls, auto_confirm=True, teardown_raises=KeyboardInterrupt(), mocker=mocker)
+
+    assert [h.name for h in get_known_hosts(type_filter="incus")] == [entry.name]
+
+
+def test_rerun_after_failed_teardown_removes_the_entry(tmp_config_dir, entry, mocker):
+    save_known_host(entry)
+    with pytest.raises(OperationFailedError):
+        _run(entry, calls=[], auto_confirm=True, teardown_raises=OperationFailedError("unreachable"), mocker=mocker)
+    assert len(get_known_hosts(type_filter="incus")) == 1
+
+    # Provider reachable again (or the resource already gone): teardown returns.
+    _run(entry, calls=[], auto_confirm=True, mocker=mocker)
+
     assert get_known_hosts(type_filter="incus") == []
+
+
+def test_eof_at_the_prompt_aborts_before_teardown(tmp_config_dir, entry, mocker):
+    save_known_host(entry)
+    calls: list[str] = []
+    mocker.patch("builtins.input", side_effect=EOFError)
+
+    def teardown():
+        calls.append("teardown")
+
+    with pytest.raises(UserAbortedError) as exc:
+        run_destroy(
+            entry,
+            type_name=entry.type,
+            display_name=entry.name,
+            provider_label="Fake",
+            teardown=teardown,
+            list_snapshots=lambda: [],
+            delete_snapshot=lambda snap: None,
+            auto_confirm=False,
+        )
+
+    assert exc.value.exit_code == 3
+    assert calls == []
+    assert [h.name for h in get_known_hosts(type_filter="incus")] == [entry.name]
 
 
 def test_registry_removal_failure_warns_but_does_not_mask_success(tmp_config_dir, entry, mocker, capsys):

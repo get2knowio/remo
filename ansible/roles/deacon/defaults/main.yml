@@ -15,3 +15,11 @@ deacon_sha256:
     x86_64: bcd93552c8fa7ca01e108d72441953d1a97c5997c88eb01553111f143d519f65
     aarch64: 633a78d47c06fa3809d5122aa00b397fb86bcfba3b343f61f36f6165ef5628b0
 deacon_binary_path: /usr/local/bin/deacon
+# Fixed download/extract staging directory (#288). It survives a reboot during
+# configuration (unlike an ansible tempfile under /tmp) and is versioned so two
+# pins never share an archive. It lives under a ROOT-OWNED parent, never a
+# world-writable one such as /tmp or /var/tmp: another local user could
+# pre-create a fixed path there, keep owning it, and swap the archive or the
+# extracted binary that root then installs into /usr/local/bin. Removed after
+# every install attempt.
+deacon_staging_dir: "/var/cache/remo-deacon-{{ deacon_version }}"

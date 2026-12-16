@@ -423,6 +423,47 @@ jobs:
           fi
           echo "hetzner snapshot delete: PASS"
 
+      # Spec 036 (#96): resize and destroy must not depend on the interpreter
+      # that ran `create` (create's own fallback can install hcloud there).
+      # Grow the volume by 1 GB from the create interpreter, then repeat
+      # resize and run destroy from a fresh venv that never ran create, so
+      # hcloud can only come from the plugin's declared dependency.
+      - name: Resize — grow volume
+        run: |
+          uv run remo hetzner resize "$INSTANCE_NAME" --volume-size 21
+          OUT=$(uv run remo hetzner info --name "$INSTANCE_NAME")
+          echo "$OUT"
+          echo "$OUT" | grep -Eq "Volume: +21 GB" || { echo "FAIL: volume not 21 GB after resize"; exit 1; }
+          echo "hetzner resize: PASS"
+
+      - name: Fresh interpreter — no create in this environment
+        run: |
+          uv venv "$RUNNER_TEMP/remo-fresh"
+          uv pip install --python "$RUNNER_TEMP/remo-fresh/bin/python" . ./plugins/hetzner
+          "$RUNNER_TEMP/remo-fresh/bin/python" -c "import hcloud" \
+            || { echo "FAIL: hcloud missing from a fresh plugin install"; exit 1; }
+          echo "fresh interpreter: PASS"
+
+      - name: Resize from the fresh interpreter
+        run: |
+          "$RUNNER_TEMP/remo-fresh/bin/remo" hetzner resize "$INSTANCE_NAME" --volume-size 22
+          OUT=$("$RUNNER_TEMP/remo-fresh/bin/remo" hetzner info --name "$INSTANCE_NAME")
+          echo "$OUT"
+          echo "$OUT" | grep -Eq "Volume: +22 GB" || { echo "FAIL: volume not 22 GB after fresh resize"; exit 1; }
+          echo "hetzner resize (fresh interpreter): PASS"
+
+      - name: Destroy from the fresh interpreter
+        run: |
+          "$RUNNER_TEMP/remo-fresh/bin/remo" hetzner destroy --name "$INSTANCE_NAME" --yes --remove-volume
+          python3 -c '
+          import json, pathlib, sys
+          reg = pathlib.Path.home() / ".config" / "remo" / "registry.json"
+          hosts = json.loads(reg.read_text()).get("hosts", []) if reg.exists() else []
+          left = [h for h in hosts if h.get("type") == "hetzner" and h.get("name") == sys.argv[1]]
+          sys.exit(f"FAIL: {sys.argv[1]} is still registered after destroy" if left else 0)
+          ' "$INSTANCE_NAME"
+          echo "hetzner destroy (fresh interpreter): PASS"
+
       - name: Teardown
         if: always()
         timeout-minutes: 15
@@ -529,7 +570,7 @@ jobs:
       - name: Create container
         run: |
           # Run via sg to pick up incus-admin group without re-login
-          sg incus-admin -c "uv run remo incus create --name $CONTAINER_NAME"
+          sg incus-admin -c "uv run remo incus create --name $CONTAINER_NAME --memory 6144"
 
       - name: Test connectivity
         run: |
@@ -560,6 +601,23 @@ jobs:
           echo "$OUT" | grep -q "Memory:"    || { echo "FAIL: missing Memory"; exit 1; }
           echo "$OUT" | grep -q "Root size:" || { echo "FAIL: missing Root size"; exit 1; }
           echo "incus info: PASS"
+
+      # Spec 036 (#19): the memory limit is applied at create and changed by
+      # resize. Raise it (never lower it) before the dev-tool checks.
+      - name: Memory limit — set at create
+        run: |
+          LIMIT=$(sg incus-admin -c "incus config get $CONTAINER_NAME limits.memory")
+          echo "limits.memory=$LIMIT"
+          [ "$LIMIT" = "6144MiB" ] || { echo "FAIL: expected 6144MiB, got '$LIMIT'"; exit 1; }
+          echo "incus memory at create: PASS"
+
+      - name: Memory limit — resize
+        run: |
+          sg incus-admin -c "uv run remo incus resize $CONTAINER_NAME --memory 8192"
+          LIMIT=$(sg incus-admin -c "incus config get $CONTAINER_NAME limits.memory")
+          echo "limits.memory=$LIMIT"
+          [ "$LIMIT" = "8192MiB" ] || { echo "FAIL: expected 8192MiB, got '$LIMIT'"; exit 1; }
+          echo "incus memory resize: PASS"
 
       - name: Verify dev tools
         run: |

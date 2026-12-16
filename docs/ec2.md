@@ -173,7 +173,8 @@ Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`
 
 * **Create is asynchronous.** The command returns within a few seconds with a "creation started; will take several minutes" hint. Use `snapshot list` to watch the `STATUS` column transition from `pending` to `available`. Restore and delete refuse to operate on pending snapshots.
 * **Restore is an in-place volume swap.** The instance is stopped, the root EBS volume is detached, a new volume is created from the snapshot, attached as root, and the instance is restarted. Typical downtime: 2-5 minutes.
-* **Restored volume preserves current size.** If you grew the EBS volume after taking the snapshot, the restored volume is created at the current (larger) size. The filesystem inside stays at the snapshot's recorded size until you run `sudo resize2fs $(findmnt -no SOURCE /)` inside the instance — `remo` prints this hint on restore.
+* **Snapshots cover the root volume only.** `/home/remo` is on a separate, tagged EBS volume, which a snapshot does not capture and a restore leaves as it is: a restore rolls the system back and keeps your work. `snapshot create` and `snapshot restore` print this as a note.
+* **Restored root volume preserves its current size.** If the root volume is larger now than when the snapshot was taken, the restored volume is created at the current (larger) size. (`remo ec2 resize` grows the home volume, not the root, so this only applies to a root volume grown outside remo.) The filesystem inside stays at the snapshot's recorded size until you run `sudo resize2fs $(findmnt -no SOURCE /)` inside the instance — `remo` prints this hint on restore.
 * **Pre-restore volume is preserved as an orphan.** After a successful restore, the pre-restore root volume is *not* deleted; it stays in the AZ tagged `remo-restore-orphan=<ISO-8601-timestamp>` as a safety net. Once you've verified the restore is healthy, delete it manually with `aws ec2 delete-volume --volume-id <id>`. `remo` prints the exact command on restore.
 * **Snapshots are scoped by volume ID.** Snapshots are listed by filtering on the *current* root volume ID, so if you destroy an instance and create a new one with the same name, the old snapshots will not appear in `list` (they become orphans, invisible to `remo`, manageable only via the AWS console).
 * **No cost estimation.** `remo` does not estimate monthly EBS snapshot storage cost — check your AWS billing console.
@@ -185,7 +186,7 @@ Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`
 |---------|-------------|
 | **EBS Storage** | `/home/remo` on persistent block volume, survives instance termination |
 | **SSM Access** | Zero-inbound-port access via AWS SSM Session Manager |
-| **Stop/Start** | Pause compute billing without destroying the instance; `remo shell` auto-starts stopped instances |
+| **Stop/Start** | Pause compute billing without destroying the instance; `remo shell` auto-starts stopped instances. After a start (explicit or automatic), a direct-access instance is given up to 120 s for SSH to answer on its new IP before remo connects; SSM access waits for the agent instead |
 | **Spot Instances** | Optional spot pricing for ~70% cost savings |
 | **Multi-user** | Resources namespaced by `--name` for shared AWS accounts |
 | **Patch Manager** | Automatic OS security patching via AWS SSM Patch Manager — daily scan, weekly install (Sunday 4 AM UTC) with auto-reboot |

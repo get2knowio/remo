@@ -490,19 +490,36 @@ def configure(
 # ---------------------------------------------------------------------------
 
 
-def remove(*, name: str, assume_yes: bool = False) -> int:
+def remove(*, name: str, assume_yes: bool = False, forget: bool = False) -> int:
     """Deregister a manually-added SSH host — local registry delete only.
 
     Makes no connection to and no change on the remote environment (FR-008).
-    Refuses to act on a provider-managed host (FR-009).
+    Refuses to act on a provider-managed host (FR-009) unless *forget* is set:
+    then, after an explicit confirmation, it drops that entry from the local
+    registry without contacting the provider (Spec 036 FR-004). That is the
+    escape hatch for an entry whose provider can never be reached again,
+    since ``destroy`` keeps the entry when teardown fails.
     """
-    existing = next((h for h in get_known_hosts() if h.name == name), None)
+    matches = [h for h in get_known_hosts() if h.name == name]
+    existing = matches[0] if matches else None
     if existing is None:
         print_error(
             f"No added host named '{name}' found in the registry. "
             f"(list with 'remo shell' to see registered environments)"
         )
         return 1
+
+    if forget:
+        # Which entry --forget drops must never depend on registry order
+        # (FR-010): a name registered under several types is ambiguous, even
+        # when one of them is an added or the local host.
+        types = sorted({h.type for h in matches})
+        if len(types) > 1:
+            print_error(
+                f"'{name}' is registered under more than one type "
+                f"({', '.join(types)}); refusing to guess which entry to forget."
+            )
+            return 1
 
     if existing.type == LOCAL_HOST_TYPE:
         # Spec 029: the local host deregisters like an added one; its scripts,
@@ -523,10 +540,15 @@ def remove(*, name: str, assume_yes: bool = False) -> int:
         return 0
 
     if existing.type != ADDED_HOST_TYPE:
+        if forget:
+            return _forget_provider_entry(name, matches, assume_yes=assume_yes)
         print_error(
             f"'{name}' is a provider-managed host (provider: {existing.type}), "
             f"not a manually-added SSH host. Use 'remo {existing.type} destroy' "
-            f"to tear it down — 'remo remove' only deregisters 'remo add' hosts."
+            f"to tear it down — 'remo remove' only deregisters 'remo add' hosts. "
+            f"If the instance no longer exists and destroy cannot reach "
+            f"{existing.type}, 'remo remove {name} --forget' drops only the "
+            f"local registry entry."
         )
         return 1
 
@@ -541,5 +563,44 @@ def remove(*, name: str, assume_yes: bool = False) -> int:
     remove_known_host(ADDED_HOST_TYPE, name)
     print_success(
         f"Removed '{name}' from the registry. The remote environment was not modified."
+    )
+    return 0
+
+
+def _forget_provider_entry(name: str, matches: list[KnownHost], *, assume_yes: bool) -> int:
+    """Drop one provider-managed entry from the local registry only.
+
+    Never imports or contacts the provider: the point is to recover from a
+    provider that can no longer be reached (Spec 036 FR-004). Refuses when
+    the name is ambiguous across provider types rather than guessing which
+    one to drop (FR-010).
+    """
+    provider_matches = [
+        h for h in matches if h.type not in (ADDED_HOST_TYPE, LOCAL_HOST_TYPE)
+    ]
+    types = sorted({h.type for h in provider_matches})
+    if len(types) > 1:
+        print_error(
+            f"'{name}' is registered under more than one provider "
+            f"({', '.join(types)}); refusing to guess which entry to forget."
+        )
+        return 1
+
+    entry = provider_matches[0]
+    if not assume_yes:
+        if not confirm(
+            f"Forget '{name}' ({entry.type}) from the local registry only? remo "
+            f"will not contact {entry.type}. If the instance still exists it "
+            f"keeps running (and billing), and 'remo {entry.type} sync --all' "
+            f"can re-adopt it.",
+            default=False,
+        ):
+            print_info("Aborted; no changes made.")
+            return 1
+
+    remove_known_host(entry.type, name)
+    print_success(
+        f"Forgot '{name}' ({entry.type}) from the local registry. Nothing was "
+        f"changed at the provider."
     )
     return 0

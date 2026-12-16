@@ -108,7 +108,7 @@
     name: "{{ hetzner_volume_name }}"
     size: "{{ hetzner_volume_size }}"
     state: present
-  when: hetzner_volume_result.hcloud_volume.size < hetzner_volume_size | int
+  when: (hetzner_volume_result.hcloud_volume.size | default(0) | int) < (hetzner_volume_size | int)
 
 - name: Attach volume to server
   delegate_to: localhost
@@ -121,7 +121,15 @@
 
 - name: Set server IP fact
   ansible.builtin.set_fact:
-    hetzner_server_ip: "{{ hetzner_server_result.hcloud_server.ipv4_address }}"
+    hetzner_server_ip: "{{ hetzner_server_result.hcloud_server.ipv4_address | default('') }}"
+
+- name: Require the server's public IP
+  ansible.builtin.assert:
+    that:
+      - hetzner_server_ip | length > 0
+    fail_msg: >-
+      Hetzner did not report a public IPv4 address for '{{ hetzner_server_name }}';
+      cannot continue configuring it.
 
 - name: Pin the bootstrap host key for the new server
   ansible.builtin.include_tasks: "{{ remo_core_ansible_dir }}/tasks/cloud_host_key_pin.yml"
@@ -131,8 +139,16 @@
 
 - name: Set volume device fact
   ansible.builtin.set_fact:
-    hetzner_volume_device: "/dev/disk/by-id/scsi-0HC_Volume_{{ hetzner_volume_result.hcloud_volume.id }}"
+    hetzner_volume_device: "/dev/disk/by-id/scsi-0HC_Volume_{{ hetzner_volume_result.hcloud_volume.id | default('') }}"
     hetzner_volume_size_bytes: "{{ hetzner_volume_size | int * 1024 * 1024 * 1024 }}"
+
+- name: Require the volume id
+  ansible.builtin.assert:
+    that:
+      - (hetzner_volume_result.hcloud_volume.id | default('') | string) | length > 0
+    fail_msg: >-
+      Hetzner did not report an id for volume '{{ hetzner_volume_name }}';
+      cannot locate its device on the server.
 
 - name: Display server information
   ansible.builtin.debug:

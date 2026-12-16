@@ -930,3 +930,98 @@ class TestApplyPlan:
         after = read_registry().hosts
         dev1 = next(h for h in after if h.name == "node1/dev1")
         assert dev1.host == "2.2.2.2"
+
+
+# ---------------------------------------------------------------------------
+# Spec 036 US2 (FR-010): probe conformance, generic over every registered
+# descriptor. No provider type literal appears in the assertions: each case
+# builds a valid scope from the descriptor's own declared shape, so a new
+# provider (built-in or plugin) is covered the moment it registers.
+# ---------------------------------------------------------------------------
+
+
+def _conformance_scope_and_entry(descriptor: ProviderDescriptor) -> tuple[SyncScope, KnownHost]:
+    """A valid SyncScope for *descriptor* plus one registry entry inside its
+    removal scope, derived only from the descriptor's declared metadata."""
+    from remo_cli.core.provider_registry import NameFormat as _NameFormat
+    from remo_cli.core.reconcile import _requires_region
+
+    host = region = ""
+    name = "conf1"
+    if descriptor.name_format is _NameFormat.HOST_SCOPED:
+        host = "node9"
+        name = f"{host}/conf1"
+    elif _requires_region(descriptor.type_name) or descriptor.region_scoped_sync:
+        region = "region-9"
+    scope = SyncScope(type=descriptor.type_name, host=host, region=region)
+    entry = _kh(descriptor.type_name, name, host="10.9.9.9", region=region)
+    assert scope.in_removal_scope(entry), descriptor.type_name
+    return scope, entry
+
+
+def _registered_descriptors() -> tuple[ProviderDescriptor, ...]:
+    from remo_cli.core.provider_registry import all_descriptors, builtin_descriptors
+
+    descriptors = all_descriptors()
+    names = {d.type_name for d in descriptors}
+    # The generic loop must cover every built-in provider, never a subset.
+    assert {d.type_name for d in builtin_descriptors()} <= names
+    return descriptors
+
+
+class TestProbeConformanceEveryProvider:
+    def test_incomplete_probe_never_removes(self, tmp_config_dir):
+        for descriptor in _registered_descriptors():
+            scope, entry = _conformance_scope_and_entry(descriptor)
+            seed_registry(tmp_config_dir, [entry])
+            seeded = read_registry().hosts
+            plan = build_plan(
+                seeded,
+                _probe([], complete=False, incomplete_reason="listing truncated"),
+                scope,
+                include_all=False,
+            )
+            assert plan.removed == [], descriptor.type_name
+            assert plan.removals_suppressed, descriptor.type_name
+
+            rc = run_sync(scope, lambda: _probe([], complete=False), auto_confirm=True)
+            assert rc == 0, descriptor.type_name
+            assert read_registry().hosts == seeded, descriptor.type_name
+
+    def test_probe_error_fails_and_leaves_the_registry_untouched(self, tmp_config_dir, capsys):
+        from remo_cli.core.reconcile import ProbeError
+
+        for descriptor in _registered_descriptors():
+            scope, entry = _conformance_scope_and_entry(descriptor)
+            seed_registry(tmp_config_dir, [entry])
+            before = (tmp_config_dir / "registry.json").read_bytes()
+
+            def failing_probe() -> ProbeResult:
+                raise ProbeError("provider unreachable: permission denied")
+
+            rc = run_sync(scope, failing_probe, auto_confirm=True)
+            assert rc == 1, descriptor.type_name
+            assert (tmp_config_dir / "registry.json").read_bytes() == before, descriptor.type_name
+            assert "permission denied" in capsys.readouterr().err
+
+    def test_concurrent_change_is_a_conflict_not_a_silent_write(self, tmp_config_dir, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", FakeStdin(is_tty=True))
+        for descriptor in _registered_descriptors():
+            scope, entry = _conformance_scope_and_entry(descriptor)
+            seed_registry(tmp_config_dir, [entry])
+            moved = _kh(entry.type, entry.name, host="10.8.8.8", region=entry.region)
+
+            racer: dict[str, bytes] = {}
+
+            def racing_confirm(*_a, _moved=moved, _racer=racer, **_k):
+                seed_registry(tmp_config_dir, [_moved])
+                _racer["after"] = (tmp_config_dir / "registry.json").read_bytes()
+                return True
+
+            monkeypatch.setattr("remo_cli.core.reconcile.confirm", racing_confirm)
+            rc = run_sync(scope, lambda: _probe([], complete=True))
+            assert rc == 1, descriptor.type_name
+            # The concurrent writer's document survives byte-for-byte.
+            assert (tmp_config_dir / "registry.json").read_bytes() == racer["after"], (
+                descriptor.type_name
+            )

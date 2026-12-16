@@ -7,23 +7,128 @@
 # ---------------------------------------------------------------------------
 # Resolve VMID from hostname (or use the explicit value if provided).
 # ---------------------------------------------------------------------------
+# Spec 036 FR-003: "could not read the cluster filesystem" must never look
+# like "container not found". An unmounted pmxcfs (pve-cluster down) leaves no
+# lxc directory, and a node user without access cannot read it; either way the
+# lookups below would match nothing, and destroy would drop the registry entry
+# of a container that still exists. This holds for BOTH paths: a registered
+# entry carries its VMID, so the explicit-VMID path is the one a real destroy
+# takes.
+- name: Check the container config directory is readable
+  ansible.builtin.command:
+    cmd: test -d {{ proxmox_pve_lxc_dir }} -a -r {{ proxmox_pve_lxc_dir }} -a -x {{ proxmox_pve_lxc_dir }}
+  register: pve_lxc_dir_check
+  changed_when: false
+  failed_when: false
+
+- name: Fail when the container config directory cannot be read
+  ansible.builtin.fail:
+    msg: >-
+      Cannot read {{ proxmox_pve_lxc_dir }} as {{ ansible_user | default(lookup('env', 'USER')) }}
+      (is pve-cluster running?). Proxmox teardown needs root, or a user that
+      can read the cluster filesystem, on the node; see #75 for the API-token
+      alternative. Nothing was destroyed and the registry entry is kept.
+  when: pve_lxc_dir_check.rc | default(1) != 0
+
+- name: Require a numeric VMID when one is supplied
+  ansible.builtin.assert:
+    that:
+      - (proxmox_container_vmid_input | string) is match('^[0-9]+$')
+    fail_msg: "Refusing a non-numeric VMID '{{ proxmox_container_vmid_input }}'."
+  when: proxmox_container_vmid_input | default('') | length > 0
+
+# grep -l: rc 0 = a match, rc 1 = no match (the container is absent),
+# rc >= 2 = an error reading the configs, which fails the play.
 - name: Look up VMID by hostname (if VMID not supplied)
   ansible.builtin.shell: |
-    set -eo pipefail
-    grep -l '^hostname: {{ proxmox_container_name }}$' /etc/pve/lxc/*.conf 2>/dev/null | head -1 | sed 's:.*/\([0-9]\+\)\.conf:\1:' || true
+    shopt -s nullglob
+    confs=({{ proxmox_pve_lxc_dir }}/*.conf)
+    [ -n "${confs[0]:-}" ] || exit 1
+    matches=$(grep -l '^hostname: {{ proxmox_container_name }}$' "${confs[@]}")
+    rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    printf '%s\n' "$matches" | head -1 | sed 's:.*/\([0-9]\+\)\.conf:\1:'
+    exit "$rc"
   args:
     executable: /bin/bash
   register: vmid_lookup
   changed_when: false
-  failed_when: false
+  failed_when: vmid_lookup.rc | default(2) > 1
   when: proxmox_container_vmid_input | default('') | length == 0
+
+# A supplied VMID is checked, not trusted (FR-003, FR-005). Its config gone
+# from this node is "absent" (a re-run after a completed destroy, or a
+# container deleted in the UI), so destroy succeeds and drops the entry. A
+# config whose hostname is someone else's means the VMID was reused: never
+# destroy it. rc 0 + "present"/"absent"/"mismatch"; rc >= 2 is a read error.
+- name: Check the supplied VMID's config (if VMID supplied)
+  ansible.builtin.shell: |
+    conf={{ proxmox_pve_lxc_dir }}/{{ proxmox_container_vmid_input }}.conf
+    [ -e "$conf" ] || { echo absent; exit 0; }
+    grep -q '^hostname: {{ proxmox_container_name }}$' "$conf"
+    rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    if [ "$rc" -eq 0 ]; then echo present; else echo mismatch; fi
+    sed -n 's/^hostname: *//p' "$conf" | head -1 >&2
+  args:
+    executable: /bin/bash
+  register: vmid_check
+  changed_when: false
+  failed_when: vmid_check.rc | default(2) != 0
+  when: proxmox_container_vmid_input | default('') | length > 0
+
+- name: Refuse a supplied VMID that now belongs to another container
+  ansible.builtin.fail:
+    msg: >-
+      VMID {{ proxmox_container_vmid_input }} is now
+      '{{ vmid_check.stderr | default('') | trim }}', not
+      '{{ proxmox_container_name }}': refusing to destroy it. If
+      '{{ proxmox_container_name }}' no longer exists, run
+      'remo remove <host>/{{ proxmox_container_name }} --forget'.
+  when:
+    - proxmox_container_vmid_input | default('') | length > 0
+    - (vmid_check.stdout | default('') | trim) == 'mismatch'
 
 - name: Set VMID fact
   ansible.builtin.set_fact:
     proxmox_container_vmid: >-
-      {{ proxmox_container_vmid_input
+      {{ (proxmox_container_vmid_input
+          if (vmid_check.stdout | default('') | trim) == 'present' else '')
          if (proxmox_container_vmid_input | default('') | length > 0)
          else (vmid_lookup.stdout | default('') | trim) }}
+
+# /etc/pve/lxc is only THIS node's containers. Before "absent" is believed,
+# look across the cluster: a container that lives (or was migrated) on
+# another node is not gone, and pct here cannot destroy it.
+- name: Look for the container on other cluster nodes (if not on this node)
+  ansible.builtin.shell: |
+    shopt -s nullglob
+    {% if proxmox_container_vmid_input | default('') | length > 0 %}
+    confs=({{ proxmox_pve_nodes_dir }}/*/lxc/{{ proxmox_container_vmid_input }}.conf)
+    {% else %}
+    confs=({{ proxmox_pve_nodes_dir }}/*/lxc/*.conf)
+    {% endif %}
+    [ -n "${confs[0]:-}" ] || exit 1
+    matches=$(grep -l '^hostname: {{ proxmox_container_name }}$' "${confs[@]}")
+    rc=$?
+    printf '%s\n' "$matches" | head -1
+    exit "$rc"
+  args:
+    executable: /bin/bash
+  register: cluster_lookup
+  changed_when: false
+  failed_when: cluster_lookup.rc | default(2) > 1
+  when: proxmox_container_vmid | default('') | length == 0
+
+- name: Fail when the container lives on another cluster node
+  ansible.builtin.fail:
+    msg: >-
+      Container '{{ proxmox_container_name }}' is not on this node but its
+      config is at {{ cluster_lookup.stdout | default('') | trim }}: destroy it
+      from that node. Nothing was destroyed and the registry entry is kept.
+  when:
+    - proxmox_container_vmid | default('') | length == 0
+    - cluster_lookup.rc | default(1) == 0
 
 - name: Set existence fact
   ansible.builtin.set_fact:
