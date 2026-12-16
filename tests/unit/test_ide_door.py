@@ -322,7 +322,11 @@ def test_cookie_checks(world: World) -> None:
     v, label, expiry, sig = value.split(".")
     tampered = f"{name}={v}.{label}.{int(expiry) + 1}.{sig}"
     assert not world.door.cookie_ok(tampered, world.label)
-    assert not world.door.cookie_ok(f"{name}={v}.{label}.{expiry}.{sig[:-2]}AA", world.label)
+    # Change the signature's last character to a different one: a fixed
+    # replacement ("AA") was a no-op whenever the real signature ended in it.
+    forged = sig[:-1] + ("B" if sig.endswith("A") else "A")
+    assert forged != sig
+    assert not world.door.cookie_ok(f"{name}={v}.{label}.{expiry}.{forged}", world.label)
     assert not world.door.cookie_ok(f"remo_ide_h0000000000={value}", world.label)
     world.clock.now += door_mod.COOKIE_MAX_AGE_SECONDS
     assert not world.door.cookie_ok(good, world.label)
