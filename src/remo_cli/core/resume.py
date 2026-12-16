@@ -8,12 +8,18 @@ table-testable. The two host-touching helpers (:func:`run_lookup`,
 resume must never be worse than ``remo shell``, and must never attach to a
 session it has not seen live (FR-010: no blind attach, no new session).
 
+The 5 s budget times the lookup, not the connection (spec 037, #246): on a
+slow path — SSH over SSM — setting up the connection alone can take longer.
+:func:`run_lookup` first establishes the (multiplexed) connection under its
+own :data:`CONNECT_TIMEOUT_S` budget, so the lookup that follows reuses it.
+
 No Click, no provider knowledge: the upgrade command a stale host needs is
 passed in by the caller (``cli/shell.upgrade_command_hint``).
 """
 
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
@@ -33,6 +39,11 @@ from remo_cli.core.tab_records import TabRecord
 from remo_cli.models.host import KnownHost
 
 LOOKUP_TIMEOUT_S = 5.0
+
+#: Budget for establishing the connection before the lookup (spec 037). The
+#: master it leaves behind (ControlPersist) carries the lookup and the
+#: liveness check, so only those are held to :data:`LOOKUP_TIMEOUT_S`.
+CONNECT_TIMEOUT_S = 30.0
 
 #: ``unreachable`` is a lookup that failed at the SSH transport (exit 255,
 #: timeout, spawn failure); ``failed`` is any other client error (malformed
@@ -189,15 +200,43 @@ def _ssh_prefix(host: KnownHost) -> list[str]:
     return get_host_access(host).command_prefix(host, batch=True)
 
 
+def warm_connection(host: KnownHost) -> bool:
+    """Establish the connection to *host* within :data:`CONNECT_TIMEOUT_S`.
+
+    Runs ``true`` over the same multiplexed, BatchMode prefix the lookup
+    uses, leaving a ControlPersist master behind for it. False when the
+    connection could not be made (ssh failure, timeout, spawn failure). A
+    host reached without SSH (the local host) needs no warm-up.
+    """
+    access = get_host_access(host)
+    if not access.remote:
+        return True
+    argv = [*access.command_prefix(host, batch=True), "true"]
+    try:
+        result = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=CONNECT_TIMEOUT_S,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return result.returncode == 0
+
+
 def run_lookup(host: KnownHost, key: str) -> tuple[TabLookup | None, LookupStatus]:
     """Ask *host* which project this tab used, within the 5 s budget (FR-015).
 
+    The connection is made first, under its own budget (spec 037, #246); a
+    host that cannot be reached reads as ``unreachable`` without a lookup.
     A host that cannot even be addressed (the local host before `remo local
     setup` has run: ``PreconditionError`` from the access layer) reads as
     ``failed`` like any other unanswered lookup; the connection that follows
     reports the actionable message, so resume never ends in a traceback.
     """
     try:
+        if not warm_connection(host):
+            return None, "unreachable"
         return lookup_tab(_ssh_prefix(host), key, timeout=LOOKUP_TIMEOUT_S), "ok"
     except TabLookupUnsupported:
         return None, "unsupported"

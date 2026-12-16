@@ -1,0 +1,117 @@
+# Transports
+
+How Remo reaches a host, what each way in can do, and what has actually been
+tested. Ordinary SSH is Remo's primary transport. **SSM is optional**: nothing
+in Remo needs an AWS account unless you choose an EC2 host or enroll an SSM
+connector.
+
+| Transport | Used for | Status |
+|-----------|----------|--------|
+| **Direct SSH** | Every non-EC2 host: Hetzner, Incus, Proxmox, any server you added | Supported |
+| **SSH over SSM** | `ec2` hosts: SSH tunnelled through an SSM session by a `ProxyCommand` | Supported |
+| **SSM connector** | Reaching an exposed project from the AWS CLI through an enrolled connector ([docs/ssm-connector.md](ssm-connector.md)) | **Preview** |
+| **Local host** | `remo local`: this machine, no network hop ([docs/local.md](local.md)) | Supported |
+
+## What each transport can do
+
+Each cell says what works and where the evidence comes from. "Unit" means
+argv/behaviour tests in the automated suite. "Real sshd" means the automated
+integration tests in `tests/integration/` that run against a real OpenSSH
+server on loopback and run in CI. "PR smoke" and "Paid smoke" are jobs in
+`.github/workflows/smoke-test.yml`: the Incus job runs on every pull request,
+the AWS and Hetzner jobs run on pushes to `main`, weekly, and on demand.
+
+| Capability | Direct SSH | SSH over SSM (EC2) | SSM connector (preview) | Local host |
+|------------|------------|--------------------|-------------------------|------------|
+| Shell / attach (`remo shell`) | Works. Real sshd, PR smoke (Incus), paid smoke (Hetzner: SSH connection) | Works. Unit (same SSH argv plus `ProxyCommand`); paid smoke (AWS) proves the SSH-over-SSM connection | Connector attach through `remo-attach` only. Verified live once, 2026-09-29, one shape, **before the tmux switch** ([what has been verified](ssm-connector.md#what-has-been-verified)) | Works. Unit |
+| `remo resume` | Works. Unit | Works. Unit; real sshd behind a slow `ProxyCommand` standing in for SSM (connection setup alone takes longer than the 5 s lookup budget). Not run live on EC2 | Not offered | Works. Unit |
+| Port forwarding (`-L`) | Works. Real sshd, PR smoke (Incus) | Same SSH argv as direct SSH. Unit. Not run live | **Not offered** | Refused: the ports are already on this machine |
+| File copy (`remo cp`) | Works. Real sshd, PR smoke (Incus) | Same `rsync -e ssh …` command as direct SSH. Unit. Not run live | **Not offered** | Refused: copy files directly |
+| Editor / IDE | No Remo claim | No Remo claim | **Not offered**: no browser or IDE path | No Remo claim |
+
+macOS (including its `openrsync`) has not been run for `-L` or `remo cp`;
+the real-sshd tests run on Linux (tracked in issue #332).
+
+## Reachability
+
+- **Direct SSH**: your workstation dials the host's SSH port. The host needs
+  that one inbound port reachable from you.
+- **SSH over SSM (EC2)**: the instance's SSM agent dials AWS over outbound
+  HTTPS and the SSH session rides an SSM session (`AWS-StartSSHSession`). The
+  instance needs no inbound port; your workstation needs the AWS CLI and the
+  Session Manager plugin ([docs/ec2.md](ec2.md#ssm-session-manager)).
+- **SSM connector (preview)**: the caller's AWS CLI dials AWS; SSM Agent on
+  the connector dials AWS outbound; the connector then dials each exposed
+  host over ordinary SSH. That the connector itself needs no inbound port has
+  been verified for one shape only — an LXC exposing itself
+  ([evidence](ssm-connector.md#what-has-been-verified)). Reaching any other
+  exposed host has not been verified yet.
+- **Local host**: no network hop.
+
+## Authentication
+
+- **Direct SSH and SSH over SSM**: your SSH key, and a host key verified
+  before first use ([docs/ssh-host-trust.md](ssh-host-trust.md)).
+  A changed host key stops the connection. SSH over SSM additionally needs AWS credentials allowed to start an SSM
+  session on the instance.
+- **SSM connector (preview)**: AWS IAM authorizes the caller (a
+  least-privilege policy limits them to the `remo-attach` document on
+  connector nodes) and Session Manager **Run As** picks the OS user on the
+  connector. The connector then uses its own SSH identity and its own
+  verified host-key pins for each exposed host — never the caller's keys
+  ([docs/ssm-connector.md](ssm-connector.md#reachability-authentication-and-limits)).
+- **Local host**: your own user on this machine.
+
+## Port forwarding guarantees
+
+`remo shell -L PORT` and `remo shell -L LOCAL:REMOTE` (also on `remo resume`)
+forward a port on your machine to the host's own loopback. On every SSH
+transport (direct and EC2):
+
+- The forward listens on `127.0.0.1` only, even if your SSH configuration
+  sets `GatewayPorts yes`, and the browser tab remo opens uses
+  `http://127.0.0.1:PORT`. A client that tries `localhost` as `::1` first
+  falls back to `127.0.0.1` unless another program answers on `::1`.
+- The forward ends when the session ends. A session with forwards gets its
+  own SSH connection instead of sharing Remo's background connection (or one
+  your own SSH configuration shares), so the forward cannot outlive
+  `remo shell`.
+- A forward that cannot be set up stops the connection before the session
+  starts, and a `ClearAllForwardings yes` in your SSH configuration does not
+  drop it. Remo first checks each local port by binding it itself and refuses
+  a port that is in use, needs administrator rights, or is named twice, with
+  a one-line message — before anything connects (no instance start, version
+  check or resume lookup first); SSH then refuses to start the session if the
+  port is taken in the moment between that check and the connection. A port
+  held only by the finished connections of an earlier forward is free again.
+- A malformed `-L` value is a one-line error with exit status 1.
+
+## Copy rules
+
+`remo cp` runs `rsync` over the same SSH connection settings `remo shell`
+uses (`:path` is the current host, `name:path` names one).
+
+- A directory needs `-r` in **both** directions. Without it the copy fails
+  with exit status 1, names the directory, and copies no directory.
+- `remo cp -r ./site :/srv/` creates `/srv/site`; `remo cp -r ./site/ :/srv/`
+  copies the contents of `site` into `/srv/`.
+- File modes are kept; ownership is not (files belong to the receiving user).
+- Paths with spaces and quotes work, including a known-hosts file in a
+  directory whose name contains spaces. A path that starts with `-` is always
+  a path, never an rsync option (`remo cp -- -notes.txt :/tmp/`).
+- Failures exit non-zero with a hint: rsync missing on this machine or on
+  the host, a missing source, a missing destination parent, a destination
+  path that runs through a file, permission denied at the destination, or a
+  failed SSH connection.
+
+## Known open issues
+
+- **Intermittent SSM `TargetNotConnected` on EC2 SSH-over-SSM.** Right after
+  Docker installs on a new EC2 instance, the SSM agent sometimes stops
+  answering for a while and the next connection fails with
+  `TargetNotConnected`. The cause is not yet known. The AWS smoke job has a
+  failure-only "Diagnose SSM connectivity" step that waits for SSM to come
+  back and prints what the instance saw. It is not fixed yet.
+- **The SSM connector is a preview.** Its live checklist is listed in
+  [specs/037-transport-qualification/quickstart.md](../specs/037-transport-qualification/quickstart.md)
+  (Part B) and has not been run since the switch to tmux.

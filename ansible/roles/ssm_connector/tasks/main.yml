@@ -6,9 +6,11 @@
 # connector's own vantage point. Idempotent: a second run with the same
 # inputs reports no changes (Constitution VII).
 #
-# `ssm_activation_code` is handled ONLY by task 1 (defensive re-assert) and
-# task "Register the connector" below — both carry `no_log: true` so the
-# secret never reaches a log line, a failure dump, or `-v` output
+# `ssm_activation_code` is handled ONLY by the "Require an activation code"
+# check (spec 037: required only while the node is unregistered — codes are
+# single-use) and task "Register the connector" below — both carry
+# `no_log: true` so the secret never reaches a log line, a failure dump, or
+# `-v` output
 # (Constitution "secrets never in logs"; research R6 documents the one
 # connector-side residual this role cannot avoid: the code is briefly a
 # process argument to `amazon-ssm-agent -register` on the connector itself).
@@ -19,16 +21,31 @@
       - ansible_os_family | default('') == 'Debian'
       - ssm_activation_id is defined and (ssm_activation_id | string | length) > 0
       - ssm_region is defined and (ssm_region | string | length) > 0
-      - ssm_activation_code is defined and (ssm_activation_code | string | length) > 0
       - (remo_required_host_key_policy | default('') | length) > 0
       - >-
         (remo_source | default('') | length) > 0
         or ((remo_release_wheel | default({})).sha256 | default('')) is match('^[0-9a-f]{64}$')
     fail_msg: >-
-      ssm_connector requires a Debian-family host plus ssm_activation_id, ssm_region,
-      ssm_activation_code and a verified CLI artifact or explicit source. Run this role through
+      ssm_connector requires a Debian-family host plus ssm_activation_id, ssm_region
+      and a verified CLI artifact or explicit source. Run this role through
       'remo connector enroll', not directly.
     quiet: true
+  no_log: true
+
+- name: Probe for an existing SSM registration
+  ansible.builtin.stat:
+    path: /var/lib/amazon/ssm/registration
+  register: ssm_registration_probe
+  changed_when: false
+
+- name: Require an activation code when the connector is not registered yet
+  ansible.builtin.fail:
+    msg: >-
+      This connector is not registered yet and no activation code was supplied. Create a
+      fresh hybrid activation (codes are single-use) and run 'remo connector enroll' again.
+  when:
+    - not (ssm_registration_probe.stat.exists | default(false))
+    - (ssm_activation_code | default('') | string | trim | length) == 0
   no_log: true
 
 - name: Install base packages (openssh-client curl ca-certificates)
@@ -71,12 +88,6 @@
     deb: "{{ ssm_agent_deb_url }}"
   when: not (ssm_agent_binary_probe.stat.exists | default(false))
   notify: Restart amazon-ssm-agent
-
-- name: Probe for an existing SSM registration
-  ansible.builtin.stat:
-    path: /var/lib/amazon/ssm/registration
-  register: ssm_registration_probe
-  changed_when: false
 
 - name: Stop the agent before registering
   ansible.builtin.systemd:

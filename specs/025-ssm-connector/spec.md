@@ -526,6 +526,23 @@ policy and the run-as instructions without consulting the source.
   — including whether a custom interactive document honors run-as — is
   recorded in the tracked issue and in the documentation.
 
+  **Amendment (spec 037)**: SC-008 is still open. A live run on 2026-09-29
+  covered one shape only — an unprivileged LXC connector exposing itself,
+  attaching to Zellij before the tmux switch (spec 033) — and showed
+  enrollment, an idempotent re-run, Run As honored for the custom
+  `InteractiveCommands` document, the `not-exposed` error line, a session
+  surviving a killed client, and caller-policy denials. Everything else —
+  attaching to tmux, resize, Unicode, a full-screen TUI, reconnecting, a
+  second (non-self) target, the Hetzner self-target shape, restart
+  persistence, and re-enrollment with a fresh activation — is recorded NOT
+  RUN. The gate is redesigned as the step-by-step checklist in
+  [specs/037-transport-qualification/quickstart.md](../037-transport-qualification/quickstart.md)
+  (Part B), each step naming the access it needs: an authorized AWS test
+  account with permission to create hybrid activations, session documents
+  and IAM policies, owner approval for the cost, a Proxmox host with an
+  unprivileged LXC, a Hetzner host, and a second exposed host. Until it
+  passes, the connector is presented as a preview.
+
 ## Assumptions
 
 - The operator controls an AWS account with permission to create hybrid

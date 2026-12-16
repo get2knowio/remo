@@ -564,14 +564,15 @@ class TestShellConnectTabKey:
         assert not any("REMO_TAB_KEY" in a for a in argv)
         assert "env" not in run.call_args.kwargs
 
-    def test_works_with_project_and_tunnel(self, run, hetzner_host):
+    def test_works_with_project_and_tunnel(self, run, hetzner_host, mocker):
         from remo_cli.core.ssh import shell_connect
 
+        mocker.patch("remo_cli.core.ssh.check_local_port")
         shell_connect(hetzner_host, ["8080:80"], True, project="A", tab_key="f" * 32)
 
         argv = run.call_args.args[0]
         assert "SendEnv=REMO_TAB_KEY" in argv
-        assert "-L" in argv and "8080:localhost:80" in argv
+        assert "-L" in argv and "127.0.0.1:8080:localhost:80" in argv
         assert "-tt" in argv
         assert any("project-launch" in a and "A" in a for a in argv)
         assert run.call_args.kwargs["env"]["REMO_TAB_KEY"] == "f" * 32

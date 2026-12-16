@@ -365,7 +365,14 @@ All instances use SSM Session Manager — no inbound ports are opened. The SSM a
 This is the path for `ec2`-type instances only. For non-EC2
 hosts — a Proxmox/Incus box behind home NAT, or any other server you'd
 rather not expose — see [docs/ssm-connector.md](ssm-connector.md), which
-reaches those hosts through an SSM **connector** instead.
+is designed to reach those hosts through an SSM **connector** instead (a
+preview, verified for one shape so far).
+
+What each transport supports, and the evidence behind it, is in
+[docs/transports.md](transports.md). Known open issue: right after Docker
+installs, the SSM agent on a new instance sometimes stops answering for a
+while and the next connection fails with `TargetNotConnected`; see
+[Known open issues](transports.md#known-open-issues).
 
 ### Prerequisites
 
