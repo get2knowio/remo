@@ -69,6 +69,14 @@
         cmd: amazon-ssm-agent -register -clear
       when: ssm_registration_probe.stat.exists | default(false)
 
+    # Spec 037 (FR-027): the next enroll decides whether to ask for an
+    # activation code by this file's presence, so it must be gone after an
+    # unenroll whatever `-register -clear` leaves behind.
+    - name: Remove the local SSM registration file
+      ansible.builtin.file:
+        path: /var/lib/amazon/ssm/registration
+        state: absent
+
     - name: Remove the connector's state record (connector.json)
       ansible.builtin.file:
         path: "{{ ssm_unenroll_state_dir }}/connector.json"

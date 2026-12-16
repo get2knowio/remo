@@ -1,0 +1,135 @@
+---
+# The browser editor's host parts (spec 032, contracts/ide-artifacts.md).
+# Installs; starts nothing. Not included by any play until tasks.md T040.
+#
+# Principle V: every registered variable below is read with | default().
+
+- name: Work out the editor architecture
+  vars:
+    machine: "{{ ansible_architecture | default(ansible_facts.architecture | default('')) | lower }}"
+  ansible.builtin.set_fact:
+    ide_arch: "{{ {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(machine, machine) }}"
+
+- name: Require a supported editor architecture
+  ansible.builtin.assert:
+    that:
+      - ide_arch in ['x86_64', 'aarch64']
+    fail_msg: >-
+      Unsupported editor architecture {{ ide_arch | default('unknown', true) }}.
+      Use a host with x86_64 or aarch64 and gather its architecture facts.
+    quiet: true
+
+# Before any download: both architectures of both artifacts must carry a
+# real digest, so a release can never be installed on one architecture and
+# refused on the other.
+- name: Refuse an artifact without both pinned digests
+  vars:
+    pins: "{{ ((ide_sha256 | default({})).get(item.name, {}) | default({})).get(item.version, {}) | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - (pins.get('x86_64', '') | string) is match('^[0-9a-f]{64}$')
+      - (pins.get('aarch64', '') | string) is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      The editor's artifact digests are not set: {{ item.name }} {{ item.version }}
+      needs SHA-256 pins for both x86_64 and aarch64
+      (see specs/032-browser-session/tasks.md T040).
+    quiet: true
+  loop:
+    - { name: code-server, version: "{{ ide_code_server_version }}" }
+    - { name: caddy, version: "{{ ide_caddy_version }}" }
+  loop_control:
+    label: "{{ item.name }} {{ item.version }}"
+
+- name: Create the editor folders
+  ansible.builtin.file:
+    path: "{{ ide_root }}/{{ item }}"
+    state: directory
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0755'
+  loop: ['', 'code-server', 'caddy', 'door', 'extension', 'extension/src']
+
+- name: Install code-server and Caddy
+  ansible.builtin.include_tasks: fetch_artifact.yml
+  loop:
+    - name: code-server
+      version: "{{ ide_code_server_version }}"
+      url: >-
+        {{ ide_code_server_download_base }}/v{{ ide_code_server_version }}/code-server-{{
+        ide_code_server_version }}-linux-{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ide_arch] }}.tar.gz
+      strip: 1
+    - name: caddy
+      version: "{{ ide_caddy_version }}"
+      url: >-
+        {{ ide_caddy_download_base }}/v{{ ide_caddy_version }}/caddy_{{
+        ide_caddy_version }}_linux_{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ide_arch] }}.tar.gz
+      strip: 0
+  loop_control:
+    loop_var: ide_artifact
+    label: "{{ ide_artifact.name }} {{ ide_artifact.version }}"
+
+- name: Install the door helper
+  ansible.builtin.copy:
+    src: remo_ide_door.py
+    dest: "{{ ide_root }}/door/remo_ide_door.py"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0755'
+
+- name: Install the extension's sources and packer
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ ide_root }}/extension/{{ item.dest }}"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0644'
+  loop:
+    - { src: pack_vsix.py, dest: pack_vsix.py }
+    - { src: remo-terminals/package.json, dest: src/package.json }
+    - { src: remo-terminals/extension.js, dest: src/extension.js }
+    - { src: remo-terminals/sync.js, dest: src/sync.js }
+    - { src: remo-terminals/viewer.sh, dest: src/viewer.sh }
+  loop_control:
+    label: "{{ item.dest }}"
+  register: ide_extension_sources
+
+# A package older than its sources goes first, so a run that stops before
+# the pack below (a dropped connection, a failed pack) leaves no package and
+# the next run packs again instead of keeping the old one for good.
+- name: Drop a package older than its sources
+  ansible.builtin.file:
+    path: "{{ ide_root }}/extension/remo-terminals.vsix"
+    state: absent
+  when: ide_extension_sources.changed | default(false)
+
+- name: Look for the packed extension
+  ansible.builtin.stat:
+    path: "{{ ide_root }}/extension/remo-terminals.vsix"
+  register: ide_extension_vsix
+
+# Packed on the host from the sources just installed (deterministic bytes),
+# and only when no package of these sources exists yet.
+- name: Pack the extension for an offline install
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts.python.executable | default('python3') }}"
+      - "{{ ide_root }}/extension/pack_vsix.py"
+      - "{{ ide_root }}/extension/src"
+      - "{{ ide_root }}/extension/remo-terminals.vsix"
+  when: not (ide_extension_vsix.stat.exists | default(false))
+  changed_when: true
+
+- name: Own the packed extension
+  ansible.builtin.file:
+    path: "{{ ide_root }}/extension/remo-terminals.vsix"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0644'
+
+- name: Record the versions in use
+  ansible.builtin.copy:
+    dest: "{{ ide_root }}/CURRENT"
+    content: "{{ ide_code_server_version }} {{ ide_caddy_version }}\n"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0644'

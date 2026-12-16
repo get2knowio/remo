@@ -16,18 +16,21 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from enum import StrEnum
 
 import remo_cli
 from remo_cli.core.ansible_runner import run_playbook
 from remo_cli.core.connector import (
     DOCUMENT_NAME,
     DOCUMENT_VERSION,
+    LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT,
     LAUNCHER_PATH,
     RUN_AS_USER_DEFAULT,
     SSH_HOST_KEY_POLICY,
@@ -38,15 +41,17 @@ from remo_cli.core.connector import (
     format_error_line,
     load_document_text,
     load_exposure,
+    release_predates_contract,
     state_dir,
 )
 from remo_cli.core.errors import OperationFailedError, PreconditionError, UserAbortedError
 from remo_cli.core.host_access import get_host_access
+from remo_cli.core.install_record import InstallOrigin, detect_origin, load_record
 from remo_cli.core.known_hosts import get_known_hosts
 from remo_cli.core.registry import RegistryError, known_host_to_entry
 from remo_cli.core.ssh import build_ssh_base_cmd, build_ssh_opts
 from remo_cli.core.validation import validate_project_name, validate_region
-from remo_cli.core.version import ReleaseLookupError, get_release_cli_wheel
+from remo_cli.core.version import ReleaseLookupError, ReleaseWheel, get_release_cli_wheel
 from remo_cli.models.host import KnownHost
 
 #: The Session-Manager-assigned user a session runs as when the account
@@ -302,7 +307,138 @@ def build_connector_registry_json(exposed: list[KnownHost], connector_name: str)
 # ---------------------------------------------------------------------------
 
 
-def enroll(
+#: Fixed remote command for the registration probe (spec 037 contracts/
+#: connector-enroll.md): exactly one token on stdout, nothing interpolated.
+REGISTRATION_PROBE_COMMAND = (
+    "if sudo -n true 2>/dev/null; then "
+    "if sudo -n test -e /var/lib/amazon/ssm/registration; "
+    "then echo REGISTERED; else echo UNREGISTERED; fi; "
+    "else echo NOSUDO; fi"
+)
+REGISTRATION_PROBE_TIMEOUT_S = 30.0
+
+_SOURCE_PIN_EXAMPLE = "'remo-cli @ git+https://github.com/get2knowio/remo@<ref>'"
+
+
+class RegistrationState(StrEnum):
+    """Whether the connector already holds an SSM registration (data-model.md)."""
+
+    REGISTERED = "REGISTERED"
+    UNREGISTERED = "UNREGISTERED"
+
+
+@dataclass(frozen=True)
+class EnrollPlan:
+    """Everything `enroll` validated and resolved before any input is read
+    or any automation runs (spec 037 research R11)."""
+
+    name: str
+    activation_id: str
+    region: str
+    run_as_user: str
+    remo_version: str | None
+    remo_source: str | None
+    release_wheel: ReleaseWheel | None
+    connector_host: KnownHost
+    exposures: dict[str, list[str]]
+    exposed_hosts: list[KnownHost]
+    registration: RegistrationState
+
+    @property
+    def needs_code(self) -> bool:
+        """An activation code is single-use: only an unregistered node needs one."""
+        return self.registration is RegistrationState.UNREGISTERED
+
+
+def registration_state(host: KnownHost) -> RegistrationState:
+    """Ask the connector host whether it is already registered.
+
+    Anything but one of the two state tokens — passwordless sudo missing,
+    other output, an ssh failure or a timeout — is a refusal, so enrollment
+    never guesses whether to ask for a secret.
+    """
+    argv = get_host_access(host).probe_argv(host, REGISTRATION_PROBE_COMMAND)
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=REGISTRATION_PROBE_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PreconditionError(
+            f"Cannot determine whether '{host.name}' is registered: no answer within "
+            f"{REGISTRATION_PROBE_TIMEOUT_S:.0f}s. Check that 'remo shell {host.name}' works."
+        ) from exc
+    except OSError as exc:
+        raise PreconditionError(
+            f"Cannot determine whether '{host.name}' is registered: {exc}"
+        ) from exc
+    token = result.stdout.strip() if result.returncode == 0 else ""
+    if token == "NOSUDO":
+        raise PreconditionError(
+            f"Enrollment needs passwordless sudo on '{host.name}' for its SSH user; "
+            "configure it and re-run"
+        )
+    try:
+        return RegistrationState(token)
+    except ValueError:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        reason = detail[-1] if detail else f"ssh exited {result.returncode}"
+        raise PreconditionError(
+            f"Cannot determine whether '{host.name}' is registered ({reason}). "
+            f"Check that 'remo shell {host.name}' works."
+        ) from None
+
+
+#: An exact final or release-candidate version (FR-023): the only versions
+#: an installed CLI can pin by default. A dev, alpha/beta or local-labelled
+#: build is not a published release, whatever its origin.
+_RELEASE_PIN_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?")
+
+
+def _default_pin() -> str:
+    """The release to install when neither --remo-version nor --remo-source
+    was given: this CLI's own version, but only when this CLI IS that
+    release (spec 037 FR-023)."""
+    version = remo_cli.__version__
+    origin = detect_origin() if _RELEASE_PIN_RE.fullmatch(version) else None
+    if origin is InstallOrigin.RECORDED:
+        record, _ = load_record()
+        if record is not None and record.version == version:
+            return version
+    elif origin is InstallOrigin.PYPI:
+        return version
+    raise PreconditionError(
+        f"This remo ({version}) is not an installed release (a source checkout, or an "
+        "install whose release cannot be determined), so there is no release to pin. "
+        f"Choose one: --remo-version X.Y.Z (a GitHub release) or --remo-source {_SOURCE_PIN_EXAMPLE}"
+    )
+
+
+def _resolve_release(version: str) -> ReleaseWheel:
+    try:
+        predates = release_predates_contract(version)
+    except ValueError as exc:
+        raise PreconditionError(f"--remo-version: {exc}") from exc
+    if predates:
+        raise PreconditionError(
+            f"Remo {version} predates the connector's verified install contract (releases "
+            f"up to {LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT} lack 'remo connector "
+            "host-key-policy'). Use a newer GitHub release with --remo-version, or "
+            f"--remo-source {_SOURCE_PIN_EXAMPLE}"
+        )
+    try:
+        return get_release_cli_wheel(version)
+    except ReleaseLookupError as exc:
+        raise PreconditionError(
+            f"Cannot verify the connector's Remo {version} release. "
+            f"{exc}. Choose a manifest-backed release or use --remo-source for testing."
+        ) from exc
+
+
+def prepare_enroll(
     name: str,
     *,
     activation_id: str,
@@ -311,21 +447,13 @@ def enroll(
     run_as_user: str,
     remo_version: str | None,
     remo_source: str | None,
-    code: str,
-    verbose: bool,
-) -> int:
-    """Enroll `name` as an SSM connector (idempotent; contracts/cli.md).
+) -> EnrollPlan:
+    """Validate an enrollment and decide whether it needs an activation code.
 
-    *code* is the activation code, already read by the CLI layer (prompt or
-    stdin) — this function never reads input itself. An empty/whitespace
-    *code* is a :class:`PreconditionError` raised BEFORE the playbook runs.
+    Order (contracts/connector-enroll.md): arguments -> install pin ->
+    registration probe over SSH, so a wrong command line never costs a round
+    trip and no secret is asked for before every refusal has had its chance.
     """
-    if not code or not code.strip():
-        raise PreconditionError(
-            "Activation code is required; paste it at the prompt or pipe it on stdin"
-        )
-    code = code.strip()
-
     if not activation_id or not activation_id.strip():
         raise PreconditionError("--activation-id is required")
 
@@ -370,16 +498,79 @@ def enroll(
             )
         exposed_hosts.append(entry)
 
-    resolved_remo_version = remo_version or (None if remo_source else remo_cli.__version__)
-    release_wheel = None
-    if resolved_remo_version is not None:
-        try:
-            release_wheel = get_release_cli_wheel(resolved_remo_version)
-        except ReleaseLookupError as exc:
+    resolved_remo_version: str | None = None
+    release_wheel: ReleaseWheel | None = None
+    if not remo_source:
+        resolved_remo_version = remo_version or _default_pin()
+        release_wheel = _resolve_release(resolved_remo_version)
+
+    return EnrollPlan(
+        name=name,
+        activation_id=activation_id,
+        region=region,
+        run_as_user=run_as_user,
+        remo_version=resolved_remo_version,
+        remo_source=remo_source,
+        release_wheel=release_wheel,
+        connector_host=connector_host,
+        exposures=exposures,
+        exposed_hosts=exposed_hosts,
+        registration=registration_state(connector_host),
+    )
+
+
+def enroll(
+    name: str,
+    *,
+    activation_id: str,
+    region: str,
+    expose: tuple[str, ...],
+    run_as_user: str,
+    remo_version: str | None,
+    remo_source: str | None,
+    code: str | None,
+    verbose: bool,
+) -> int:
+    """Enroll `name` as an SSM connector (idempotent; contracts/cli.md):
+    :func:`prepare_enroll` then :func:`run_enroll`."""
+    plan = prepare_enroll(
+        name,
+        activation_id=activation_id,
+        region=region,
+        expose=expose,
+        run_as_user=run_as_user,
+        remo_version=remo_version,
+        remo_source=remo_source,
+    )
+    return run_enroll(plan, code=code, verbose=verbose)
+
+
+def run_enroll(plan: EnrollPlan, *, code: str | None, verbose: bool) -> int:
+    """Run the enrollment automation for a prepared *plan*.
+
+    *code* is the activation code, already read by the CLI layer (prompt or
+    stdin) — this function never reads input itself. It is required only
+    when the node is unregistered; for a registered node it is ignored and
+    never written anywhere (spec 037 FR-025/FR-026). A missing code for an
+    unregistered node is a :class:`PreconditionError` raised BEFORE the
+    playbook runs.
+    """
+    activation_code: str | None = None
+    if plan.needs_code:
+        if not code or not code.strip():
             raise PreconditionError(
-                f"Cannot verify the connector's Remo {resolved_remo_version} release. "
-                f"{exc}. Choose a manifest-backed release or use --remo-source for testing."
-            ) from exc
+                "Activation code is required: this connector is not registered yet. Create a "
+                "fresh activation (codes are single-use) and paste its code at the prompt or "
+                "pipe it on stdin"
+            )
+        activation_code = code.strip()
+
+    name = plan.name
+    connector_host = plan.connector_host
+    exposures = plan.exposures
+    exposed_hosts = plan.exposed_hosts
+    release_wheel = plan.release_wheel
+    remo_source = plan.remo_source
 
     conn = _connection_vars(connector_host)
     registry_json = build_connector_registry_json(exposed_hosts, name)
@@ -411,12 +602,13 @@ def enroll(
         # whitespace, so `remo_ssh_common_args=-o SendEnv=TZ` would arrive as
         # just "-o".
         payload: dict[str, object] = {
-            "ssm_activation_code": code,
             "connector_exposures": exposures_payload,
             "connector_registry_json": registry_json,
             "connector_exposed_hosts": exposed_hosts_payload,
             "remo_required_host_key_policy": SSH_HOST_KEY_POLICY,
         }
+        if activation_code is not None:
+            payload["ssm_activation_code"] = activation_code
         payload.update(_connection_extra_vars(conn))
         if remo_source:
             payload["remo_source"] = remo_source
@@ -427,13 +619,13 @@ def enroll(
 
         extra: list[str] = [
             "-e", f"@{path}",
-            "-e", f"ssm_activation_id={activation_id}",
-            "-e", f"ssm_region={region}",
+            "-e", f"ssm_activation_id={plan.activation_id}",
+            "-e", f"ssm_region={plan.region}",
             "-e", f"connector_name={name}",
-            "-e", f"connector_run_as_user={run_as_user}",
+            "-e", f"connector_run_as_user={plan.run_as_user}",
         ]
-        if not remo_source:
-            extra += ["-e", f"remo_version={resolved_remo_version}"]
+        if plan.remo_version is not None:
+            extra += ["-e", f"remo_version={plan.remo_version}"]
 
         rc = run_playbook("ssm_connector_enroll.yml", extra, verbose=verbose)
     finally:

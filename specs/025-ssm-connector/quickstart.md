@@ -51,6 +51,15 @@ uv run remo connector document | grep -c '"target"'   # 1 parameter
 
 ## D. Enrollment (needs a test AWS account and a Debian/Ubuntu host in your registry)
 
+> **Amendment (spec 037)**: §D–F are superseded by the scripted live
+> checklist in
+> [specs/037-transport-qualification/quickstart.md](../037-transport-qualification/quickstart.md)
+> (Part B), which also covers tmux attach, restart persistence and
+> re-enrollment with a fresh activation. Re-running enrollment on a
+> registered connector no longer asks for the activation code, and an
+> enrollment from a source checkout needs `--remo-version` or
+> `--remo-source`.
+
 ```bash
 aws ssm create-activation --region eu-central-1 --iam-role SSMServiceRole \
   --registration-limit 1 --tags Key=remo:role,Value=connector
@@ -71,7 +80,7 @@ T=$(python3 -c "import base64,json;print(base64.urlsafe_b64encode(json.dumps({'v
 aws ssm start-session --region eu-central-1 --target mi-… --document-name remo-attach --parameters target=$T
 ```
 
-Check: same Zellij session as `remo shell -p remo`; resize; Unicode; a full-screen TUI; kill the client, session survives; a non-exposed project → `remo-connector-error: not-exposed …`; `whoami` inside the session shell is the target's Remo user and `ps -o user= -p $PPID` on the connector shows the run-as user. Repeat for a second, non-AWS target; then the LXC (restart the container, confirm the node stays registered) and the Hetzner self-target shapes.
+Check: same tmux session as `remo shell -p remo` (Amendment, spec 037: the 2026-09-29 run predates the tmux switch and attached to Zellij); resize; Unicode; a full-screen TUI; kill the client, session survives; a non-exposed project → `remo-connector-error: not-exposed …`; `whoami` inside the session shell is the target's Remo user and `ps -o user= -p $PPID` on the connector shows the run-as user. Repeat for a second, non-AWS target; then the LXC (restart the container, confirm the node stays registered) and the Hetzner self-target shapes.
 
 ## F. Unenroll
 

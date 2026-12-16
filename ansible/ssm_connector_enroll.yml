@@ -13,7 +13,9 @@
 # enroll` writes and deletes. See docs/ssm-connector.md.
 #
 # Required extra-vars (all supplied by the CLI): ssm_activation_id, ssm_region,
-# ssm_activation_code (vars-file only), connector_name, connector_run_as_user,
+# ssm_activation_code (vars-file only, and only when the connector is not yet
+# registered — spec 037: codes are single-use, so a re-run sends none),
+# connector_name, connector_run_as_user,
 # remo_version OR remo_source, remo_ssh_host, remo_ssh_user, remo_ssh_port,
 # connector_registry_json, connector_exposures, connector_exposed_hosts.
 # Optional: remo_ssh_identity, remo_ssh_common_args.
@@ -30,11 +32,10 @@
         that:
           - ssm_activation_id is defined and (ssm_activation_id | string | length) > 0
           - ssm_region is defined and (ssm_region | string | length) > 0
-          - ssm_activation_code is defined and (ssm_activation_code | string | length) > 0
         fail_msg: >-
-          ssm_connector_enroll.yml needs ssm_activation_id, ssm_region and
-          ssm_activation_code (passed via "-e @<vars file>"). Run it through
-          'remo connector enroll' rather than directly.
+          ssm_connector_enroll.yml needs ssm_activation_id and ssm_region (and, for a
+          connector that is not registered yet, ssm_activation_code via "-e @<vars file>").
+          Run it through 'remo connector enroll' rather than directly.
         quiet: true
       no_log: true
 

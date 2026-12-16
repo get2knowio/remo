@@ -533,7 +533,15 @@ cmd_name() {
 }
 
 cmd_busy() {
-    [ "$#" -eq 1 ] || usage
+    # busy N [--print]: --print (spec 032, the editor's "End terminal N
+    # (PROGRAM) everywhere?" question) also writes the foreground program's
+    # name, filtered like a terminal name, when the answer is "busy".
+    print_fg=
+    if [ "$#" -eq 2 ] && [ "$2" = --print ]; then
+        print_fg=1
+    elif [ "$#" -ne 1 ]; then
+        usage
+    fi
     have_socket || die 4 "no terminal $1"
     choose_tmux
     term_exists "$1" || die 4 "no terminal $1"
@@ -544,6 +552,10 @@ cmd_busy() {
         mine=${mine##*/}
     fi
     [ "$fg" = "$mine" ] && return 1
+    if [ -n "$print_fg" ]; then
+        fg=$(filter_name "$fg")
+        [ -z "$fg" ] || printf '%s\n' "$fg"
+    fi
     return 0
 }
 

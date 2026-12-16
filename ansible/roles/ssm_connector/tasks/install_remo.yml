@@ -63,7 +63,17 @@
           - host-key-policy
       register: ssm_candidate_policy
       changed_when: false
-      failed_when: >-
+      failed_when: false
+
+    - name: Refuse a candidate that does not implement the required host-key policy
+      ansible.builtin.fail:
+        msg: >-
+          The selected Remo ({{ (remo_release_wheel | default({})).filename | default(remo_source | default('?')) }})
+          does not implement the connector's required SSH host-key policy
+          '{{ remo_required_host_key_policy }}' (`remo connector host-key-policy`), so it cannot
+          run a connector. Use a newer GitHub release with --remo-version, or
+          --remo-source with a git ref that implements it (spec 037).
+      when: >-
         (ssm_candidate_policy.rc | default(1)) != 0
         or (ssm_candidate_policy.stdout | default('') | trim) != remo_required_host_key_policy
 

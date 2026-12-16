@@ -194,6 +194,35 @@ class TestRecordRefresh:
         assert world.connect.call_args.kwargs["project"] == "A"
 
 
+class TestTunnelRefusedBeforeConnecting:
+    """Spec 037 FR-004/FR-006: a malformed or taken -L is refused before the
+    instance auto-start and the lookup, which connect to the host."""
+
+    def test_malformed_tunnel_refused_before_auto_start_and_lookup(self, runner, world):
+        tab_records.record(world.key, "H", "A")
+        result = runner.invoke(resume, ["-L", "nope"])
+        assert result.exit_code == 1
+        assert "Invalid tunnel specification 'nope'" in result.output
+        assert "Traceback" not in result.output
+        world.autostart.assert_not_called()
+        world.lookup.assert_not_called()
+        world.connect.assert_not_called()
+
+    def test_taken_port_refused_before_auto_start_and_lookup(self, runner, world):
+        import socket
+
+        tab_records.record(world.key, "H", "A")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen(1)
+            port = busy.getsockname()[1]
+            result = runner.invoke(resume, ["-L", str(port)])
+        assert result.exit_code == 1
+        assert "already in use" in result.output
+        world.autostart.assert_not_called()
+        world.lookup.assert_not_called()
+
+
 class TestRecordRefreshOnlyOnAttempt:
     """Issue #248: resume's silent refresh happens only once ssh is about to
     run — a declined prompt or a refused -L leaves the previous record."""

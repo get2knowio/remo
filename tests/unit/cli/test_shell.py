@@ -886,14 +886,57 @@ class TestTabRecordedOnlyOnAttempt:
         run.assert_not_called()
         self._unchanged(key)
 
-    def test_local_port_in_use_keeps_previous_record(self, runner, tab, mocker):
+    def test_invalid_tunnel_spec_is_one_line_exit_1(self, runner, tab):
+        """Spec 037 FR-006: a typed refusal through the CLI's one exit
+        boundary — exit 1, one message line, no traceback."""
+        _, run = tab
+        result = runner.invoke(shell, ["-p", "A", "-L", "8080:80:1"])
+        assert result.exit_code == 1
+        assert "Traceback" not in result.output
+        lines = [ln for ln in result.output.splitlines() if ln.strip()]
+        assert len(lines) == 1 and "Invalid tunnel specification '8080:80:1'" in lines[0]
+        run.assert_not_called()
+
+    def test_local_port_in_use_keeps_previous_record(self, runner, tab):
+        """The collision check is a real bind on loopback (spec 037 FR-005),
+        so occupy a real port rather than faking a tool's output."""
+        import socket
+
         key, run = tab
-        mocker.patch("remo_cli.core.ssh.shutil.which", return_value="/usr/bin/ss")
-        run.return_value = mocker.Mock(stdout="LISTEN 0 4096 *:8080")
-        result = runner.invoke(shell, ["-p", "A", "-L", "8080"])
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen(1)
+            port = busy.getsockname()[1]
+            result = runner.invoke(shell, ["-p", "A", "-L", str(port)])
         assert result.exit_code != 0
         assert "already in use" in result.output
+        run.assert_not_called()
         self._unchanged(key)
+
+    def test_bad_tunnel_refused_before_auto_start_and_version_probe(self, runner, tab, mocker):
+        """Spec 037 FR-004/FR-006: nothing connects before a bad -L is
+        refused — no instance auto-start, no version probe, no upgrade offer."""
+        import socket
+
+        import remo_cli.core.ssh as ssh_mod
+
+        _, run = tab
+        mocker.patch("remo_cli.core.version.get_current_version", return_value="9.9.9")
+        start = mocker.patch.object(ssh_mod, "run_pre_connect_hook")
+        probe = mocker.patch.object(ssh_mod, "probe_host_tools", return_value=_probe(None))
+        result = runner.invoke(shell, ["-p", "A", "-L", "70000"])
+        assert result.exit_code == 1
+        assert "outside 1-65535" in result.output
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen(1)
+            port = busy.getsockname()[1]
+            result = runner.invoke(shell, ["-p", "A", "-L", str(port)])
+        assert result.exit_code == 1
+        assert "already in use" in result.output
+        start.assert_not_called()
+        probe.assert_not_called()
+        run.assert_not_called()
 
     def test_auto_start_failure_keeps_previous_record(self, runner, tab, mocker):
         from remo_cli.core.errors import OperationFailedError

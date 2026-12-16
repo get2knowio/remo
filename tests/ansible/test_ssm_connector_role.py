@@ -243,6 +243,76 @@ def test_enroll_playbook_activation_code_assert_has_no_log() -> None:
     assert code_asserts[0].get("no_log") is True
 
 
+def test_enroll_playbook_does_not_require_a_code_up_front() -> None:
+    """Spec 037 FR-025: a registered connector re-runs without a code, so
+    play 1 must not assert one; the role decides once it can see the host."""
+    plays = _load_playbook(ENROLL_PLAYBOOK)
+    for task in plays[0]["tasks"]:
+        if _module_key(task) == "ansible.builtin.assert":
+            that = yaml.dump(task["ansible.builtin.assert"].get("that", []))
+            assert "ssm_activation_code" not in that
+
+
+def _named(tasks: list[dict[str, Any]], prefix: str) -> int:
+    matches = [
+        i for i, t in enumerate(tasks) if isinstance(t.get("name"), str) and t["name"].startswith(prefix)
+    ]
+    assert len(matches) == 1, f"expected one task named {prefix!r}"
+    return matches[0]
+
+
+def test_role_requires_the_code_only_when_unregistered() -> None:
+    tasks = _load_tasks(TASKS_FILE)
+    first_assert = tasks[0]
+    assert "ssm_activation_code" not in yaml.dump(first_assert["ansible.builtin.assert"]["that"])
+
+    probe = _named(tasks, "Probe for an existing SSM registration")
+    require = _named(tasks, "Require an activation code")
+    register = _named(tasks, "Register the connector")
+    install = _named(tasks, "Install base packages")
+    assert probe < require < install < register, "fail fast, before installing anything"
+
+    task = tasks[require]
+    assert _module_key(task) == "ansible.builtin.fail"
+    assert task.get("no_log") is True
+    when = yaml.dump(task["when"])
+    assert "ssm_registration_probe.stat.exists | default(false)" in when
+    assert "ssm_activation_code | default('')" in when
+    assert "single-use" in task["ansible.builtin.fail"]["msg"]
+
+
+def test_candidate_without_the_policy_gets_an_actionable_failure() -> None:
+    tasks = _load_tasks(ROLE_DIR / "tasks" / "install_remo.yml")
+    block = next(t for t in tasks if "block" in t)["block"]
+    check = _named(block, "Check the candidate policy")
+    refuse = _named(block, "Refuse a candidate that does not implement")
+    install = _named(block, "Install the validated CLI")
+    assert check < refuse < install
+    assert block[check]["failed_when"] is False
+    task = block[refuse]
+    assert _module_key(task) == "ansible.builtin.fail"
+    msg = task["ansible.builtin.fail"]["msg"]
+    assert "host-key policy" in msg and "--remo-source" in msg and "--remo-version" in msg
+    assert "ssm_candidate_policy.rc | default(1)" in task["when"]
+
+
+def test_unenroll_removes_the_registration_file() -> None:
+    """Spec 037 FR-027: after unenroll the next enroll must see an
+    unregistered node and ask for a fresh activation code."""
+    plays = _load_playbook(UNENROLL_PLAYBOOK)
+    connector_play = next(p for p in plays if "remo_connector_group" in str(p.get("hosts", "")))
+    tasks = connector_play["tasks"]
+    clear = next(i for i, t in enumerate(tasks) if "-register -clear" in yaml.dump(t))
+    removals = [
+        i
+        for i, t in enumerate(tasks)
+        if _module_key(t) == "ansible.builtin.file"
+        and t["ansible.builtin.file"].get("path") == "/var/lib/amazon/ssm/registration"
+        and t["ansible.builtin.file"].get("state") == "absent"
+    ]
+    assert len(removals) == 1 and removals[0] > clear
+
+
 def test_enroll_playbook_uses_authorized_key() -> None:
     plays = _load_playbook(ENROLL_PLAYBOOK)
     modules = {_module_key(t) for t in plays[-1]["tasks"]}

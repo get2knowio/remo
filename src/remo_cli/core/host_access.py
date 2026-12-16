@@ -69,6 +69,7 @@ class HostAccess(Protocol):
         *,
         tty: bool,
         extra_opts: Sequence[str] = (),
+        multiplex: bool = True,
     ) -> list[str]: ...
 
     def command_prefix(self, host: KnownHost, *, batch: bool) -> list[str]: ...
@@ -92,13 +93,16 @@ class SshAccess:
         *,
         tty: bool,
         extra_opts: Sequence[str] = (),
+        multiplex: bool = True,
     ) -> list[str]:
         from remo_cli.core.ssh import build_ssh_base_cmd
 
+        # multiplex=False only for a session that forwards ports (spec 037):
+        # it must own its forwards so they end with it.
         cmd = build_ssh_base_cmd(
             host,
             tty=tty,
-            multiplex=True,
+            multiplex=multiplex,
             control_dir=None,
             extra_opts=list(extra_opts) or None,
         )
@@ -160,6 +164,7 @@ class LocalAccess:
         *,
         tty: bool,
         extra_opts: Sequence[str] = (),
+        multiplex: bool = True,
     ) -> list[str]:
         return [self._bash(), "-c", remote_cmd if remote_cmd is not None else MENU_COMMAND]
 

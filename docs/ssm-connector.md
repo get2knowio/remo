@@ -1,13 +1,21 @@
 # SSM Connector
 
-Reach a Remo project session on any host you manage through AWS Systems
-Manager (SSM), with **no inbound ports** on the target and no VPN. A
-**connector** is a Linux machine remo already manages, enrolled as an SSM
+> **Preview** (Amendment, spec 037). The connector has been verified live for
+> one deployment shape only — a connector in an unprivileged LXC exposing
+> itself, before Remo moved from Zellij to tmux. Read
+> [What has been verified](#what-has-been-verified) before relying on it.
+> SSM is an optional transport: ordinary SSH stays Remo's primary way in
+> ([Transports](transports.md)).
+
+Reach a Remo project session through AWS Systems Manager (SSM) without a VPN.
+A **connector** is a Linux machine remo already manages, enrolled as an SSM
 **hybrid-activated managed node** in your own AWS account. Starting an SSM
-session against it with Remo's session document (`remo-attach`) lands the
-caller in the same tmux/devcontainer project session that `remo shell -p
-<project>` reaches, on any host/project pair the connector was explicitly
-told to expose.
+session against it with Remo's session document (`remo-attach`) is designed to
+land the caller in the same tmux/devcontainer project session that `remo shell
+-p <project>` reaches, on any host/project pair the connector was explicitly
+told to expose. The connector needs **no inbound ports** — it only dials out —
+which has been verified for the self-target LXC shape described below; the
+other shapes are not yet verified (Amendment, spec 037).
 
 The connector is a **transport**, orthogonal to compute providers: a Proxmox
 container stays a Proxmox container, and the connector is simply a way in.
@@ -29,14 +37,45 @@ AWS CLI (Session Manager plugin)
                                           "remo-host sessions attach --project P"
                                                    │
                                                    ▼
-                                    the SAME Zellij/devcontainer session
+                                    the SAME tmux/devcontainer session
                                     `remo shell -p P` reaches on that host
 ```
 
-The connector never opens an inbound port: it dials out to AWS over HTTPS
-(SSM Agent) and dials out to each exposed host over SSH (outbound from the
-connector's own network position — which is exactly what lets it reach a
-Proxmox host behind home NAT that a workstation cannot).
+By design the connector never opens an inbound port: it dials out to AWS over
+HTTPS (SSM Agent) and dials out to each exposed host over SSH (outbound from
+the connector's own network position — which is what is meant to let it reach
+a Proxmox host behind home NAT that a workstation cannot). Reaching a host
+*other* than the connector itself has not been verified yet (see below).
+
+## Reachability, authentication and limits
+
+(Amendment, spec 037.)
+
+- **Who dials whom.** The caller's AWS CLI dials AWS; SSM Agent on the
+  connector dials AWS (outbound HTTPS only); the connector dials each exposed
+  host over ordinary SSH. Nothing dials the connector, and an exposed host
+  needs only to accept SSH from the connector's network position.
+- **Authentication.** The caller is authorized by AWS IAM: the
+  least-privilege policy below limits them to the `remo-attach` document on
+  connector-tagged nodes, and Session Manager **Run As** decides the OS user
+  the session runs as on the connector. From there the connector uses its own
+  SSH identity and its own verified Ed25519 host-key pins (spec 035) for each
+  exposed host — never the caller's keys.
+- **Limits.** The connector carries an interactive **shell/attach** only. It
+  offers no port forwarding, no file copy (`remo cp`), no `remo resume`, and
+  no editor or IDE transport. The `remo-attach` document is an
+  `InteractiveCommands` document, which AWS supports from the AWS CLI's
+  Session Manager plugin only.
+- **Optional.** Nothing else in Remo needs an AWS account or SSM; hosts keep
+  working over ordinary SSH whether or not a connector exists.
+
+## Not a browser IDE transport
+
+(Amendment, spec 037.) The SSM connector is a shell transport and nothing
+more. No browser-direct SSM editor path exists or is assumed: a browser
+data-channel client cannot use an `InteractiveCommands` document today. An
+IDE that connects over SSH tunnelled through SSM is not supported and has not
+been tested. Remo makes no browser-IDE claim for any transport.
 
 ## The v1 contract
 
@@ -185,6 +224,16 @@ Ed25519 pin. A changed Ed25519 pin requires explicit rotation. See
 Re-running enrollment with the same inputs is a no-op; re-running with a
 different `--expose` set converges the exposure file to that set.
 
+**Re-running needs no activation code** (Amendment, spec 037). Activation
+codes are single-use, so enrollment first asks the connector, over SSH,
+whether it is already registered. If it is, enrollment says so and does not
+prompt or read stdin; any code you pipe in anyway is never written anywhere.
+Only an unregistered connector — a new one, or one you unenrolled, which
+removes the registration — needs a **fresh** activation and its code.
+Enrollment refuses, before asking for anything, when it cannot tell (for
+example when SSH to the connector fails, or its SSH user lacks passwordless
+sudo).
+
 **Self-target port (known limitation)**: when the connector exposes itself,
 its registry entry is `localhost` with the port *you* registered for the
 connector. If you reach the connector through a NAT or port-forward (say
@@ -196,11 +245,26 @@ itself; register the host with its real local port, or wait for the
 release manifest, verifies the wheel checksum, and checks the candidate's
 host-key policy before replacing the connector CLI. It checks the installed
 policy again before writing enrollment state. An older installation with
-the same version string still needs to pass these checks.
+the same version string still needs to pass these checks. The connector is
+only ever installed from a GitHub release (or the explicit source below) —
+never from a package index.
 
 For an unreleased build, use `--remo-source` with an explicit PEP 508 or Git
 source. It still has to provide the required host-key policy. The options
 are mutually exclusive.
+
+**Which release gets installed** (Amendment, spec 037):
+
+- With neither option, enrollment installs the release this CLI *is* — but
+  only when this CLI is an installed release. From a source checkout (or an
+  install whose release cannot be determined) it refuses and asks you to
+  choose `--remo-version X.Y.Z` or
+  `--remo-source 'remo-cli @ git+https://github.com/get2knowio/remo@<ref>'`,
+  instead of silently pinning a release that differs from your working tree.
+- Releases up to and including `5.0.0rc3` predate the connector's install
+  contract (`remo connector host-key-policy`) and are refused before anything
+  runs. As of 2026-12-15 no published release carries that contract yet, so
+  enrollment works today only with `--remo-source`.
 
 ### Status and revocation
 
@@ -220,16 +284,44 @@ To immediately cut off an active session rather than wait for it to end:
 aws ssm terminate-session --session-id <id>
 ```
 
-## Reference deployment shapes
+## What has been verified
 
-| Shape | Verified | Not yet verified |
-|-------|----------|-------------------|
-| Dedicated connector in a Proxmox LXC, reaching several Proxmox/Incus hosts on the same LAN | **Live, 2026-09-29** (go-remo/remo-platform connector lab): enrollment of an unprivileged Ubuntu 24.04 LXC on Proxmox 9.1 by hybrid activation; SSM Agent 3.3 registers and stays Online; idempotent re-run; `remo-attach` session lands in the project's Zellij session; **Run As is honored for the custom `InteractiveCommands` document** (agent log `RunAsEnabled: true, RunAsUser: remo-connector`); unexposed project → one `remo-connector-error: not-exposed` line; killing the client leaves Zellij running; every other document denied by the caller policy | Reaching *other* hosts from the connector (the lab exposed the connector itself); interactive resize/Unicode/full-screen TUIs — tracked in issue #207 |
-| Connector directly on an isolated Hetzner host, targeting itself (self-target) | The self-target mechanics (loopback registry entry, ordinary SSH path, run-as isolation) — proven live on the LXC above, which exposed itself | The same on a real Hetzner host — tracked in issue #207 |
+(Amendment, spec 037 — this section replaces the earlier "Reference
+deployment shapes" table and scopes every claim to its evidence.)
 
-The run-as identity proof and the LXC shape's live proof were recorded on
-2026-09-29 (issue #207); resize/Unicode/full-screen-TUI checks and the
-Hetzner shape remain part of the manual gate (SC-008).
+**Verified live, 2026-09-29, on an owner's connector lab** (recorded on issue
+#207), for one shape: an unprivileged Ubuntu 24.04 LXC on Proxmox 9.1,
+enrolled by hybrid activation, **exposing itself** (self-target). That run
+predates the switch from Zellij to tmux (spec 033), so it attached to a
+Zellij session. It showed:
+
+- enrollment by hybrid activation; SSM Agent 3.3 registers and stays Online;
+  an idempotent re-run;
+- **Run As honored for the custom `InteractiveCommands` document** (agent log
+  `RunAsEnabled: true, RunAsUser: remo-connector`; `ssm-user` never created);
+- a `remo-attach` session landing in the project's session; killing the
+  client left that session running;
+- an unexposed project answered with exactly one
+  `remo-connector-error: not-exposed` line;
+- every other document, a plain shell, SSH and port-forwarding documents,
+  and EC2 targets denied by the caller policy.
+
+**Not yet verified** — each is a step of the live checklist in
+[specs/037-transport-qualification/quickstart.md](../specs/037-transport-qualification/quickstart.md)
+(Part B), recorded NOT RUN until an authorized AWS test account is used:
+
+- attaching to the same **tmux** session after the tmux switch, with resize,
+  Unicode and a full-screen TUI;
+- reconnecting to a session after a dropped client;
+- reaching an exposed host **other than** the connector;
+- the self-target shape on a **Hetzner** host, and a self-target registered
+  on a forwarded (non-22) port;
+- registration and `/etc/machine-id` surviving an LXC restart;
+- cleanup, then re-enrollment with a **fresh** activation (activation codes
+  are single-use and are never reused).
+
+Until those pass, the connector stays a preview (lifting it is tracked in
+issue #331).
 
 ## Cost
 
@@ -252,8 +344,8 @@ document does not hardcode a number.
 
 `InteractiveCommands` session documents are documented by AWS as supported
 only from the AWS CLI's Session Manager plugin (not a browser data-channel
-client) — noted here because a future browser-direct transport depends on
-that changing or being worked around; tracked in issue #209.
+client) — see [Not a browser IDE transport](#not-a-browser-ide-transport);
+tracked in issue #209.
 
 ## Docker (deferred)
 

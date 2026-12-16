@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     "-L",
     "tunnels",
     multiple=True,
-    help="Forward port: PORT or LOCAL:REMOTE",
+    help="Forward a local port (loopback only) to the host: PORT or LOCAL:REMOTE",
 )
 @click.option(
     "--no-open",
@@ -263,6 +263,13 @@ def connect_to_host(
     from remo_cli.core.ssh import probe_host_tools, shell_connect  # noqa: PLC0415
     from remo_cli.core.output import confirm, print_error, print_warning  # noqa: PLC0415
     from remo_cli.core.version import get_current_version, version_is_newer  # noqa: PLC0415
+
+    if tunnels:
+        from remo_cli.core.ssh import preflight_tunnels  # noqa: PLC0415
+
+        # Refuse a bad or taken -L before anything connects: no instance
+        # auto-start, version probe or upgrade offer first (spec 037 FR-004).
+        preflight_tunnels(host, tunnels)
 
     if not auto_started:
         host = auto_start_host(host)

@@ -1,0 +1,92 @@
+---
+# Install one pinned artifact (ide_artifact: name, version, url, strip) into
+# {{ ide_root }}/<name>/<version>-<arch>/ (FR-060, FR-061). The download is
+# checked against the committed SHA-256 before it is unpacked; a mismatch
+# fails with both digests (get_url's own message). The release is unpacked
+# into <folder>.partial and renamed into place after VERSION is written, so a
+# folder that exists is complete and is never touched again.
+
+- name: Look for the release folder's marker
+  ansible.builtin.stat:
+    path: "{{ ide_root }}/{{ ide_artifact.name }}/{{ ide_artifact.version }}-{{ ide_arch }}/VERSION"
+  register: ide_artifact_marker
+
+- name: Fetch, verify and install the release
+  when: not (ide_artifact_marker.stat.exists | default(false))
+  vars:
+    ide_target: "{{ ide_root }}/{{ ide_artifact.name }}/{{ ide_artifact.version }}-{{ ide_arch }}"
+  block:
+    - name: Create a scratch folder for the download
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: "remo-ide-{{ ide_artifact.name }}-"
+      register: ide_scratch
+
+    - name: Download the release and check its pinned digest
+      ansible.builtin.get_url:
+        url: "{{ ide_artifact.url }}"
+        dest: "{{ ide_scratch.path | default('') }}/release.tar.gz"
+        checksum: "sha256:{{ ide_sha256[ide_artifact.name][ide_artifact.version][ide_arch] }}"
+        mode: '0600'
+
+    # An incomplete folder (no VERSION) is never in use: start it again.
+    - name: Remove any incomplete copy
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ ide_target }}"
+        - "{{ ide_target }}.partial"
+
+    - name: Create the folder the release is unpacked into
+      ansible.builtin.file:
+        path: "{{ ide_target }}.partial"
+        state: directory
+        mode: '0755'
+
+    - name: Unpack the verified release
+      ansible.builtin.unarchive:
+        src: "{{ ide_scratch.path | default('') }}/release.tar.gz"
+        dest: "{{ ide_target }}.partial"
+        remote_src: true
+        extra_opts: "{{ ['--strip-components=' ~ ide_artifact.strip] if (ide_artifact.strip | int) > 0 else [] }}"
+
+    - name: Mark the release complete
+      ansible.builtin.copy:
+        dest: "{{ ide_target }}.partial/VERSION"
+        content: "{{ ide_artifact.version }}\n"
+        mode: '0644'
+
+    - name: Hand the release to the remo user
+      ansible.builtin.file:
+        path: "{{ ide_target }}.partial"
+        state: directory
+        recurse: true
+        owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+        group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+        mode: 'u+rwX,go+rX,go-w'
+
+    - name: Move the release into place
+      ansible.builtin.command:
+        argv: [mv, "{{ ide_target }}.partial", "{{ ide_target }}"]
+      changed_when: true
+  rescue:
+    - name: Remove what the failed install left behind
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ ide_scratch.path | default('') }}"
+        - "{{ ide_target }}.partial"
+      when: item | length > 0
+
+    - name: Fail with the install's own error
+      ansible.builtin.fail:
+        msg: "{{ ide_artifact.name }} {{ ide_artifact.version }}: {{ ansible_failed_result.msg | default('the install failed') }}"
+  always:
+    - name: Remove the scratch folder
+      ansible.builtin.file:
+        path: "{{ ide_scratch.path | default('') }}"
+        state: absent
+      when: (ide_scratch.path | default('')) | length > 0
+      changed_when: false

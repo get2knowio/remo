@@ -264,12 +264,16 @@ you already have, in place. Reach it from another workstation with `remo add`
 and manage any host's project list with `remo projects`. See
 [docs/local.md](docs/local.md).
 
-**SSM connector (any host, no inbound ports)**: for a host that isn't AWS at
-all — a Proxmox/Incus box behind home NAT, or an isolated server you'd
-rather not expose — enroll it as a **connector**: a hybrid-activated SSM
-managed node in your own AWS account that reaches its exposed project
-sessions with zero inbound ports and no VPN. See
-[docs/ssm-connector.md](docs/ssm-connector.md).
+**SSM connector (preview, optional)**: for a host that isn't AWS at all — a
+Proxmox/Incus box behind home NAT, or an isolated server you'd rather not
+expose — enroll it as a **connector**: a hybrid-activated SSM managed node in
+your own AWS account that attaches to its exposed project sessions, shell
+only, without a VPN. Its no-inbound-ports attach has been verified live for
+one shape (a connector LXC exposing itself, before the tmux switch); the rest
+is not yet verified — see
+[What has been verified](docs/ssm-connector.md#what-has-been-verified). Ordinary
+SSH stays the primary transport; [docs/transports.md](docs/transports.md)
+compares every way in.
 
 ---
 
@@ -484,6 +488,10 @@ remo shell -L 8080 --no-open        # Skip auto-opening browser
 
 Web ports automatically open in your browser when the tunnel is established.
 
+Forwards listen on `127.0.0.1` only and end when the session ends; a port that
+is already in use (or named twice) is refused before connecting. See
+[docs/transports.md](docs/transports.md#port-forwarding-guarantees).
+
 ### File Transfer
 
 Copy files between your local machine and any remote environment:
@@ -496,6 +504,8 @@ remo cp --progress big-file.tar :/tmp/  # Show transfer progress
 ```
 
 Uses colon notation — a bare `:path` targets your default environment, or `name:path` for a specific one.
+A directory needs `-r` in both directions; file modes are kept, ownership is
+not. See [docs/transports.md](docs/transports.md#copy-rules).
 
 ### Version Checking
 
@@ -798,9 +808,9 @@ remo local add PATH [--name N]      # Add an existing checkout in place
 remo local remove NAME              # Drop it from the list (files untouched)
 remo local list                     # Projects on this machine
 
-# SSM connector (any host, no inbound ports — see docs/ssm-connector.md)
+# SSM connector (preview: verified for one shape — see docs/ssm-connector.md)
 remo connector enroll NAME --activation-id ID --region REGION --expose HOST/PROJECT
-                                     # Turn a registered host into a connector (prompts for the activation code)
+                                     # Turn a registered host into a connector (asks for the activation code only if not yet registered)
 remo connector status NAME          # Agent state, managed-node id, region, exposed targets
 remo connector unenroll NAME [--purge] [--yes]   # Stop the agent, remove local registration
 remo connector document             # Print the shipped remo-attach session document

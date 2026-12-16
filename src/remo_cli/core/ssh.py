@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import termios
@@ -25,12 +27,12 @@ from remo_cli.core.host_access import SSH_MENU_COMMAND, TUNNEL_REFUSAL, get_host
 from remo_cli.core.output import print_info, print_warning
 from remo_cli.core.tab_records import TabAttachmentBusyError, TabRecordError, attachment_lock
 from remo_cli.core.picker import pick_environment
-from remo_cli.core.validation import validate_port, validate_project_name
+from remo_cli.core.validation import validate_project_name
 from remo_cli.models.host import KnownHost
 from remo_cli.models.host_info import HostInfo
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from remo_cli.core.provider_registry import SshProxyPlan
 
@@ -586,6 +588,148 @@ def build_project_launch_remote_cmd(
     return " ".join(parts)
 
 
+#: Every local forward binds this address explicitly, so a user ssh_config
+#: with ``GatewayPorts yes`` can never expose it to the network (spec 037
+#: FR-001; measured: a bare ``-L PORT:…`` then listened on 0.0.0.0).
+TUNNEL_BIND_ADDRESS = "127.0.0.1"
+
+_TUNNEL_SPEC_HINT = "use PORT or LOCAL:REMOTE, e.g. -L 8080 or -L 8080:3000"
+
+
+@dataclass(frozen=True)
+class TunnelSpec:
+    """One ``-L`` request: ``127.0.0.1:local_port`` -> the host's own
+    ``localhost:remote_port`` (spec 037 data-model.md TunnelSpec)."""
+
+    local_port: int
+    remote_port: int
+
+    def ssh_args(self) -> list[str]:
+        return ["-L", f"{TUNNEL_BIND_ADDRESS}:{self.local_port}:localhost:{self.remote_port}"]
+
+
+def _tunnel_port(text: str, spec: str) -> int:
+    if not (text.isascii() and text.isdigit()):
+        raise PreconditionError(f"Invalid tunnel specification '{spec}': {_TUNNEL_SPEC_HINT}")
+    port = int(text)
+    if not 1 <= port <= 65535:
+        raise PreconditionError(
+            f"Invalid tunnel specification '{spec}': port {port} is outside 1-65535"
+        )
+    return port
+
+
+def parse_tunnels(specs: Sequence[str]) -> list[TunnelSpec]:
+    """Parse ``-L`` values, refusing malformed specs and repeated local ports.
+
+    Raises :class:`PreconditionError` (never ``SystemExit``: spec 037 FR-006)
+    before anything is printed or connected.
+    """
+    parsed: list[TunnelSpec] = []
+    seen: set[int] = set()
+    for spec in specs:
+        parts = spec.split(":")
+        if len(parts) == 1:
+            local_port = remote_port = _tunnel_port(parts[0], spec)
+        elif len(parts) == 2:
+            local_port = _tunnel_port(parts[0], spec)
+            remote_port = _tunnel_port(parts[1], spec)
+        else:
+            raise PreconditionError(f"Invalid tunnel specification '{spec}': {_TUNNEL_SPEC_HINT}")
+        if local_port in seen:
+            raise PreconditionError(
+                f"Local port {local_port} is named more than once: forward each local port once"
+            )
+        seen.add(local_port)
+        parsed.append(TunnelSpec(local_port, remote_port))
+    return parsed
+
+
+def _port_has_listener(port: int) -> bool:
+    """Whether a program holds *port* on the forward's address, as opposed to
+    lingering connections only.
+
+    Binds the way ssh binds its forward listener (``SO_REUSEADDR`` + listen):
+    that fails only when a socket other than a TIME_WAIT leftover owns the
+    address. Where ``SO_REUSEADDR`` lets a more specific bind coexist with a
+    wildcard listener (macOS/BSD), a connection attempt then tells whether
+    something answers on the address.
+    """
+    reuse = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        reuse.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        reuse.bind((TUNNEL_BIND_ADDRESS, port))
+        reuse.listen(1)
+    except OSError:
+        return True
+    finally:
+        reuse.close()
+    try:
+        with socket.create_connection((TUNNEL_BIND_ADDRESS, port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def check_local_port(port: int) -> None:
+    """Refuse a local port that cannot be bound on the forward's address.
+
+    A plain stdlib bind (no ``SO_REUSEADDR``) on exactly the address ssh will
+    use — portable to every workstation, unlike the ``ss`` call it replaces,
+    which silently did nothing where ``ss`` is absent (macOS, minimal Linux).
+    A bind refused only because connections of an ended forward linger in
+    TIME_WAIT is not a refusal: ssh's own listener reuses the address.
+    A port taken between this check and ssh's own bind is caught by
+    ``ExitOnForwardFailure`` instead (spec 037 research R3/R4).
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind((TUNNEL_BIND_ADDRESS, port))
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE and not _port_has_listener(port):
+            # Only connections a finished forward served still hold the port
+            # (TIME_WAIT): ssh binds its listener with SO_REUSEADDR, so the
+            # port IS available — refusing would break re-running `-L PORT`
+            # right after a session ends (spec 037 Story 1).
+            return
+        if exc.errno == errno.EADDRINUSE:
+            raise PreconditionError(
+                f"Local port {port} is already in use on this machine: choose another "
+                "local port with -L LOCAL:REMOTE"
+            ) from exc
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            if port < 1024:
+                raise PreconditionError(
+                    f"Local port {port} needs administrator rights on this machine: forward a "
+                    f"port above 1023 instead (e.g. -L 8080:{port})"
+                ) from exc
+            raise PreconditionError(
+                f"Local port {port} cannot be bound on this machine (permission denied): "
+                "choose another port"
+            ) from exc
+        raise PreconditionError(f"Local port {port} cannot be bound on this machine: {exc}") from exc
+    finally:
+        probe.close()
+
+
+def preflight_tunnels(host: KnownHost, tunnels: Sequence[str]) -> list[TunnelSpec]:
+    """Every refusal a ``-L`` request can meet without touching the network:
+    the local host's refusal (unchanged), malformed specs, a repeated local
+    port and a local port already taken (spec 037 FR-004..FR-007).
+
+    Run by the CLI before anything connects — before an instance auto-start,
+    the version probe, an upgrade offer or resume's lookup — and again by
+    :func:`shell_connect` right before ssh, since a port can be taken while
+    an upgrade runs.
+    """
+    if tunnels and not get_host_access(host).supports_tunnels():
+        raise PreconditionError(TUNNEL_REFUSAL)
+    specs = parse_tunnels(tunnels)
+    for tunnel in specs:
+        check_local_port(tunnel.local_port)
+    return specs
+
+
 def shell_connect(
     host: KnownHost,
     tunnels: list[str],
@@ -643,47 +787,40 @@ def shell_connect(
     """
     use_project_launch = bool(project)
     access = get_host_access(host)
-    if tunnels and not access.supports_tunnels():
-        raise PreconditionError(TUNNEL_REFUSAL)
+
+    # ------------------------------------------------------------------
+    # Parse and check tunnel specifications BEFORE anything is printed or
+    # connected (spec 037 FR-004..FR-006): malformed specs, a repeated local
+    # port and a port already taken on this machine are typed refusals.
+    # The CLI ran the same checks before its own pre-connect steps; the
+    # port check repeats here because an upgrade may have run in between.
+    # ------------------------------------------------------------------
+    tunnel_specs = preflight_tunnels(host, tunnels)
 
     print_info(f"Connecting to {host.type}: {host.name} ({host.host})...")
 
-    # ------------------------------------------------------------------
-    # Parse and validate tunnel specifications
-    # ------------------------------------------------------------------
     parsed_tunnels: list[tuple[int, int]] = []
     tunnel_opts: list[str] = []
-    for spec in tunnels:
-        if ":" in spec:
-            parts = spec.split(":", 1)
-            try:
-                local_port = int(parts[0])
-                remote_port = int(parts[1])
-            except ValueError:
-                raise SystemExit(f"Error: Invalid tunnel specification: '{spec}'")
-        else:
-            try:
-                local_port = int(spec)
-                remote_port = local_port
-            except ValueError:
-                raise SystemExit(f"Error: Invalid tunnel specification: '{spec}'")
-
-        validate_port(local_port)
-        validate_port(remote_port)
-
-        # Check if local port is already in use
-        if access.supports_tunnels() and shutil.which("ss"):
-            result = subprocess.run(
-                ["ss", "-tlnH", f"sport = :{local_port}"],
-                capture_output=True,
-                text=True,
-            )
-            if result.stdout.strip():
-                raise SystemExit(f"Error: Local port {local_port} is already in use.")
-
-        tunnel_opts += ["-L", f"{local_port}:localhost:{remote_port}"]
-        print_info(f"Tunnel: localhost:{local_port} -> remote :{remote_port}")
-        parsed_tunnels.append((local_port, remote_port))
+    if tunnel_specs:
+        # The session owns its forwards: no connection sharing at all, not
+        # even one the user's own ssh_config enables (a command-line value
+        # beats the config's), or the forwards would outlive the session
+        # (FR-002). A failed forward fails the connection instead of opening
+        # a session with no tunnel (FR-003; measured: without it ssh warned
+        # and ran rc 0). A user `ClearAllForwardings yes` would drop the -L
+        # flags outright and run the session without them (measured, rc 0):
+        # the command-line value beats the config's here too.
+        tunnel_opts += [
+            "-o", "ControlPath=none",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ClearAllForwardings=no",
+        ]
+    for tunnel in tunnel_specs:
+        tunnel_opts += tunnel.ssh_args()
+        print_info(
+            f"Tunnel: {TUNNEL_BIND_ADDRESS}:{tunnel.local_port} -> remote :{tunnel.remote_port}"
+        )
+        parsed_tunnels.append((tunnel.local_port, tunnel.remote_port))
 
     # ------------------------------------------------------------------
     # Build the SSH argv via the shared builder (T058): the same
@@ -743,11 +880,17 @@ def shell_connect(
         )
         if explicit_menu:
             remote_cmd = SSH_MENU_COMMAND
+        # A session that forwards ports gets its OWN connection: through a
+        # shared ControlMaster the forwards belong to the master and outlive
+        # this session (spec 037 FR-002, research R1). Sessions without
+        # forwards keep the multiplexed argv byte for byte.
+        mux_kwargs: dict[str, bool] = {"multiplex": False} if tunnel_specs else {}
         ssh_cmd = access.interactive_argv(
             host,
             remote_cmd,
             tty=explicit_menu or (use_project_launch and not detach),
             extra_opts=extra_opts,
+            **mux_kwargs,
         )
         run_env = access.env(host, tab_key=tab_key)
 
@@ -767,8 +910,10 @@ def shell_connect(
             first_local = parsed_tunnels[0][0]
             opener = shutil.which("xdg-open") or shutil.which("open")
             if opener:
+                # The forward listens on 127.0.0.1 only: "localhost" may
+                # resolve to ::1 first, where another program can answer.
                 subprocess.Popen(
-                    [opener, f"http://localhost:{first_local}"],
+                    [opener, f"http://{TUNNEL_BIND_ADDRESS}:{first_local}"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )

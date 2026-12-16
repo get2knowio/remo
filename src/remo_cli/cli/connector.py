@@ -13,8 +13,9 @@ from remo_cli.cli.providers.factory import provider_command
 
 @click.group()
 def connector() -> None:
-    """SSM connector: enroll a host as a hybrid-activated managed node and
-    attach through the remo-attach session document (docs/ssm-connector.md)."""
+    """Preview: SSM connector — enroll a host as a hybrid-activated managed
+    node and attach through the remo-attach session document. Verified for
+    one deployment shape so far; see docs/ssm-connector.md."""
 
 
 @connector.command("attach")
@@ -78,7 +79,8 @@ def host_key_policy_cmd() -> None:
     "remo_version",
     default=None,
     metavar="VERSION",
-    help="Exact GitHub release to install on the connector (default: this CLI's version).",
+    help="Exact GitHub release to install on the connector (default: this CLI's version, "
+    "when this CLI is an installed release).",
 )
 @click.option(
     "--remo-source",
@@ -104,20 +106,20 @@ def enroll_cmd(
 
     The activation code is read from a hidden, non-echoing prompt when
     stdin is a TTY, or as one line from stdin when piped — never from a
-    flag or an environment variable.
+    flag or an environment variable. It is asked for only when NAME is not
+    registered yet: activation codes are single-use, so re-running on a
+    registered connector needs none.
     """
-    from remo_cli.core.connector import RUN_AS_USER_DEFAULT  # noqa: PLC0415
-    from remo_cli.providers.connector import enroll as provider_enroll  # noqa: PLC0415
+    from remo_cli.core.connector import PREVIEW_NOTICE, RUN_AS_USER_DEFAULT  # noqa: PLC0415
+    from remo_cli.core.output import print_info  # noqa: PLC0415
+    from remo_cli.providers.connector import prepare_enroll, run_enroll  # noqa: PLC0415
+
+    click.echo(PREVIEW_NOTICE, err=True)
 
     if remo_version and remo_source:
         raise click.UsageError("--remo-version and --remo-source are mutually exclusive")
 
-    if sys.stdin.isatty():
-        code = click.prompt("Activation code", hide_input=True)
-    else:
-        code = sys.stdin.readline().rstrip("\n")
-
-    return provider_enroll(
+    plan = prepare_enroll(
         name,
         activation_id=activation_id,
         region=region,
@@ -125,9 +127,17 @@ def enroll_cmd(
         run_as_user=run_as_user or RUN_AS_USER_DEFAULT,
         remo_version=remo_version,
         remo_source=remo_source,
-        code=code,
-        verbose=verbose,
     )
+
+    code: str | None = None
+    if not plan.needs_code:
+        print_info(f"Connector {name} is already registered: no activation code needed.")
+    elif sys.stdin.isatty():
+        code = click.prompt("Activation code", hide_input=True)
+    else:
+        code = sys.stdin.readline().rstrip("\n")
+
+    return run_enroll(plan, code=code, verbose=verbose)
 
 
 @connector.command("status")
