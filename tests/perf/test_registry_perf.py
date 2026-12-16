@@ -70,14 +70,23 @@ def _generate_hosts(count: int) -> list[KnownHost]:
 def test_200_entry_round_trip_under_100ms(tmp_config_dir):
     hosts = _generate_hosts(200)
 
-    start = time.perf_counter()
-    validate_hosts(hosts)
-    mutate_registry(lambda _current: hosts)
-    view = read_registry()
-    elapsed_ms = (time.perf_counter() - start) * 1000
+    # Best of 5: an accidentally-quadratic path is slow on every run, while a
+    # stall on a shared CI runner hits one sample (it pushed a single sample
+    # to 107-113ms on GitHub's Python 3.11 job against a ~5ms local median).
+    timings_ms: list[float] = []
+    for _ in range(5):
+        start = time.perf_counter()
+        validate_hosts(hosts)
+        mutate_registry(lambda _current: hosts)
+        view = read_registry()
+        timings_ms.append((time.perf_counter() - start) * 1000)
+        assert len(view.hosts) == 200
 
-    assert len(view.hosts) == 200
-    assert elapsed_ms < 100, f"200-entry registry round-trip took {elapsed_ms:.1f}ms (budget: 100ms)"
+    best_ms = min(timings_ms)
+    assert best_ms < 100, (
+        f"200-entry registry round-trip took {best_ms:.1f}ms at best of 5 "
+        f"(budget: 100ms; all: {', '.join(f'{t:.1f}' for t in timings_ms)})"
+    )
 
 
 def test_200_entry_read_only_is_well_under_budget(tmp_config_dir):
