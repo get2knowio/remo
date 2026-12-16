@@ -75,10 +75,19 @@
         update_cache: true
         cache_valid_time: 3600
 
+    # A mirror whose index lists a version its pool does not serve yet (a
+    # half-synced security pocket) 404s some downloads. Retrying with a fresh
+    # index rides that out: each attempt reaches another mirror backend, and
+    # apt keeps what earlier attempts already fetched.
     - name: Upgrade all packages
       ansible.builtin.apt:
         upgrade: dist
         autoremove: true
+        update_cache: true
+      register: apt_upgrade_result
+      retries: 5
+      delay: 30
+      until: apt_upgrade_result is succeeded
 
   tasks:
     - name: Configure dev tools
