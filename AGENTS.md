@@ -215,6 +215,7 @@ ansible/                   # Ansible playbooks (invoked by Python via subprocess
 │   │   └── tasks/
 │   │       └── scan_and_trust_host_key.yml  # trust-on-first-enrollment per exposed host
 │   ├── deacon/            # Pinned deacon devcontainer runtime (default for new hosts since 026)
+│   ├── ide/               # browser editor host parts (032, slice 1; in no play until its digests are set): pinned code-server + Caddy (SHA-256 verified before unpacking), files/remo_ide_door.py (the door's login, cookie and Host/Origin checks), files/remo-terminals/ (terminal-panel extension, packed offline by files/pack_vsix.py), templates/Caddyfile.j2
 │   ├── tmux/              # remo's own static tmux (033; replaces roles/zellij): defaults (release + SHA-256 pins, verified before unpacking), host build + container-tools folder, prune, templates/remo-term.sh.j2 (POSIX sh, every terminal verb) + tmux.conf.j2 (only `Ctrl ]` reserved; one status row)
 │   └── user_setup/
 │       ├── tasks/

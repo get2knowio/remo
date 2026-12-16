@@ -50,6 +50,7 @@ terminal of the project); reproduced on private sockets, not on tmux 3.8.
 | `end N` | kill terminal N everywhere (no prompt; surfaces confirm first using `busy`) | nothing | 0; 4 when N does not exist |
 | `name N NAME` | set the name (characters outside the set removed) | nothing | 0; 4 |
 | `busy N` | none | nothing | 0 when the foreground program is not the login shell; 1 when idle; 4 when N does not exist |
+| `busy N --print` (added by spec 032) | none | the foreground program's name, filtered like a terminal name, on one line, only when busy | as `busy N`; 2 for any other second argument |
 | `view` | create terminal 1 when none exists, then attach to the most recently shown terminal (FR-070) | — | 0 |
 | `view --new` | create a terminal and attach to it (slice 2 surfaces; implemented in slice 1) | — | 0; 5 |
 | `view --terminal N\|NAME` | attach to that terminal (slice 2 surfaces; implemented in slice 1) | on failure, the `list` lines on stderr | 0; 4 |

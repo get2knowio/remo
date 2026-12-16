@@ -1,0 +1,61 @@
+# remo's editor door (spec 032, contracts/door.md). Managed by remo - do not edit.
+#
+# Caddy routes; remo-ide-door decides. Every request reaches an editor only
+# after the helper's forward_auth answer: Host and Origin (FR-015, FR-016), the
+# door cookie (FR-013, FR-014), the project's marker (FR-020) and its adopted
+# socket (FR-019). The login link and the project index are the helper's own
+# routes (FR-012, FR-017). No admin endpoint, no TLS, no TCP on remote hosts.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		protocols h1
+	}
+}
+
+# The headers every response carries, Caddy's own error answers included.
+(remo_headers) {
+	header {
+		X-Frame-Options SAMEORIGIN
+		Content-Security-Policy "frame-ancestors 'self'"
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		-Server
+	}
+}
+
+http:// {
+	bind {{ ide_door_bind }}
+
+	# A client never chooses the upstream: the header is the helper's alone.
+	request_header -X-Remo-Label
+
+	import remo_headers
+
+	# The helper's own routes: the login link and the project index. Only
+	# Caddy's forward_auth below may ask /_remo/auth; a browser gets 404.
+	handle /_remo/auth {
+		respond 404
+	}
+	handle /_remo/* {
+		reverse_proxy unix/{{ ide_door_state }}/auth.sock
+	}
+	handle /_remo {
+		reverse_proxy unix/{{ ide_door_state }}/auth.sock
+	}
+
+	handle {
+		forward_auth unix/{{ ide_door_state }}/auth.sock {
+			uri /_remo/auth
+			copy_headers X-Remo-Label
+		}
+		reverse_proxy unix/{{ ide_door_state }}/upstream/{http.request.header.X-Remo-Label}.sock
+	}
+
+	# An answer Caddy makes itself (the helper or the editor cannot be
+	# reached: 502) starts with fresh headers; give it the same ones.
+	handle_errors {
+		import remo_headers
+	}
+}
