@@ -680,6 +680,27 @@ jobs:
           verify_tools
           echo "Post-upgrade dev tools verification: PASS"
 
+      # remo stores the Incus container's NAME, not its IP, so every remo
+      # command that reaches the host needs the name to resolve. Spec 039's
+      # steps below are the first to connect through remo, so the alias is set
+      # up here; "Prepare for remo cp tests" refreshes it after the container
+      # is rebuilt with a new address.
+      - name: Make the container name resolvable
+        run: |
+          sudo sed -i "/ $CONTAINER_NAME\$/d" /etc/hosts
+          echo "$HOST $CONTAINER_NAME" | sudo tee -a /etc/hosts
+          mkdir -p ~/.ssh
+          touch ~/.ssh/config
+          sed -i "/^# begin $CONTAINER_NAME alias\$/,/^# end $CONTAINER_NAME alias\$/d" ~/.ssh/config
+          cat >> ~/.ssh/config <<SSHEOF
+          # begin $CONTAINER_NAME alias
+          Host $CONTAINER_NAME
+            HostKeyAlias $HOST
+            StrictHostKeyChecking yes
+          # end $CONTAINER_NAME alias
+          SSHEOF
+          chmod 600 ~/.ssh/config
+
       # Spec 039: doctor and the inventory against a live host, a detached
       # job, and the interactive shell driven through a real PTY (#15).
       - name: Doctor and list (JSON)
@@ -828,15 +849,23 @@ jobs:
 
       - name: Prepare for remo cp tests
         run: |
-          # Make container name resolvable (remo stores name, not IP, for Incus)
-          echo "$HOST ci-test" | sudo tee -a /etc/hosts
+          # Make container name resolvable (remo stores name, not IP, for Incus).
+          # The container was rebuilt with a new address: REPLACE the alias set
+          # up before the spec 039 steps (a second line or Host block would
+          # lose to the first, stale one).
+          sudo sed -i "/ $CONTAINER_NAME\$/d" /etc/hosts
+          echo "$HOST $CONTAINER_NAME" | sudo tee -a /etc/hosts
 
           # Reuse the provider-verified IP pin for this test alias.
           mkdir -p ~/.ssh
+          touch ~/.ssh/config
+          sed -i "/^# begin $CONTAINER_NAME alias\$/,/^# end $CONTAINER_NAME alias\$/d" ~/.ssh/config
           cat >> ~/.ssh/config <<SSHEOF
-          Host ci-test
+          # begin $CONTAINER_NAME alias
+          Host $CONTAINER_NAME
             HostKeyAlias $HOST
             StrictHostKeyChecking yes
+          # end $CONTAINER_NAME alias
           SSHEOF
           chmod 600 ~/.ssh/config
 
