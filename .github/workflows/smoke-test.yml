@@ -746,6 +746,44 @@ jobs:
             "import sys,json; j=json.load(sys.stdin)['job']; assert j['status']=='cancelled', j"
           echo "job cancel: PASS"
 
+      # Spec 041: move a project from the runner (set up as the local host) to
+      # the container and back. An uncommitted file and a stash must survive
+      # both trips, and the runner must keep a backup from the first move.
+      - name: Move a project runner → container → runner
+        run: |
+          sudo apt-get install -y tmux fzf > /dev/null
+          if ! command -v deacon > /dev/null && ! command -v devcontainer > /dev/null; then
+            npm install -g @devcontainers/cli > /dev/null
+          fi
+          uv run remo local setup --projects-dir "$HOME/remo-projects"
+          P="$HOME/remo-projects/movesmoke"
+          mkdir -p "$P"
+          G="git -C $P -c user.name=ci -c user.email=ci@example.invalid"
+          $G init -q -b main
+          $G commit -q --allow-empty -m init
+          echo stashed > "$P/stashed.txt"
+          $G add stashed.txt
+          $G stash push -q -m keep-me
+          echo uncommitted > "$P/wip.txt"
+          uv run remo projects move movesmoke --to "$CONTAINER_NAME" --yes --json > move-there.json
+          REMOTE_PATH=$(python3 -c "import json; d=json.load(open('move-there.json'))['move']; assert d['outcome']=='moved', d; print(d['path'])")
+          SSH_CMD="ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o BatchMode=yes -i $HOME/.ssh/id_rsa remo@$HOST"
+          test "$($SSH_CMD "cat '$REMOTE_PATH/wip.txt'")" = uncommitted
+          $SSH_CMD "git -C '$REMOTE_PATH' stash list" | grep -q keep-me
+          test ! -e "$P"
+          uv run remo projects move movesmoke --to local --yes --json > move-back.json
+          python3 -c "import json; d=json.load(open('move-back.json'))['move']; assert d['outcome']=='moved', d"
+          test "$(cat "$P/wip.txt")" = uncommitted
+          git -C "$P" stash list | grep -q keep-me
+          uv run remo projects backups list local --json | python3 -c \
+            "import sys,json; b=json.load(sys.stdin)['backups']; assert any(x['project']=='movesmoke' and x['status']=='ok' for x in b), b"
+          uv run remo projects move movesmoke --to local --json | python3 -c \
+            "import sys,json; assert json.load(sys.stdin)['move']['outcome']=='already-moved'"
+          # Later steps (`remo cp :/tmp/…`) pick the sole registered host;
+          # deregister the runner again (its scripts and projects stay).
+          uv run remo remove local --yes
+          echo "project move round trip: PASS"
+
       - name: Snapshot — create
         run: |
           SNAP=ci-smoke-incus

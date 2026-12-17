@@ -138,10 +138,16 @@ class SshdServer:
 
 
 def _write_config(
-    root: Path, port: int, sshd_config_extra: str, session_path: str | None
+    root: Path,
+    port: int,
+    sshd_config_extra: str,
+    session_path: str | None,
+    session_env: dict[str, str] | None = None,
 ) -> Path:
     bin_dir = root / "bin"
     path = session_path or f"{bin_dir}:/usr/local/bin:/usr/bin:/bin"
+    # sshd honours only the FIRST SetEnv line, so every variable rides on it.
+    extra_env = "".join(f" {key}={value}" for key, value in (session_env or {}).items())
     config = root / "sshd_config"
     config.write_text(
         "\n".join(
@@ -159,7 +165,7 @@ def _write_config(
                 "AllowTcpForwarding yes",
                 "AcceptEnv TZ REMO_TAB_KEY",
                 f"PidFile {root / 'sshd.pid'}",
-                f"SetEnv PATH={path}",
+                f"SetEnv PATH={path}{extra_env}",
                 sshd_config_extra,
                 "",
             ]
@@ -169,10 +175,17 @@ def _write_config(
 
 
 def start_sshd(
-    root: Path, *, sshd_config_extra: str = "", session_path: str | None = None
+    root: Path,
+    *,
+    sshd_config_extra: str = "",
+    session_path: str | None = None,
+    session_env: dict[str, str] | None = None,
 ) -> SshdServer:
     """Start the server. *session_path* replaces every session's PATH (the
-    default puts ``bin_dir`` first, then the system directories)."""
+    default puts ``bin_dir`` first, then the system directories);
+    *session_env* sets more variables in every session (``HOME`` included,
+    so a test can give the "remote" side a home of its own). Values must
+    not contain spaces."""
     root.mkdir(parents=True, exist_ok=True)
     root = root.resolve()
     sshd = find_sshd()
@@ -192,7 +205,7 @@ def start_sshd(
     control_dir = root / "ctl"
     control_dir.mkdir(mode=0o700, exist_ok=True)
     port = free_port()
-    config = _write_config(root, port, sshd_config_extra, session_path)
+    config = _write_config(root, port, sshd_config_extra, session_path, session_env)
     host_key = (root / "host_ed25519.pub").read_text().split()[:2]
     known_hosts = root / "known_hosts"
     known_hosts.write_text(f"[127.0.0.1]:{port} {host_key[0]} {host_key[1]}\n")
