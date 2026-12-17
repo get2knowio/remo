@@ -22,8 +22,11 @@
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     hetzner_api_token_effective: "{{ hetzner_api_token | default(lookup('env', 'HETZNER_API_TOKEN'), true) }}"
-    # Mirror the volume-naming convention used by hetzner_server role.
-    hetzner_volume_name: "{{ hetzner_volume_name | default(hetzner_server_name + '-home') }}"
+    # Mirror the volume-naming convention used by hetzner_server role. A
+    # separate name on purpose: a play var defined in terms of itself
+    # ("hetzner_volume_name: {{ hetzner_volume_name | default(...) }}") is a
+    # recursive template, which Ansible refuses at first use.
+    hetzner_resize_volume_name: "{{ hetzner_volume_name | default(hetzner_server_name + '-home') }}"
 
   pre_tasks:
     - name: Validate required variables
@@ -41,12 +44,12 @@
     - name: Look up the volume
       hetzner.hcloud.volume_info:
         api_token: "{{ hetzner_api_token_effective }}"
-        name: "{{ hetzner_volume_name }}"
+        name: "{{ hetzner_resize_volume_name }}"
       register: existing_volume
 
     - name: Fail if volume not found
       ansible.builtin.fail:
-        msg: "No Hetzner volume found with name '{{ hetzner_volume_name }}'."
+        msg: "No Hetzner volume found with name '{{ hetzner_resize_volume_name }}'."
       when: existing_volume.hcloud_volume_info | default([]) | length == 0
 
     - name: Set current size and ID facts
@@ -63,7 +66,7 @@
     - name: Grow Hetzner volume
       hetzner.hcloud.volume:
         api_token: "{{ hetzner_api_token_effective }}"
-        name: "{{ hetzner_volume_name }}"
+        name: "{{ hetzner_resize_volume_name }}"
         size: "{{ volume_size | int }}"
         state: present
       when: (volume_size | int) > (hetzner_volume_current_size | int)

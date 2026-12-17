@@ -22,11 +22,18 @@
 - name: Resolve the devcontainer runtime for this host
   ansible.builtin.include_tasks: "{{ remo_core_ansible_dir | default(playbook_dir) }}/tasks/resolve_devcontainer_runtime.yml"
 
+# Retried with a fresh index for the same reason as the package upgrade:
+# a half-synced security pocket 404s downloads it still lists.
 - name: Install base utilities
   ansible.builtin.apt:
     name:
       - rsync
     state: present
+    update_cache: true
+  register: base_utilities_result
+  retries: 5
+  delay: 30
+  until: base_utilities_result is succeeded
 
 - name: Set system timezone
   community.general.timezone:

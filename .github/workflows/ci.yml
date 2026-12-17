@@ -9,9 +9,14 @@ on:
 permissions:
   contents: read
 
+# A pull request's run is superseded by its next push — nothing external is touched.
+# A push to main is never cancelled: each main commit gets a group of its own
+# (keyed by SHA), because release.yml's qualify job reads these checks on the
+# exact tagged commit (.github/required-checks.json, spec 038 FR-006) and a
+# cancelled run there would block the release.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true  # Superseded by a newer commit on the same ref — nothing external is touched.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -227,6 +232,36 @@ jobs:
           python3 scripts/release_manifest.py verify --dist dist \
             --manifest /tmp/manifest-rc.json --tag "rc-${VER}"
 
+  tier2-install:
+    # Spec 038 / constitution IX Tier 2: the real wheels, installed by the real
+    # install.sh with the real tool manager, from two local fixture releases
+    # (only GitHub's download/API URLs are redirected). Covers core without
+    # plugins, plugin add/remove, the provider API handshake, upgrade and
+    # rollback, tampered/partial releases and failed installs. Opted in with
+    # REMO_RUN_TIER2=1, which turns a missing tool into a failure, not a skip.
+    name: Tier 2 install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Pinned for the same reason as the macOS host-script job (#271).
+      - name: Install dependencies
+        run: uv sync --python 3.13 --all-extras --no-extra hetzner --no-extra ec2
+
+      - name: Run the Tier 2 install suite
+        env:
+          REMO_RUN_TIER2: "1"
+          # pipx ships on the Linux runner image; there its path is required.
+          REMO_TIER2_REQUIRE_PIPX: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+        run: uv run --no-sync pytest tests/tier2 -v -rs --tb=short
+
   fish-completion:
     name: Fish completion (real shell)
     runs-on: ubuntu-latest
@@ -306,7 +341,7 @@ jobs:
         run: uv sync --all-extras
 
       - name: Ruff check
-        run: uv run ruff check src/remo_cli scripts/release_manifest.py
+        run: uv run ruff check src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
 
       # mypy analyses against python_version = "3.11" from [tool.mypy], so the
       # result is independent of whichever interpreter uv resolves here. The

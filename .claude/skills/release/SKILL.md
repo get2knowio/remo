@@ -81,10 +81,23 @@ up to date (`git rev-parse HEAD` == `git rev-parse origin/main`).
    Read the `⚠ BREAKING CHANGES` block carefully — it is what drives a major
    bump, and a spurious entry there is the usual cause of an unintended one.
 4. **Run the validation gate (Step V) on the PR's head branch** so you build the
-   exact version that will publish.
-5. **Only on explicit approval**, merge it (release-please then tags `vX.Y.Z`,
-   which triggers `release.yml`: one build, the GitHub release assets —
-   wheels, then `manifest.json`, then attestations — and the GHCR image):
+   exact version that will publish. Also run the publication gates read-only,
+   so a refusal surfaces before the merge rather than after the tag:
+   ```bash
+   uv build --wheel --all-packages -o dist
+   uv run python scripts/release_integrity.py immutability --repo get2knowio/remo --dist dist
+   uv run python scripts/release_integrity.py required-checks --repo get2knowio/remo \
+     --sha "$(git rev-parse HEAD)" --contract .github/required-checks.json \
+     --list release --timeout 0
+   ```
+   An `immutability` failure on a plugin wheel means its source changed without
+   a version bump (see CONTRIBUTING.md → "The immutability gate and plugin
+   versions"); stop and report it.
+5. **Only on explicit approval**, merge it. release-please tags `vX.Y.Z`, which
+   triggers `release.yml`: `qualify` waits for every check in
+   `.github/required-checks.json` to pass on the tagged commit, then one build
+   uploads wheels + `sbom.cdx.json` (never overwriting), attests them, verifies
+   the uploaded assets and attaches `manifest.json` last; then the GHCR image.
    ```bash
    gh pr merge <number> --squash
    ```
@@ -92,7 +105,7 @@ up to date (`git rev-parse HEAD` == `git rev-parse origin/main`).
    the tag will not trigger the publish. If it's missing, warn the user and let
    them decide.
 6. After the release CI finishes, verify the release carries **3 wheels
-   (remo-cli, ec2, hetzner), `manifest.json` and attestations**
+   (remo-cli, ec2, hetzner), `sbom.cdx.json`, `manifest.json` and attestations**
    (`gh release view vX.Y.Z --json assets --jq '.assets[].name'`;
    `gh attestation verify <wheel> -R get2knowio/remo`), and that
    `ghcr.io/get2knowio/remo-web:X.Y.Z` exists. The GitHub release is the whole
@@ -163,7 +176,13 @@ files during the run, and discarding it destroys unrecoverable work.
 The usual way to get an RC onto other machines. `dev-build.yml` stamps the
 version in CI, so **no local bump is needed** and nothing is committed. The
 `prerelease` job attaches the *same* wheel the build job produced — it does not
-rebuild — to a GitHub pre-release tagged `rc-X.Y.ZrcN`.
+rebuild — to a GitHub pre-release tagged `rc-X.Y.ZrcN`. The pre-release is
+created as a **draft**; wheels + `sbom.cdx.json` are uploaded (never
+overwritten), attested and verified, `manifest.json` is attached last, and only
+then is the draft published. A run that fails part-way leaves an unpublished
+draft: inspect it, then delete it (with approval) or re-run — a re-run reuses
+the draft and skips byte-identical assets. The `immutability` gate also runs
+here, so a plugin whose source changed without a version bump fails the RC too.
 
 ```bash
 gh workflow run dev-build.yml --ref main -f version=X.Y.ZrcN -f prerelease=true
