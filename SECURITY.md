@@ -82,3 +82,9 @@ Please include:
 You can expect an initial acknowledgement within a few days. We will keep you
 informed as we work on a fix and will coordinate disclosure with you once a patch
 is available.
+
+## Repository governance
+
+How changes reach `main` and releases (protected refs, required checks,
+workflow permissions, action pinning, dependency updates, tracked files) is
+described in [docs/governance.md](docs/governance.md).

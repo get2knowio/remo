@@ -49,8 +49,11 @@ never diffed, so you can edit them freely without tripping the check.
    indented at the right depth.
 2. Add a new line for the file, one level deeper than its parent directory, with a short
    `#` description of what it does.
-3. Do this in **both** `CLAUDE.md` and `AGENTS.md` — they're hand-maintained in parallel
-   and the check runs against each independently.
+3. Do this in **both** `CLAUDE.md` and `AGENTS.md`. The two files must be identical
+   outside the `<!-- SPECKIT START -->` … `<!-- SPECKIT END -->` block (each agent's
+   context script writes that block in its own words); `tests/unit/test_docs_agents_parity.py`
+   fails on any other difference. Simplest: edit `CLAUDE.md`, then copy it over
+   `AGENTS.md` and restore `AGENTS.md`'s own speckit block.
 4. Run `uv run pytest tests/unit/test_docs_structure.py -q` to confirm the entry
    resolves.
 

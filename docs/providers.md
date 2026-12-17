@@ -243,7 +243,7 @@ register(DIGITALOCEAN_DESCRIPTOR)
 ```
 
 `builtin.py` is imported lazily by `core/provider_registry.py` on first
-lookup, so every entry point (CLI, `remo web serve`, tests) sees the new
+lookup, so every entry point (CLI, the deprecated `remo web serve`, tests) sees the new
 provider with no other wiring.
 
 ## Step 4 — the conformance suite is the gate

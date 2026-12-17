@@ -3,7 +3,8 @@
 How Remo reaches a host, what each way in can do, and what has actually been
 tested. Ordinary SSH is Remo's primary transport. **SSM is optional**: nothing
 in Remo needs an AWS account unless you choose an EC2 host or enroll an SSM
-connector.
+connector. The status of each transport alongside every other component is in
+the [support matrix](support-matrix.md#transports).
 
 | Transport | Used for | Status |
 |-----------|----------|--------|
@@ -18,7 +19,7 @@ Each cell says what works and where the evidence comes from. "Unit" means
 argv/behaviour tests in the automated suite. "Real sshd" means the automated
 integration tests in `tests/integration/` that run against a real OpenSSH
 server on loopback and run in CI. "PR smoke" and "Paid smoke" are jobs in
-`.github/workflows/smoke-test.yml`: the Incus job runs on every pull request,
+`.github/workflows/smoke-test.yml`: the Incus job runs on every pull request that changes the CLI, plugins or Ansible,
 the AWS and Hetzner jobs run on pushes to `main`, weekly, and on demand.
 
 | Capability | Direct SSH | SSH over SSM (EC2) | SSM connector (preview) | Local host |

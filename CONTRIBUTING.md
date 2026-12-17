@@ -7,26 +7,125 @@
 git clone https://github.com/get2knowio/remo.git
 cd remo
 
-# Install with all optional deps + dev tools
-uv sync --all-extras
+# Install the dev tools; this is the environment the core tests run in
+uv sync --all-extras --no-extra hetzner --no-extra ec2
 ```
 
 ## Making Changes
 
 1. Create a feature branch from `main`
-2. Make your changes
-3. Test locally
-4. Submit a pull request
+2. Make your changes, with tests and docs in the same change
+3. Run the tests as CI does (below)
+4. Submit a pull request; the template lists the checks it must pass
+
+How `main` and releases are protected (required checks, pinned actions,
+permissions, tracked files): [docs/governance.md](docs/governance.md).
+Support claims in the docs must match [docs/support-matrix.md](docs/support-matrix.md),
+whose rows need evidence: a CI job, a qualification record, or an issue that
+says NOT RUN.
+
+## Provider contract and entry point
+
+A provider is a module of free functions plus one `ProviderDescriptor`
+(metadata only: type name, verbs, options, connection hooks, registry fields).
+The CLI generates its commands from the descriptor; nothing in `cli/` or
+`core/` names a provider type. Built-ins register in
+`src/remo_cli/providers/builtin.py`; a separate distribution registers through
+the `remo.providers` entry point and declares the provider API version it was
+built for. The conformance suite is the gate for both.
+
+- Writing a provider, the error contract and the conformance suite:
+  [docs/providers.md](docs/providers.md).
+- Shipping one as a plugin (entry point, connection hooks, Ansible playbooks,
+  renaming): [docs/provider-plugins.md](docs/provider-plugins.md).
+- Failures raise the typed errors in `src/remo_cli/core/errors.py`; only the
+  generated command wrapper turns them into exit codes.
+
+## Generated types
+
+The web console's TypeScript types are generated from the service's own
+definitions and never edited by hand. After changing a service model or a
+terminal control frame, regenerate and commit the four artifacts:
+
+```bash
+uv run python scripts/export_openapi.py
+cd frontend && npm run generate:types
+```
+
+`tests/unit/test_schema_drift.py` and `npm run check:types-fresh` fail when they
+are stale. Details: [docs/maintaining-generated-types.md](docs/maintaining-generated-types.md).
+The console is frozen, so this matters only for security and breakage fixes.
+
+## Running the tests as CI does
+
+The core package and each first-party plugin are tested in separate
+environments, so a core change cannot pass by accident on a plugin's
+dependencies:
+
+```bash
+# core (what the `Tests` job runs on Python 3.11, 3.12 and 3.13)
+uv sync --all-extras --no-extra hetzner --no-extra ec2
+uv run --no-sync pytest
+
+# each plugin, in its own environment
+uv sync --all-extras
+uv run --no-sync pytest plugins/hetzner/tests
+uv run --no-sync pytest plugins/ec2/tests
+
+# lint and types
+uv run ruff check src/remo_cli && uv run mypy src/remo_cli
+
+# the docs gates alone (fast)
+uv run --no-sync pytest tests/unit/test_docs_*.py tests/unit/test_architecture.py
+```
+
+- The transport tests start a real OpenSSH server on loopback; install
+  `openssh-server` and `rsync` and set `REMO_REQUIRE_SSHD_FIXTURE=1` so a
+  missing tool fails instead of skipping, as CI does.
+- The tmux tests need tmux 3.4 or later (see "Test tmux Changes" below).
+- The Tier 2 install suite runs the real built wheels through `install.sh`:
+  `REMO_RUN_TIER2=1 uv run --no-sync pytest tests/tier2`.
+- Frontend: `cd frontend && npm ci && npm run lint && npm run test && npm run build`.
+- Provider smoke lanes create real hosts; only the Incus lane runs on pull
+  requests. See the "Quality Gates" table in `CLAUDE.md`.
+
+Some tests behave differently as root (permission checks pass that would fail
+for a normal user). Run the suite as an ordinary user before trusting a
+failure or a pass that involves file permissions.
+
+## Reproducing an issue
+
+A report a maintainer can act on has:
+
+1. **Versions**: `remo --version`, and the host's tools version from
+   `remo doctor NAME`.
+2. **Where it ran**: workstation OS (and WSL2 if so), host kind (`remo local`,
+   an added SSH host, or a provider and its region/node), and the transport
+   (direct SSH, SSH over SSM, the SSM connector). Check the combination against
+   [docs/support-matrix.md](docs/support-matrix.md) first.
+3. **Exact steps** from a known state, the command you ran, what you expected
+   and what happened.
+4. **Diagnostics**: `remo doctor --json` (and `remo doctor NAME --json`) output;
+   it is sanitized, so it is safe to paste. Add `-v` to the failing command for
+   Ansible output if a host play failed. Never paste tokens, keys or
+   `~/.config/remo/registry.json` contents you have not read.
+
+Security problems are never reported in an issue: see [SECURITY.md](SECURITY.md).
+The issue forms ask for all of the above.
 
 ## The web console is frozen
 
 The in-repo web console (the `web` extra, `src/remo_cli/web/`, `frontend/`, `remo web ...`
 and the `remo-web` image) is deprecated and frozen. Do not open pull requests that add features
-to it; fixes for security problems and breakage are welcome. It will be removed in a future
-release, once a browser IDE works for projects on any remo host (a `remo ide` command is planned;
-it does not exist yet) and nothing else depends on this code. The removal will be announced in
-`CHANGELOG.md` with at least one release of notice. See
+to it; fixes for security problems and breakage are welcome. See
 [docs/web-session-interface.md](docs/web-session-interface.md).
+
+**Web console removal policy.** The web console will not be removed before the release after the one that ships a working browser IDE for every kind of host remo supports, and only after a check that nothing else depends on it; at least one release announces the removal in the changelog first.
+
+Before the removal pull request, check that nothing else depends on the console: the
+`web` extra and its entry in `install.sh --with`, the `remo-web` image and its Compose
+example, `rc-image.yml`/`release.yml` image jobs, the `frontend/` CI job and the
+generated-types gate, and any `remo web …` command named in other docs.
 
 ## Adding a Provider
 
