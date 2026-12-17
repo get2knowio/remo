@@ -703,6 +703,13 @@ component_location() {
 # ---------------------------------------------------------------------------
 RECORD="${CONFIG_DIR}/install.json"
 REC_EXTRAS=""; REC_PLUGINS=""; REC_PKG=""; REC_URL=""
+REC_VERSION=""; REC_CHANNEL=""
+
+# rec_scalar KEY: a recorded string value, e.g. "version":"5.0.0", -> 5.0.0
+rec_scalar() {
+    grep -E "^\"$1\":\"" "${RECORD}" | head -1 \
+        | sed -E 's/^"[a-z_]+":"([^"]*)".*$/\1/' || true
+}
 
 rec_list() {
     grep -E "^\"$1\":\\[" "${RECORD}" | head -1 \
@@ -717,6 +724,7 @@ read_record() {
     if [ "${ok}" = true ]; then
         REC_EXTRAS="$(rec_list extras)"; REC_PLUGINS="$(rec_list plugins)"
         REC_PKG="$(rec_list with_pkg)"; REC_URL="$(rec_list with_url)"
+        REC_VERSION="$(rec_scalar version)"; REC_CHANNEL="$(rec_scalar channel)"
         while IFS= read -r v; do
             [ -z "${v}" ] && continue
             [[ "${v}" =~ ${VALUE_RE} ]] || ok=false
@@ -725,10 +733,13 @@ ${REC_EXTRAS}
 ${REC_PLUGINS}
 ${REC_PKG}
 ${REC_URL}
+${REC_VERSION}
+${REC_CHANNEL}
 EOF
     fi
     if [ "${ok}" = false ]; then
         REC_EXTRAS=""; REC_PLUGINS=""; REC_PKG=""; REC_URL=""
+        REC_VERSION=""; REC_CHANNEL=""
         print_warning "Ignoring ${RECORD}: unreadable or an unknown format. Installing exactly what was asked for." >&2
     fi
 }
@@ -1011,6 +1022,50 @@ cleanup_other_manager() {
     esac
 }
 
+# A failed pipx run cannot be rolled back by pipx itself: `pipx install
+# --force` has already replaced the CLI when an inject fails. The install
+# record is left exactly as it was (write_record only runs on success), so it
+# still names the last good install; print the one command that restores it
+# (spec 038 FR-010). Automatic rollback is tracked separately.
+print_restore_guidance() {
+    if [ -z "${REC_VERSION}" ]; then
+        echo "  No earlier install was recorded, so there is nothing to restore to." >&2
+        return 0
+    fi
+    local cmd="curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | "
+    [ "${REPO}" = "get2knowio/remo" ] || cmd="${cmd}REMO_REPO_SLUG=${REPO} "
+    cmd="${cmd}bash -s --"
+    if [ "${REC_CHANNEL}" = "prerelease" ]; then
+        cmd="${cmd} --prerelease ${REC_VERSION}"
+    else
+        cmd="${cmd} --version ${REC_VERSION}"
+    fi
+    local with v
+    with="$(list_union "${REC_EXTRAS}" "${REC_PLUGINS}" | grep -v '^$' | tr '\n' ',' | sed 's/,$//' || true)"
+    [ -n "${with}" ] && cmd="${cmd} --with ${with}"
+    while IFS= read -r v; do
+        [ -n "${v}" ] && cmd="${cmd} --with-pkg ${v}"
+    done <<EOF
+${REC_PKG}
+EOF
+    while IFS= read -r v; do
+        [ -n "${v}" ] && cmd="${cmd} --with-url ${v}"
+    done <<EOF
+${REC_URL}
+EOF
+    echo "  ${INSTALLER} may have left ${PACKAGE} partly replaced. To restore the last recorded install (${REC_VERSION}), run:" >&2
+    echo "    ${cmd}" >&2
+}
+
+# Third-party additions are the user's own trust decision: the manifest's
+# digests and the release's attestations cover only remo's own wheels
+# (spec 038 FR-011). Said on every run that installs any, to stderr so a
+# --dry-run's stdout stays the bare command.
+warn_third_party() {
+    [ -n "$(printf '%s\n%s\n' "${SET_PKG}" "${SET_URL}" | grep -v '^$' || true)" ] || return 0
+    print_warning "Third-party additions (--with-pkg / --with-url) are installed as given: they are not covered by the release manifest's checksums or by remo's build-provenance attestations." >&2
+}
+
 install_remo() {
     build_commands
 
@@ -1049,6 +1104,9 @@ install_remo() {
         if ! "${parts[@]}"; then
             print_error "Installation failed."
             printf '  Try running manually: %s\n' "$(format_cmd "${c}")" >&2
+            if [ "${INSTALLER}" = pipx ]; then
+                print_restore_guidance
+            fi
             exit 1
         fi
         if [ "${first}" = true ] && [ "${INSTALLER}" = pipx ]; then
@@ -1180,6 +1238,7 @@ main() {
     REL_VERSION="$(component_field remo-cli version)"
     read_record
     compute_set
+    warn_third_party
 
     # --dry-run prints the command and stops before wheel downloads, bootstrap,
     # or install. Keep informational lines off stdout so it holds only the command.

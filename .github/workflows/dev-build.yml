@@ -164,7 +164,11 @@ jobs:
           name: remo-wheel
           path: dist
 
-      - name: Create GitHub pre-release
+      # Spec 038: the pre-release is a DRAFT until it is complete, attested
+      # and verified, and the manifest (the installability marker) goes up
+      # last. Nothing is ever overwritten; a re-run reuses the draft and skips
+      # byte-identical assets.
+      - name: Check, generate manifest and SBOM
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
@@ -177,17 +181,45 @@ jobs:
           case "$TAG" in
             v*) echo "::error::refusing to create tag '$TAG' — it would trigger release.yml"; exit 1 ;;
           esac
+          # The release carries wheels + SBOM + manifest.json only (no sdists),
+          # at the built commit — self-update fetches install.sh from this tag.
+          rm -f dist/*.tar.gz
           ls -la dist/
-          # The release carries wheels + manifest.json only (no sdists), at the
-          # built commit — self-update fetches install.sh from this tag.
           python3 scripts/release_manifest.py generate --dist dist --tag "$TAG" \
             --channel prerelease --repo "$GITHUB_REPOSITORY" --out dist/manifest.json
           python3 scripts/release_manifest.py verify --dist dist \
             --manifest dist/manifest.json --tag "$TAG"
-          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          # Quoted heredoc: the notes contain backticks, which an unquoted one
-          # would run as command substitution. Placeholders are filled in after.
-          cat > /tmp/notes.md <<'NOTES'
+          # FR-005: a published wheel name never changes bytes.
+          python3 scripts/release_integrity.py immutability --repo "$GITHUB_REPOSITORY" \
+            --dist dist --exclude-tag "$TAG"
+          python3 scripts/release_integrity.py sbom --lock uv.lock --dist dist \
+            --tag "$TAG" --out dist/sbom.cdx.json
+
+      - name: Create (or reuse) the draft pre-release and upload wheels + SBOM
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="rc-${VERSION}"
+          # Only "release not found" means there is nothing yet. Any other
+          # failure (API error, auth) stops the run: reading it as "absent"
+          # would create a second draft under the same tag.
+          if is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>view.err)"; then
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::$TAG is already published; a published pre-release is never re-staged or changed."
+              exit 1
+            fi
+            echo "Reusing the existing draft $TAG"
+          elif ! grep -q "release not found" view.err; then
+            cat view.err >&2
+            echo "::error::could not tell whether $TAG already exists; refusing to create it"
+            exit 1
+          else
+            RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            # Quoted heredoc: the notes contain backticks, which an unquoted one
+            # would run as command substitution. Placeholders are filled in after.
+            cat > /tmp/notes.md <<'NOTES'
           Pre-release build for testing. remo is never published to PyPI;
           GitHub Releases is its only package channel.
 
@@ -208,24 +240,81 @@ jobs:
           Later, `remo self-update` moves to the newest pre-release with the same
           set. Installing again without `--prerelease` returns to the stable channel.
 
+          Each wheel and `sbom.cdx.json` carry a build-provenance attestation
+          (`gh attestation verify <file> --repo get2knowio/remo`).
+
           Built from `__SHA__` by [this run](__RUN_URL__).
           NOTES
-          sed -i \
-            -e "s|__VERSION__|${VERSION}|g" \
-            -e "s|__SHA__|${GITHUB_SHA}|" \
-            -e "s|__RUN_URL__|${RUN_URL}|" \
-            /tmp/notes.md
-          gh release create "$TAG" dist/*.whl dist/manifest.json \
-            --target "$GITHUB_SHA" \
-            --title "Release candidate $VERSION" \
-            --prerelease \
-            --notes-file /tmp/notes.md
-          echo "Created pre-release $TAG"
+            sed -i \
+              -e "s|__VERSION__|${VERSION}|g" \
+              -e "s|__SHA__|${GITHUB_SHA}|" \
+              -e "s|__RUN_URL__|${RUN_URL}|" \
+              /tmp/notes.md
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Release candidate $VERSION" \
+              --prerelease \
+              --draft \
+              --notes-file /tmp/notes.md
+          fi
+          rm -rf existing && mkdir existing
+          for f in dist/*.whl dist/sbom.cdx.json; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+              -p "$(basename "$f")" -D existing 2>/dev/null || true
+          done
+          python3 scripts/release_integrity.py plan-uploads --dist dist --existing existing > to-upload.txt
+          cat to-upload.txt
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            gh release upload "$TAG" "dist/$name" --repo "$GITHUB_REPOSITORY"
+          done < to-upload.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/*.whl
+          subject-path: |
+            dist/*.whl
+            dist/sbom.cdx.json
+
+      - name: Verify the uploaded draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="rc-${VERSION}"
+          rm -rf verify && mkdir verify
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p '*.whl' -p sbom.cdx.json -D verify
+          python3 scripts/release_integrity.py verify-release --repo "$GITHUB_REPOSITORY" \
+            --assets verify --manifest dist/manifest.json
+
+      # The manifest is the installability marker: last, never overwritten.
+      - name: Attach the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="rc-${VERSION}"
+          rm -rf existing-manifest && mkdir existing-manifest
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p manifest.json \
+            -D existing-manifest 2>/dev/null || true
+          # Assigned first: under `set -e` a conflict (exit 1) stops the step,
+          # whereas inside `[ -n "$(...)" ]` it would read as "nothing to do".
+          plan="$(python3 scripts/release_integrity.py plan-uploads --dist dist \
+                --existing existing-manifest --only manifest.json)"
+          if [ -n "$plan" ]; then
+            gh release upload "$TAG" dist/manifest.json --repo "$GITHUB_REPOSITORY"
+          fi
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release edit "rc-${VERSION}" --repo "$GITHUB_REPOSITORY" --draft=false
+          echo "Published pre-release rc-${VERSION}"
 
   image:
     # Publishes the container image for the same pre-release version, from the

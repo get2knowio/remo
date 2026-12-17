@@ -41,7 +41,8 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh \
 Nothing is installed silently: it prints what it is about to run, and
 `--dry-run` prints it without running anything. The full guide (channels,
 checksums, attestations, switching from a PyPI install) is
-[docs/install.md](docs/install.md).
+[docs/install.md](docs/install.md). How releases are published and how to verify
+a download yourself is in [SECURITY.md](SECURITY.md#verifying-a-download).
 
 **Re-running is additive.** What a previous run installed is recorded in
 `~/.config/remo/install.json` and kept; `--with` adds to it and `--without`
