@@ -14,9 +14,14 @@ on:
 permissions:
   contents: read
 
+# A pull request's run is superseded by its next push — results are re-uploaded.
+# A push to main is never cancelled: each main commit gets a group of its own
+# (keyed by SHA), because release.yml's qualify job reads these checks on the
+# exact tagged commit (.github/required-checks.json, spec 038 FR-006) and a
+# cancelled run there would block the release.
 concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true  # Superseded by a newer commit on the same ref — results are re-uploaded.
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   analyze:

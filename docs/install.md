@@ -99,6 +99,12 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh \
 are passed to uv/pipx as-is (they are not checksummed by remo), recorded, and kept
 by later runs. Values may only contain letters, digits and `._:/@+=,~%-`.
 
+Third-party plugins are **explicitly trusted by you**: they are not listed in
+the release manifest, not covered by its checksums and not attested by remo's
+release workflow. The installer says so whenever `--with-pkg` or `--with-url`
+is in the install set. A plugin that fails to load never breaks the CLI;
+`remo providers` lists it under "Skipped plugins" with the reason.
+
 ## Keeping up to date
 
 ```bash
@@ -122,6 +128,26 @@ provenance:
 ```bash
 gh attestation verify remo_cli-5.0.0-py3-none-any.whl -R get2knowio/remo
 ```
+
+Each release also carries `sbom.cdx.json`, a CycloneDX inventory of the runtime
+dependencies pinned in the release's `uv.lock`, attested the same way. The full
+manual procedure is in [SECURITY.md](../SECURITY.md#verifying-a-download).
+
+## Trust model
+
+| What | How it is trusted |
+|---|---|
+| `install.sh` itself | Fetched over HTTPS from the repository's `main` branch (or, for `remo self-update`, from the tag being installed). It is not signed; read it before piping it to `bash` if that matters to you. |
+| uv bootstrap | If neither uv nor pipx is present, the installer runs uv's official HTTPS installer. Install uv or pipx yourself first to skip that step. |
+| remo and first-party plugin wheels | Downloaded from the release, checked against `manifest.json`'s SHA-256 before anything is installed, and covered by build-provenance attestations. Release assets are never overwritten, and the release workflow refuses to publish a wheel whose file name was already published elsewhere with different bytes. |
+| Third-party dependencies (click, boto3, …) | Resolved by uv/pipx from the package index **within the ranges the wheels declare**, at install time. They are not pinned to the release's lockfile; `sbom.cdx.json` records what the release was built and tested with. |
+| Third-party plugins (`--with-pkg`, `--with-url`) | Installed as given, on your explicit request. Not checksummed or attested by remo. |
+
+A failed install leaves the previous one in place: uv keeps the existing tool
+environment when an install fails, and the install record is only rewritten
+after success. With pipx, a failure part-way through injections can leave a
+mixed environment; the installer then prints the exact command that restores
+the previously recorded version and set.
 
 ## Compatibility
 

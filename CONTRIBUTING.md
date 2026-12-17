@@ -72,6 +72,47 @@ Releases run through GitHub Actions in **two lanes**:
 
   Nothing is committed and nothing is uploaded anywhere but that pre-release.
 
+### How a release is published (both lanes)
+
+`release.yml` and `dev-build.yml` publish in the same fail-closed order (see
+[SECURITY.md](SECURITY.md#release-integrity) for the user-facing summary):
+
+1. **Qualify** (stable only): the `qualify` job runs
+   `scripts/release_integrity.py required-checks --list release` against the
+   tagged commit and waits up to 60 minutes for every check named in
+   `.github/required-checks.json` to succeed. Missing, failed or still-pending
+   after the wait → no release.
+2. **Check**: `immutability` (no wheel file name already published on another
+   release may change bytes) and, stable only, `check-metadata` (tag ↔
+   `pyproject.toml` ↔ `uv.lock`; a pre-release stamps its version at build
+   time, so its lockfile never matches). Then `sbom` writes
+   `dist/sbom.cdx.json`.
+3. **Upload** wheels + SBOM with `plan-uploads`: never `--clobber`; a re-run
+   skips byte-identical assets and fails on a differing one.
+4. **Attest** the wheels and the SBOM.
+5. **Verify** the uploaded assets (`verify-release`).
+6. **Attach `manifest.json` last** — the installability marker.
+
+A pre-release is created as a **draft** and only published (`--draft=false`)
+after step 6, so a failed run never leaves a visible, half-built RC.
+
+**The immutability gate and plugin versions.** First-party plugins keep their
+own version in `plugins/*/pyproject.toml`. If plugin source changes but its
+version does not, the rebuilt wheel keeps the same file name with new bytes and
+the `immutability` step fails the release. How plugin versions move (in
+lockstep with remo-cli, or independently) is an open maintainer decision; until
+it is made, bump a changed plugin's version in the same pull request.
+
+Check the gates for any commit without publishing anything:
+
+```bash
+uv run python scripts/release_integrity.py required-checks \
+  --repo get2knowio/remo --sha "$(git rev-parse HEAD)" \
+  --contract .github/required-checks.json --list release --timeout 0
+uv build --wheel --all-packages -o dist
+uv run python scripts/release_integrity.py immutability --repo get2knowio/remo --dist dist
+```
+
 > **⚠️ The two tag namespaces are not interchangeable.** `release.yml` triggers on
 > `tags: v*` and cuts a public, stable GitHub release + GHCR image (moving
 > `latest`); `dev-build.yml` tags `rc-<version>` and publishes only a GitHub
@@ -220,6 +261,35 @@ We use [Semantic Versioning](https://semver.org/):
 | New features (backward compatible) | MINOR |
 | Bug fixes | PATCH |
 
+### Required checks and auto-merge (maintainer action)
+
+`.github/required-checks.json` is the deterministic pull-request gate: Python
+3.11–3.13 tests (core and each plugin), Ruff + mypy, the frontend, the wheel
+install smoke, Tier 2 install on Linux and macOS, the Docker image build, the
+host scripts, fish completion, CodeQL and dependency review. Paid cloud smoke
+tests and the scheduled cleanup run on `main`/schedule only and are never
+required. `tests/unit/test_required_checks_contract.py` keeps the file in step
+with the workflow job names.
+
+The `main` ruleset currently requires only a subset. Applying the full list and
+enabling auto-merge are repository-settings changes that only a maintainer can
+make (tracked in #93):
+
+```bash
+# Show the ruleset and what it requires today
+gh api repos/get2knowio/remo/rulesets
+gh api repos/get2knowio/remo/rulesets/<ruleset-id>
+
+# Required status checks to set on that ruleset (one context per name)
+jq -r '.pull_request[]' .github/required-checks.json
+
+# Allow auto-merge on the repository
+gh api -X PATCH repos/get2knowio/remo -f allow_auto_merge=true
+```
+
+Edit the ruleset's "Require status checks to pass" rule (Settings → Rules →
+Rulesets) to the names printed above.
+
 ## GitHub Actions Workflows
 
 | Workflow | Trigger | Purpose |
@@ -227,7 +297,7 @@ We use [Semantic Versioning](https://semver.org/):
 | `provision.yml` | Manual | Provision Hetzner server |
 | `teardown.yml` | Manual | Teardown Hetzner server |
 | `release-please.yml` | Push to main | Maintain the stable release PR (version bump + CHANGELOG); tag on merge |
-| `release.yml` | Tag push (`v*`) | Build once; GitHub release (wheels + `manifest.json`, attested); image to GHCR. Never uploads to PyPI |
+| `release.yml` | Tag push (`v*`) | Qualify the tagged commit against `.github/required-checks.json`; build once; upload wheels + SBOM (never overwriting), attest, verify, attach `manifest.json` last; image to GHCR. Never uploads to PyPI |
 | `tmux-build.yml` | Pull request (`scripts/tmux/**`), manual | Build remo's static tmux; manual `publish` creates the non-latest release `tmux-<release>` (see [remo's tmux build](#remos-tmux-build)) |
 
 ## remo's tmux build

@@ -132,6 +132,7 @@ esac
 ( IFS=$'\t'; echo "$name	$*" >> "$SHIM_LOG" )
 case "$*" in
     *install*) [ -n "${{SHIM_{upper}_FAIL:-}}" ] && exit 1 ;;
+    inject*) [ -n "${{SHIM_{upper}_FAIL_INJECT:-}}" ] && exit 1 ;;
 esac
 exit 0
 """
@@ -611,9 +612,13 @@ class TestDevBuildAgreement:
 
     def test_workflow_wheel_filename_matches_the_url(self) -> None:
         """The release assets are the wheels + manifest the installer's
-        manifest URLs point at (spec 031): attached by glob, at the built commit."""
+        manifest URLs point at (spec 031): attached by glob, at the built commit.
+        Spec 038 split the upload: wheels (+ SBOM) first, the manifest last."""
         text = DEV_BUILD_YML.read_text(encoding="utf-8")
-        assert "dist/*.whl dist/manifest.json" in text
+        assert "for f in dist/*.whl dist/sbom.cdx.json; do" in text
+        assert 'gh release upload "$TAG" "dist/$name"' in text
+        assert 'gh release upload "$TAG" dist/manifest.json' in text
+        assert '--target "$GITHUB_SHA"' in text
         assert "release_manifest.py generate" in text
 
     def test_url_built_for_a_known_release(self, sandbox, fake_path) -> None:
@@ -1298,3 +1303,81 @@ class TestMissingReleaseManifest:
         assert r.returncode == 1
         assert "v0.0.1" not in r.stderr + r.stdout
         assert not any("v0.0.1" in u for u in sandbox.urls())
+
+
+# ---------------------------------------------------------------------------
+# Spec 038: third-party trust is explicit; a failed pipx run says how to
+# restore the last recorded install (FR-010, FR-011).
+# ---------------------------------------------------------------------------
+
+THIRD_PARTY_WARNING = "not covered by the release manifest's checksums"
+
+
+class TestThirdPartyTrustAndRestore:
+    def _ok(self, sandbox, fake_path, *extra: str, uv: bool = True, pipx: bool = False, dry: bool = False):
+        r = sandbox.run("--prerelease", "9.9.9rc1", *extra, path=fake_path(uv=uv, pipx=pipx), dry=dry)
+        assert r.returncode == 0, r.stderr
+        return r
+
+    def test_with_pkg_warns(self, sandbox, fake_path) -> None:
+        r = self._ok(sandbox, fake_path, "--with-pkg", "foo==1.0")
+        assert THIRD_PARTY_WARNING in r.stderr
+
+    def test_recorded_url_still_warns_on_a_later_run(self, sandbox, fake_path) -> None:
+        url = "https://example.com/pkgs/bar-1.0-py3-none-any.whl"
+        self._ok(sandbox, fake_path, "--with-url", url)
+        r = self._ok(sandbox, fake_path, "--with", "ec2")
+        assert THIRD_PARTY_WARNING in r.stderr
+
+    def test_no_warning_without_third_party_additions(self, sandbox, fake_path) -> None:
+        r = self._ok(sandbox, fake_path, "--with", "ec2,web")
+        assert THIRD_PARTY_WARNING not in r.stderr + r.stdout
+
+    def test_dry_run_keeps_the_warning_off_stdout(self, sandbox, fake_path) -> None:
+        r = self._ok(sandbox, fake_path, "--with-pkg", "foo==1.0", dry=True)
+        assert THIRD_PARTY_WARNING in r.stderr
+        assert THIRD_PARTY_WARNING not in r.stdout
+
+    def test_failed_pipx_inject_prints_the_restore_command(self, sandbox, fake_path) -> None:
+        self._ok(sandbox, fake_path, "--with", "ec2,web", "--with-pkg", "foo==1.0", uv=False, pipx=True)
+        before = sandbox.record.read_bytes()
+        r = sandbox.run(
+            "--prerelease", "9.9.9rc1", "--with", "hetzner", path=fake_path(pipx=True),
+            env_extra={"SHIM_PIPX_FAIL_INJECT": "1"},
+        )
+        assert r.returncode == 1
+        assert sandbox.record.read_bytes() == before
+        assert (
+            "bash -s -- --prerelease 9.9.9rc1 --with web,ec2 --with-pkg foo==1.0" in r.stderr
+            or "bash -s -- --prerelease 9.9.9rc1 --with ec2,web --with-pkg foo==1.0" in r.stderr
+        ), r.stderr
+
+    def test_failed_stable_pipx_install_restores_by_version(self, sandbox, fake_path) -> None:
+        r = sandbox.run("--version", "9.9.9", "--with", "ec2", path=fake_path(pipx=True))
+        assert r.returncode == 0, r.stderr
+        r = sandbox.run(
+            "--version", "9.9.9", "--with", "hetzner", path=fake_path(pipx=True),
+            env_extra={"SHIM_PIPX_FAIL_INJECT": "1"},
+        )
+        assert r.returncode == 1
+        assert "bash -s -- --version 9.9.9 --with ec2" in r.stderr
+
+    def test_failed_pipx_with_no_record_says_so(self, sandbox, fake_path) -> None:
+        r = sandbox.run(
+            "--prerelease", "9.9.9rc1", "--with", "ec2", path=fake_path(pipx=True),
+            env_extra={"SHIM_PIPX_FAIL_INJECT": "1"},
+        )
+        assert r.returncode == 1
+        assert not sandbox.record.exists()
+        assert "No earlier install was recorded" in r.stderr
+
+    def test_failed_uv_install_keeps_the_record_and_prints_no_pipx_guidance(self, sandbox, fake_path) -> None:
+        self._ok(sandbox, fake_path, "--with", "ec2")
+        before = sandbox.record.read_bytes()
+        r = sandbox.run(
+            "--prerelease", "9.9.9rc1", "--with", "hetzner", path=fake_path(uv=True),
+            env_extra={"SHIM_UV_FAIL": "1"},
+        )
+        assert r.returncode == 1
+        assert sandbox.record.read_bytes() == before
+        assert "bash -s --" not in r.stderr

@@ -1,4 +1,5 @@
-"""Structure of the release workflows (specs/031-install-path, FR-001/003/005).
+"""Structure of the release workflows (specs/031-install-path FR-001/003/005,
+specs/038-release-supply-chain FR-001..FR-008).
 
 Parsed with PyYAML (present via ansible-core). These pin the properties that
 make one build feed the GitHub release, and that keep every remo build off PyPI
@@ -32,6 +33,36 @@ def _step_with_uses(job: dict, prefix: str) -> dict:
     return next(s for s in job["steps"] if s.get("uses", "").startswith(prefix))
 
 
+def _steps_with(path: Path, needle: str) -> list[dict]:
+    wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+    steps = [s for job in wf["jobs"].values() for s in job.get("steps", [])]
+    found = [s for s in steps if needle in s.get("run", "")]
+    assert found, f"{path.name}: no step runs {needle}"
+    return found
+
+
+def _index(job: dict, pred) -> int:
+    hits = [i for i, s in enumerate(job["steps"]) if pred(s)]
+    assert len(hits) == 1, f"expected exactly one matching step, found {len(hits)}"
+    return hits[0]
+
+
+def _publication_order(job: dict) -> dict[str, int]:
+    """Step indexes of the spec 038 publication pipeline (contracts/release-pipeline.md)."""
+    steps = job["steps"]
+    upload = _index(job, lambda s: "plan-uploads --dist dist --existing existing >" in s.get("run", ""))
+    attest = _index(job, lambda s: s.get("uses", "").startswith("actions/attest-build-provenance"))
+    verify = _index(job, lambda s: "release_integrity.py verify-release" in s.get("run", ""))
+    manifest = _index(
+        job, lambda s: "gh release upload" in s.get("run", "") and "dist/manifest.json" in s["run"]
+    )
+    subject = steps[attest]["with"]["subject-path"]
+    assert "dist/*.whl" in subject and "dist/sbom.cdx.json" in subject
+    assert "gh release download" in steps[verify]["run"]
+    assert "--only manifest.json" in steps[manifest]["run"]
+    return {"upload": upload, "attest": attest, "verify": verify, "manifest": manifest}
+
+
 class TestReleaseYml:
     wf = _load("release.yml")
     jobs = wf["jobs"]
@@ -44,23 +75,39 @@ class TestReleaseYml:
         assert "release_manifest.py verify" in runs
         assert _step_with_uses(self.jobs["build"], "actions/upload-artifact")
 
+    def test_build_job_checks_metadata_immutability_and_writes_the_sbom(self) -> None:
+        runs = _runs(self.jobs["build"])
+        assert "release_integrity.py check-metadata" in runs
+        assert "release_integrity.py immutability" in runs and "--exclude-tag" in runs
+        assert "release_integrity.py sbom" in runs and "dist/sbom.cdx.json" in runs
+
+    def test_qualify_gates_everything_on_the_tagged_commit(self) -> None:
+        job = self.jobs["qualify"]
+        runs = _runs(job)
+        assert "release_integrity.py required-checks" in runs
+        assert "--list release" in runs and '--sha "$GITHUB_SHA"' in runs
+        assert "--timeout 3600" in runs
+        assert job["permissions"]["checks"] == "read"
+        assert "qualify" in self.jobs["build"]["needs"]
+        # release needs build; publish-image names it directly as well
+        assert "build" in self.jobs["release"]["needs"]
+        assert "qualify" in self.jobs["publish-image"]["needs"]
+
     def test_release_job_attaches_wheels_and_manifest_and_attests(self) -> None:
         job = self.jobs["release"]
         assert "build" in job["needs"]
         step = _step_with_uses(job, "softprops/action-gh-release")
-        files = step["with"]["files"]
-        assert "*.whl" in files
-        # #290: the manifest marks a release installable, so it is uploaded
-        # strictly after the wheels it lists, never alongside them.
-        assert "manifest.json" not in files
+        # Spec 038: the release action writes notes only; every asset goes up
+        # through the ordered, never-overwriting steps after it.
+        assert "files" not in step["with"]
         steps = job["steps"]
-        manifest_steps = [
-            i for i, s in enumerate(steps)
-            if "gh release upload" in s.get("run", "") and "dist/manifest.json" in s["run"]
-        ]
-        assert len(manifest_steps) == 1
-        assert manifest_steps[0] > steps.index(step)
-        _step_with_uses(job, "actions/attest-build-provenance")
+        order = _publication_order(job)
+        # #290 + FR-001: wheels/SBOM, then attestation, then verification of
+        # the uploaded copy, and the manifest (the installability marker) last.
+        assert steps.index(step) < order["upload"] < order["attest"] < order["verify"] < order["manifest"]
+        assert order["manifest"] == max(
+            i for i, s in enumerate(steps) if "gh release upload" in s.get("run", "")
+        )
         perms = job["permissions"]
         assert perms["id-token"] == "write"
         assert perms["attestations"] == "write"
@@ -68,7 +115,7 @@ class TestReleaseYml:
 
     def test_has_no_pypi_publish_job(self) -> None:
         assert "publish" not in self.jobs
-        assert set(self.jobs) == {"test", "build", "release", "publish-image"}
+        assert set(self.jobs) == {"qualify", "test", "build", "release", "publish-image"}
 
     def test_image_waits_for_the_github_release(self) -> None:
         needs = self.jobs["publish-image"]["needs"]
@@ -106,10 +153,37 @@ class TestDevBuildYml:
         assert "release_manifest.py verify" in self.runs
         assert "--channel prerelease" in self.runs
 
-    def test_attaches_only_wheels_and_manifest_at_the_built_commit(self) -> None:
-        assert "dist/*.whl dist/manifest.json" in self.runs
-        assert not re.search(r"dist/\*(?!\.)", self.runs.split("gh release create")[1])
-        assert '--target "$GITHUB_SHA"' in self.runs
+    def test_attaches_only_wheels_sbom_and_manifest_at_the_built_commit(self) -> None:
+        create = self.runs.split("gh release create")[1].split("fi\n")[0]
+        # The release object is created empty, as a draft, at the built commit.
+        assert '--target "$GITHUB_SHA"' in create
+        assert "--draft" in create and "--prerelease" in create
+        assert "dist/" not in create
+        assert "for f in dist/*.whl dist/sbom.cdx.json" in self.runs
+        assert "rm -f dist/*.tar.gz" in self.runs
+
+    def test_draft_is_complete_attested_and_verified_before_it_is_published(self) -> None:
+        steps = self.job["steps"]
+        order = _publication_order(self.job)
+        publish = _index(self.job, lambda s: "--draft=false" in s.get("run", ""))
+        assert order["upload"] < order["attest"] < order["verify"] < order["manifest"] < publish
+        assert publish == len(steps) - 1
+        assert "isDraft" in self.runs and "already published" in self.runs
+
+    def test_an_unreadable_release_is_not_taken_for_an_absent_one(self) -> None:
+        # Only gh's "release not found" may lead to `gh release create`; an API
+        # error read as "absent" would stage a second draft under the same tag.
+        view = next(line for line in self.runs.splitlines() if "gh release view" in line)
+        assert "2>/dev/null" not in view
+        assert 'grep -q "release not found"' in self.runs
+
+    def test_checks_immutability_and_writes_the_sbom(self) -> None:
+        assert "release_integrity.py immutability" in self.runs
+        assert '--exclude-tag "$TAG"' in self.runs
+        assert "release_integrity.py sbom" in self.runs
+
+    def test_image_still_waits_for_the_published_prerelease(self) -> None:
+        assert "prerelease" in self.wf["jobs"]["image"]["needs"]
 
     def test_attests_wheels(self) -> None:
         _step_with_uses(self.job, "actions/attest-build-provenance")
@@ -154,6 +228,62 @@ class TestNoWorkflowPublishesToPyPI:
                                  re.IGNORECASE | re.MULTILINE), path.name
 
 
+class TestNothingIsOverwritten:
+    """FR-004: no workflow may replace a release asset's bytes."""
+
+    def test_no_clobber_or_overwrite_anywhere(self) -> None:
+        for path in sorted(WF.glob("*.y*ml")):
+            text = path.read_text(encoding="utf-8")
+            assert "--clobber" not in text, path.name
+            assert not re.search(r"overwrite:\s*true", text), path.name
+
+    def test_upload_plans_fail_closed(self) -> None:
+        # A plan-uploads conflict exits 1 with empty stdout. Inside a test such as
+        # `[ -n "$(...)" ]` that status is discarded and reads as "nothing to
+        # upload", so every plan must be captured where `set -e` sees it fail.
+        for path in (WF / "release.yml", WF / "dev-build.yml"):
+            for step in _steps_with(path, "plan-uploads"):
+                run = step["run"]
+                assert "set -euo pipefail" in run, f"{path.name}: {step.get('name')}"
+                assert not re.search(r"\[\s*-[nz]\s+\"\$\(\s*python3[^)]*plan-uploads", run, re.S), (
+                    f"{path.name}: {step.get('name')}"
+                )
+
+    def test_only_attesting_jobs_get_an_id_token(self) -> None:
+        for path in sorted(WF.glob("*.y*ml")):
+            wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for name, job in (wf.get("jobs") or {}).items():
+                perms = job.get("permissions") or {}
+                if isinstance(perms, dict) and perms.get("attestations") == "write":
+                    assert perms.get("id-token") == "write", f"{path.name}:{name}"
+                    assert any(
+                        s.get("uses", "").startswith("actions/attest-build-provenance")
+                        for s in job.get("steps", [])
+                    ), f"{path.name}:{name}"
+
+
+class TestReleasePleaseAndTagGuards:
+    """FR-008: stable v-tags only from release-please, unchanged config."""
+
+    def test_release_please_config(self) -> None:
+        import json  # noqa: PLC0415
+
+        cfg = json.loads((WF.parents[1] / "release-please-config.json").read_text(encoding="utf-8"))
+        pkg = cfg["packages"]["."]
+        assert pkg["draft"] is False
+        assert pkg["prerelease"] is False
+        assert pkg["include-component-in-tag"] is False
+
+    def test_dev_build_accepts_only_pre_release_versions(self) -> None:
+        runs = _runs(_load("dev-build.yml")["jobs"]["build"])
+        assert "((a|b|rc)[0-9]+|\\.dev[0-9]+)$" in runs
+
+    def test_latest_image_tag_only_for_stable(self) -> None:
+        job = _load("release.yml")["jobs"]["publish-image"]
+        spec = job["steps"][-1]["with"]["tag-spec"]
+        assert "type=raw,value=latest,enable=${{ needs.build.outputs.is_prerelease == 'false' }}" in spec
+
+
 class TestCiYml:
     job = _load("ci.yml")["jobs"]["wheel-install"]
 
@@ -167,3 +297,12 @@ class TestCiYml:
     def test_lint_covers_the_manifest_script(self) -> None:
         lint = _runs(_load("ci.yml")["jobs"]["lint"])
         assert "ruff check src/remo_cli scripts/release_manifest.py" in lint
+        assert "scripts/release_integrity.py" in lint
+
+    def test_tier2_runs_on_linux_and_macos_and_requires_its_tools(self) -> None:
+        job = _load("ci.yml")["jobs"]["tier2-install"]
+        assert job["name"] == "Tier 2 install (${{ matrix.os }})"
+        assert job["strategy"]["matrix"]["os"] == ["ubuntu-latest", "macos-latest"]
+        step = next(s for s in job["steps"] if "pytest tests/tier2" in s.get("run", ""))
+        assert step["env"]["REMO_RUN_TIER2"] == "1"
+        assert "REMO_TIER2_REQUIRE_PIPX" in step["env"]
