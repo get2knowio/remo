@@ -516,6 +516,11 @@ def check_metadata(dist: Path, tag: str, lock_path: Path, pyproject: Path) -> li
     ]
     if locked != [release]:
         problems.append(f"uv.lock records remo-cli {locked or 'nothing'}, tag says {release}")
+    # First-party plugins are versioned in lockstep with remo-cli (#345).
+    for pkg in lock.get("package", []):
+        name = _norm(str(pkg.get("name")))
+        if name.startswith(PLUGIN_PREFIX) and pkg.get("version") != release:
+            problems.append(f"uv.lock records {name} {pkg.get('version')}, tag says {release}")
     clis = 0
     for whl in _wheels(dist):
         info = _wheel_dist_info(whl)
@@ -527,6 +532,11 @@ def check_metadata(dist: Path, tag: str, lock_path: Path, pyproject: Path) -> li
         elif dist_name.startswith(PLUGIN_PREFIX):
             if f"[{PLUGIN_GROUP}]" not in info["__entry_points__"]:
                 problems.append(f"{whl.name}: no [{PLUGIN_GROUP}] entry point")
+            if info.get("Version") != release:
+                problems.append(
+                    f"{whl.name}: version {info.get('Version')} ≠ tag {release} "
+                    "(plugins move in lockstep with remo-cli)"
+                )
         else:
             problems.append(f"{whl.name}: not a first-party distribution")
         if info.get("Requires-Python", "") != floor:

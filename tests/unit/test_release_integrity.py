@@ -135,7 +135,7 @@ def release_dist(tmp: Path, version: str = "5.0.0") -> Path:
     dist = tmp / "dist"
     dist.mkdir()
     make_wheel(dist, "remo-cli", version, entry_points="[console_scripts]\nremo = x:y\n")
-    make_wheel(dist, "remo-provider-ec2", "0.1.0", entry_points=PLUGIN_EP)
+    make_wheel(dist, "remo-provider-ec2", version, entry_points=PLUGIN_EP)
     return dist
 
 
@@ -778,7 +778,7 @@ class TestCheckMetadata:
     ) -> None:
         dist = release_dist(tmp_path)
         next(dist.glob("remo_provider_ec2-*.whl")).unlink()
-        make_wheel(dist, "remo-provider-ec2", "0.1.0", entry_points="[console_scripts]\nx = y:z\n")
+        make_wheel(dist, "remo-provider-ec2", "5.0.0", entry_points="[console_scripts]\nx = y:z\n")
         assert self._run(dist, *self._files(tmp_path)) == 1
         assert "remo.providers" in capsys.readouterr().err
 
@@ -786,9 +786,41 @@ class TestCheckMetadata:
         dist = release_dist(tmp_path)
         next(dist.glob("remo_provider_ec2-*.whl")).unlink()
         make_wheel(
-            dist, "remo-provider-ec2", "0.1.0", entry_points=PLUGIN_EP, requires_python=">=3.10"
+            dist, "remo-provider-ec2", "5.0.0", entry_points=PLUGIN_EP, requires_python=">=3.10"
         )
         assert self._run(dist, *self._files(tmp_path)) == 1
+
+    def test_plugin_version_differs_from_tag(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dist = release_dist(tmp_path)
+        next(dist.glob("remo_provider_ec2-*.whl")).unlink()
+        make_wheel(dist, "remo-provider-ec2", "0.1.0", entry_points=PLUGIN_EP)
+        assert self._run(dist, *self._files(tmp_path)) == 1
+        assert "lockstep" in capsys.readouterr().err
+
+    def test_lock_plugin_version_differs(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dist = release_dist(tmp_path)
+        lock, pyproject = self._files(tmp_path)
+        lock.write_text(
+            lock.read_text()
+            + '\n[[package]]\nname = "remo-provider-ec2"\nversion = "0.1.0"\n'
+            + 'source = { editable = "plugins/ec2" }\n'
+        )
+        assert self._run(dist, lock, pyproject) == 1
+        assert "remo-provider-ec2 0.1.0" in capsys.readouterr().err
+
+    def test_lock_plugin_in_lockstep(self, tmp_path: Path) -> None:
+        dist = release_dist(tmp_path)
+        lock, pyproject = self._files(tmp_path)
+        lock.write_text(
+            lock.read_text()
+            + '\n[[package]]\nname = "remo-provider-ec2"\nversion = "5.0.0"\n'
+            + 'source = { editable = "plugins/ec2" }\n'
+        )
+        assert self._run(dist, lock, pyproject) == 0
 
     def test_foreign_wheel(self, tmp_path: Path) -> None:
         dist = release_dist(tmp_path)
