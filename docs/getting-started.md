@@ -2,7 +2,10 @@
 
 This guide takes you from nothing to a running project session, then shows the
 everyday loop: run something detached, come back to it, and keep the host
-current. The first two paths need no cloud account.
+current. The first two paths need no cloud account. Before you pick a path,
+the [support matrix](support-matrix.md) says which workstations, hosts and
+providers are supported, in preview or not yet verified. For day-two work
+after this guide, see the [operator handbook](operator-handbook.md).
 
 | Path | You need | Costs money? |
 |---|---|---|

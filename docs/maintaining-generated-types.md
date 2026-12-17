@@ -1,6 +1,6 @@
 # Maintaining the generated API/type artifacts
 
-remo-web's browser console consumes types generated from the service's own definitions
+remo-web's browser console (deprecated and frozen: security and breakage fixes only) consumes types generated from the service's own definitions
 rather than hand-written duplicates (feature `020-openapi-type-generation`). This doc
 covers the four generated artifacts, when to regenerate them, and how to read a
 drift-check failure. Normative specs:

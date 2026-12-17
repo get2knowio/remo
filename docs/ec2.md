@@ -443,7 +443,7 @@ user) and renamed the provider type `aws` → `ec2`.
   as `ec2`. Nothing to run.
 - **`remo aws …` still works for now**, as a hidden alias that prints a
   deprecation warning; switch scripts to `remo ec2 …`.
-- **The remo-web image** installs the plugin. A service on an older image
+- **The remo-web image** (the deprecated web console) installs the plugin. A service on an older image
   shows `ec2` hosts only after it is upgraded.
 - **Unchanged:** the `remo=true` instance tag, the IAM/SSM setup, and the
   Ansible variables (`aws_region`, …).

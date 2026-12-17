@@ -1,5 +1,5 @@
 """Every `remo` command and long flag in the getting-started guide exists
-(spec 039 FR-035).
+(spec 039 FR-035), and in the operator handbook and support matrix (spec 040 FR-022).
 
 The guide's code blocks are the commands a new user copies; a renamed command
 or flag must fail here rather than in someone's first session. Comments after
@@ -19,7 +19,9 @@ import pytest
 
 from remo_cli.cli.main import cli
 
-GUIDES = [Path(__file__).resolve().parents[2] / "docs" / "getting-started.md"]
+_DOCS = Path(__file__).resolve().parents[2] / "docs"
+# The handbook and the support matrix are held to the same rule (spec 040 FR-022).
+GUIDES = [_DOCS / "getting-started.md", _DOCS / "operator-handbook.md", _DOCS / "support-matrix.md"]
 PLUGIN_GROUPS = {"ec2", "hetzner"}
 
 
@@ -57,6 +59,12 @@ def _cases() -> list[tuple[str, list[str]]]:
 
 def test_the_guide_has_commands():
     assert len(_cases()) >= 15
+
+
+@pytest.mark.parametrize("guide", GUIDES, ids=lambda p: p.name)
+def test_every_guide_contributes_commands(guide: Path) -> None:
+    # A guide whose bash blocks yield nothing would pass the check vacuously.
+    assert _commands(guide), f"{guide.name} has no `remo` command in a bash block"
 
 
 @pytest.mark.parametrize(("label", "words"), _cases(), ids=[c[0] for c in _cases()])

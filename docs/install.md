@@ -1,7 +1,9 @@
 # Installing remo
 
 Use the same installer for stable and pre-release versions that have a
-`manifest.json` on GitHub Releases.
+`manifest.json` on GitHub Releases. Which workstations it supports (Linux,
+macOS; WSL2 on Windows, native Windows refused) is in the
+[support matrix](support-matrix.md#workstation).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | bash

@@ -6,15 +6,18 @@ with a supported provider. Projects can use Dev Containers, and work can
 continue while your terminal is disconnected. Remo itself requires no hosted
 account.
 
-[Spec 033](specs/033-tmux-terminals/spec.md) moves project terminals to tmux.
-[Spec 032](specs/032-browser-session/spec.md) plans a
-browser IDE inside each enabled Dev Container, with access to the same project
-session as SSH. The existing [web console](docs/web-session-interface.md) is
-deprecated.
+Each project keeps one tmux session that can hold several terminals, and
+survives disconnects. A browser IDE inside each project's Dev Container is
+planned ([spec 032](specs/032-browser-session/spec.md)); it is not available
+yet. The older browser [web console](docs/web-session-interface.md) is
+deprecated and frozen.
 
 **New here?** [Getting started](docs/getting-started.md) goes from install to a
-running session. Scripting remo: [automation](docs/automation.md) (streams, JSON,
-exit codes). What keeps costing money on cloud hosts: [costs](docs/costs.md).
+running session. What runs where, and how well it is tested:
+[support matrix](docs/support-matrix.md). Day-two operation (trust, backups,
+upgrades, teardown): [operator handbook](docs/operator-handbook.md). Scripting
+remo: [automation](docs/automation.md) (streams, JSON, exit codes). What keeps
+costing money on cloud hosts: [costs](docs/costs.md).
 
 ## Installation
 
@@ -262,6 +265,8 @@ You land in an interactive project menu. Pick a project, and you're in a persist
 | **Best for** | EU, budget hosting | US, enterprise, spot instances | Local dev, homelab | Proxmox homelab |
 
 All platforms give you the same dev workflow and tooling described below.
+Which of them, and which workstations, engines and transports, are supported,
+in preview or not yet verified: [support matrix](docs/support-matrix.md).
 
 **This machine**: no VM or SSH server needed — `remo local setup` turns the
 laptop you are on into a host, and `remo local add PATH` adds the checkouts
@@ -650,8 +655,9 @@ remo remove mybox                   # deregister when you're done
 ### Install the dev tools: `remo configure`
 
 `add` only *registers* a host — it installs nothing. Until you configure it, an
-added host has no `remo-host`, no tmux tools and no project launcher, so `remo web`
-lists it with an **"update req."** badge and no sessions you can open.
+added host has no `remo-host`, no tmux tools and no project launcher, so
+`remo shell` lands in a plain login shell and `remo doctor NAME` reports the
+host tools as missing.
 
 ```bash
 remo configure NAME [--only TOOL] [--skip TOOL] [--yes] [-v]
@@ -679,7 +685,6 @@ you. For a provider-managed host use `remo <provider> upgrade NAME` instead —
 ```bash
 remo configure mybox                # first-time setup, or refresh the tools
 remo configure mybox --skip docker  # everything except Docker
-remo web sync                       # authorize the web service on it / merge changes
 ```
 
 Re-running it is how a configured host stays current — it refreshes
@@ -762,7 +767,7 @@ elsewhere) because only that CLI has the shim. Two limits it cannot fix —
 `apt` inside a running container, and therefore `playwright install --with-deps`
 — are covered in [`docs/nested-overlayfs.md`](docs/nested-overlayfs.md).
 
-To reach the VM from anywhere — including a `remo web` service that cannot reach
+To reach the VM from anywhere — including another workstation that cannot reach
 your Mac — use
 [`docs/examples/orbstack-cloud-init-tailscale.yaml`](docs/examples/orbstack-cloud-init-tailscale.yaml)
 instead. Same file plus Tailscale; it prints the address to register on first
@@ -932,69 +937,31 @@ See platform-specific docs for full options:
 ## Web Session Interface
 
 > **Deprecated and frozen.** The in-repo web console (`remo web ...`, the `web` extra and the
-> `remo-web` image) gets no new features, only fixes for security problems and breakage. It will be
-> removed in a future release, once a browser IDE works for projects on any remo host (a `remo ide`
-> command is planned; it does not exist yet) and nothing else depends on it. Meanwhile use
-> `remo shell` over ssh, or Claude remote control from a phone (see
-> [Jump Straight to a Project](#jump-straight-to-a-project)). The removal will be announced in the
-> changelog with at least one release of notice.
+> `remo-web` image) gets no new features, only fixes for security problems and breakage. Use
+> `remo shell` over SSH instead; for a phone, see [Jump Straight to a Project](#jump-straight-to-a-project).
+> A browser IDE inside each project's Dev Container is planned (`remo ide` does not exist yet).
 
-Don't have the `remo` CLI or an SSH setup on the device in front of you? `remo web` runs a small
-home-lab Docker service that discovers every project across all of your registered instances
-(Proxmox, AWS, Hetzner, Incus) and streams a real interactive terminal to any browser — no local
-CLI, no SSH keys on the client. It connects to your instances server-to-instance over SSH, the same
-way the CLI does, and attaches to the exact same persistent tmux/devcontainer session `remo shell`
-would.
+Existing installations keep working as documented in
+[docs/web-session-interface.md](docs/web-session-interface.md), including its
+security boundary: the console has no login, so bind it only to a trusted
+network and never expose it to the internet.
 
-> ⚠️ **Security boundary:** `remo web` is a **single-trusted-user MVP with no login**. Anyone who can
-> reach the service can open a shell on **every instance in your registry**. There is no
-> authentication, no per-user isolation, and no public-internet exposure story. Bind it only to a
-> trusted LAN interface, a Tailscale/tailnet address, or a loopback reverse proxy — **never expose it
-> to the public internet.**
-
-### Quick install
-
-```bash
-uv sync --extra web             # installs the FastAPI/Uvicorn web extra (not part of the normal CLI)
-uv run remo web check           # validates registry, SSH identity, runtime dir, executables, reachability
-uv run remo web serve --host 127.0.0.1 --port 8080   # local dev
-```
-
-For a home-lab install, use Docker Compose — see [`docker/compose.example.yml`](docker/compose.example.yml)
-for a ready-to-adapt file covering both deployment modes (tmpfs runtime dir, healthcheck,
-non-root/read-only hardening in either case):
-
-- **Bind-mount mode**: mount your existing registry and SSH key read-only — the container runs with
-  your identity, on the same box as your config.
-- **Adopted mode**: mount nothing. The container generates its own SSH identity in a writable state
-  volume, and a single `remo web push` from your workstation pushes your registry and authorizes
-  that identity on every instance — your personal private key never leaves the workstation.
-  `remo web sync` keeps both sides converged afterwards: a bi-directional three-way merge that
-  pushes local changes up, pulls console-made changes down, propagates deletions with consent in
-  both directions, and surfaces divergent edits as per-entry conflicts (`remo web push` remains as
-  the deprecated one-way force-overwrite).
-
-Clicking a host's name in the console opens its **host detail page**: live stats (load, CPU, memory,
-disks, temperatures) plus — opt-in via `REMO_WEB_HOST_ADMIN=enabled`, dormant otherwise — host
-maintenance from the browser: clone a GitHub repo as a new project, delete a project, rebuild a
-project's devcontainer, and open an SSH shell on the host itself. See
-[Host detail page and maintenance](docs/web-session-interface.md#host-detail-page-and-maintenance).
-
-With `REMO_WEB_REGISTRY_ADMIN=enabled` (dormant otherwise) the console can also **manage hosts
-end-to-end** — register any SSH-reachable machine with a guided add wizard (paste one authorize
-command on the host, confirm its key fingerprints in the browser, verify), run `remo configure` as
-a background job with a live log, and remove hosts from the registry — which makes remo usable with
-no workstation CLI at all. Changes made in the console flow back to workstations via
-`remo web sync`. See
-[Managing hosts from the console](docs/web-session-interface.md#managing-hosts-from-the-console).
-
-Full architecture, security model, Compose walkthrough, adoption workflow, credentials/SSM setup,
-discovery states, terminal limits, troubleshooting, and upgrade notes:
-**[docs/web-session-interface.md](docs/web-session-interface.md)**.
+**Web console removal policy.** The web console will not be removed before the release after the one that ships a working browser IDE for every kind of host remo supports, and only after a check that nothing else depends on it; at least one release announces the removal in the changelog first.
 
 ---
 
 ## Troubleshooting
+
+**Start with `remo doctor`.** It checks this workstation and, given host names,
+each host (reachability, host keys, host tools and protocol, tmux, container
+runtime, disk), changes nothing, and prints a fix for every problem it finds:
+
+```bash
+remo doctor                 # this workstation
+remo doctor mybox           # and one host
+```
+
+More in the [operator handbook](docs/operator-handbook.md#troubleshooting).
 
 **Installed remo on a new machine with existing instances?**
 ```bash
@@ -1049,8 +1016,8 @@ See troubleshooting sections in:
 ## Uninstalling
 
 ```bash
-# Remove the CLI
-uv tool uninstall remo-cli      # or: pip uninstall remo-cli
+# Remove the CLI with the tool install.sh used (the "installer" field of ~/.config/remo/install.json)
+uv tool uninstall remo-cli      # or: pipx uninstall remo-cli
 
 # Remove remo config and state
 rm -rf ~/.config/remo

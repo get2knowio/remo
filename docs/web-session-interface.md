@@ -2,12 +2,12 @@
 
 > **Deprecated and frozen.** The in-repo web console (the `web` extra, `remo web ...`, the
 > `remo-web` image and the `frontend/` it serves) is frozen: it gets no new features, only fixes for
-> security problems and breakage. It will be removed in a future release, once a browser IDE works
-> for projects on any remo host (a `remo ide` command is planned; it does not exist yet) and nothing
-> else depends on this code. Until then it keeps working as documented below. In the meantime, use
-> `remo shell` over ssh; for remote sessions from a phone, see the Claude remote control recipe in
-> the [README](../README.md#jump-straight-to-a-project). The removal will be announced in
-> `CHANGELOG.md` with at least one release of notice. No date or version is promised.
+> security problems and breakage. Until it is removed it keeps working as documented below. In the
+> meantime, use `remo shell` over ssh; for remote sessions from a phone, see the Claude remote control
+> recipe in the [README](../README.md#jump-straight-to-a-project). A browser IDE inside each project's
+> Dev Container is planned (a `remo ide` command does not exist yet).
+
+**Web console removal policy.** The web console will not be removed before the release after the one that ships a working browser IDE for every kind of host remo supports, and only after a check that nothing else depends on it; at least one release announces the removal in the changelog first.
 
 `remo web` is a home-lab Docker service that gives you a browser-based terminal into any project on
 any of your registered Remo instances, without a local CLI, SSH key, or SSH config on the client

@@ -1,0 +1,86 @@
+name: Bug report
+description: Something remo does differs from what its docs say.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems go to private vulnerability reporting, not here (see SECURITY.md).
+        Check the combination you use against docs/support-matrix.md, and run `remo doctor` first:
+        its output is sanitized and usually shows the cause.
+  - type: input
+    id: version
+    attributes:
+      label: remo version
+      description: Output of `remo --version`.
+      placeholder: remo 5.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: workstation
+    attributes:
+      label: Workstation OS
+      options:
+        - Linux x86-64
+        - Linux arm64
+        - macOS
+        - Windows (WSL2)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Host kind
+      description: Where the project runs.
+      options:
+        - This machine (remo local)
+        - An SSH host added with remo add
+        - Incus
+        - Proxmox
+        - Hetzner
+        - AWS EC2
+        - Not host-related (install, workstation only)
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      options:
+        - Direct SSH
+        - SSH over SSM (EC2)
+        - SSM connector
+        - Local (no network hop)
+        - Not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: From a known state; the exact commands you ran.
+      render: bash
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: Include the error output.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: remo doctor output
+      description: "`remo doctor --json` and, for a host problem, `remo doctor NAME --json`. Do not paste tokens or keys."
+      render: json
+    validations:
+      required: false

@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose a change to what remo does.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The web console is frozen: requests for new console features will be closed.
+        Search open issues first; a comment on an existing one helps more than a duplicate.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What remo could do instead. Commands or output you would expect help.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (privately)
+    url: https://github.com/get2knowio/remo/security/advisories/new
+    about: Never in a public issue. See SECURITY.md.
+  - name: What is supported
+    url: https://github.com/get2knowio/remo/blob/main/docs/support-matrix.md
+    about: Check whether your workstation, host, provider and transport combination is supported before filing.

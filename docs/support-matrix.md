@@ -1,0 +1,130 @@
+# Support matrix
+
+What remo supports, and what each statement rests on. Every row names its
+evidence: a CI job (`lane:<workflow>#<job>`, the job id in
+`.github/workflows/<workflow>.yml`), a committed qualification record, a test,
+or an issue. A combination that is not listed is not supported.
+`tests/unit/test_docs_support_matrix.py` checks that every link and job named
+here exists.
+
+| Status | Meaning |
+|---|---|
+| **Supported** | Maintained, and its main path is exercised by a CI job or a recorded qualification run. Known gaps are listed in the row. |
+| **Preview** | Available and usable, but its main path has only partial or one-off live evidence. Behavior or wording may change. |
+| **Unverified** | Offered by the docs or expected to work by design, but nothing has run it: NOT RUN, with the issue that tracks the run. |
+| **Unsupported** | Refused, or known not to work. |
+| **Planned** | Not built yet. |
+| **Deprecated** | Still works; frozen; will be removed (see the row). |
+
+Release-level evidence (which release, which assets, which runs) is in the
+readiness ledgers: [release baseline](../specs/034-release-readiness-baseline/baseline.md)
+and [release qualification](../specs/038-release-supply-chain/qualification.md).
+
+## Workstation
+
+The machine you type `remo` on.
+
+| Combination | Status | Evidence | Notes |
+|---|---|---|---|
+| Linux x86-64 | **Supported** | `lane:ci#test`, `lane:ci#tier2-install`, `lane:ci#wheel-install`; [release baseline](../specs/034-release-readiness-baseline/baseline.md) | Installed with `install.sh` (uv or pipx). |
+| Linux arm64 | **Unverified** | NOT RUN — #363 | Pure-Python wheels; no arm64 workstation run recorded. |
+| macOS (Apple silicon) | **Supported** | `lane:ci#tier2-install`, `lane:ci#host-scripts-macos` | Install, upgrade and rollback of the real wheels run on `macos-latest`; the full test suite runs on Linux only. Gaps: `remo shell -L` and `remo cp` with macOS's own `rsync` (#332). |
+| Windows (WSL2) | **Unverified** | NOT RUN — #342; [README](../README.md#windows) | The documented route on Windows: install inside the Linux distribution. Keys must live on the Linux filesystem. |
+| Windows (native) | **Unsupported** | [platform gate test](../tests/unit/cli/test_platform_gate.py); [install notes](install.md#notes) | The first `remo` command exits with a pointer to WSL2; the installer refuses Git Bash, MSYS2 and Cygwin. |
+
+## Hosts
+
+The machine a project runs on.
+
+| Combination | Status | Evidence | Notes |
+|---|---|---|---|
+| Remote Ubuntu 24.04 host, x86-64, created by a provider | **Supported** | `lane:smoke-test#incus`, `lane:smoke-test#hetzner`, `lane:smoke-test#aws`; [provider evidence](../specs/036-provider-lifecycle-qualification/evidence.md) | Ubuntu 24.04 is every provider's default image. |
+| Remote Ubuntu 24.04 host, x86-64, registered with `remo add` and set up with `remo configure` | **Preview** | `lane:ci#test` ([configure play contract](../tests/ansible/test_ssh_configure_connection.py)); `lane:smoke-test#incus` (the tool install it shares) | `remo configure` runs its own play (`ansible/ssh_configure.yml`), which installs the tools through the same `tasks/configure_dev_tools.yml` as the provider plays; no CI lane or recorded run configures a live added host. |
+| Remote host on Ubuntu 22.04 or Debian 12 | **Unverified** | NOT RUN — #363 | Offered as image choices in [Incus](incus.md) and [Proxmox](proxmox.md). |
+| Remote host on arm64 | **Unverified** | NOT RUN — #363 | The tmux helper release ships `aarch64` builds (`lane:tmux-build#build`); no host run recorded. |
+| Remote host on another distribution | **Unsupported** | [README](../README.md#register-an-ssh-reachable-host) | The configure play requires Debian/Ubuntu with `python3` and sudo. |
+| This machine as a host, Linux (`remo local`) | **Supported** | `lane:ci#test` ([local setup play test](../tests/unit/test_local_setup_playbook.py)); [local guide](local.md) | Setup runs end to end in a temporary home in CI. |
+| This machine as a host, macOS (`remo local`) | **Preview** | `lane:ci#host-scripts-macos`; #278 | Host scripts are tested on BSD userland; a live session inside a devcontainer on macOS has not been run. |
+| This machine as a host, WSL2 | **Unverified** | NOT RUN — #342 | |
+
+## Container engine and devcontainer runtime
+
+| Combination | Status | Evidence | Notes |
+|---|---|---|---|
+| Docker Engine on a Linux host | **Supported** | `lane:smoke-test#incus` (devcontainer project step) | Installed by the configure play on remote hosts. |
+| Docker Desktop, OrbStack or Colima on a macOS local host | **Unverified** | NOT RUN — #278, #216, #172 | OrbStack has known nested-filesystem problems (#172). |
+| devcontainer runtime selection `auto` (deacon, or the reference CLI where the kernel refuses nested overlayfs) | **Supported** | `lane:smoke-test#incus`; [runtime doc](nested-overlayfs.md#the-deacon-runtime) | The lane does not assert which runtime it selected. Live gates for the switch and legacy hosts: #217. deacon on nested-overlayfs hosts is not verified (#216). |
+| Reference devcontainer CLI kept on an upgraded legacy host | **Unverified** | NOT RUN — #217 | Kept by design on hosts that already use it. |
+
+## Providers
+
+| Combination | Status | Evidence | Notes |
+|---|---|---|---|
+| Incus | **Supported** | `lane:smoke-test#incus` (pull requests that change the CLI, plugins or Ansible); [provider evidence](../specs/036-provider-lifecycle-qualification/evidence.md) | Create, resize, upgrade, snapshots, devcontainer project, shell, forwarding and copy. |
+| Hetzner Cloud (`remo-cli[hetzner]` plugin) | **Supported** | `lane:smoke-test#hetzner` (push to `main`, schedule, manual); `lane:ci#plugin-hetzner` | Paid lane; not a merge gate. Full paid checklist: #330. |
+| AWS EC2 (`remo-cli[ec2]` plugin) | **Supported** | `lane:smoke-test#aws` (push to `main`, schedule, manual); `lane:ci#plugin-ec2` | Paid lane; not a merge gate. Full paid checklist: #330. The lane has failed intermittently on recent `main` pushes (#364). |
+| Proxmox VE | **Preview** | [provider evidence](../specs/036-provider-lifecycle-qualification/evidence.md) (unit and playbook tests only); live run NOT RUN — #330 | No CI lane: needs a disposable Proxmox node. remo reaches the node over SSH as root (#75 proposes the REST API instead). |
+| Third-party provider plugins | **Supported** | `lane:ci#test` ([plugin fixture e2e](../tests/integration/test_fixture_plugin_e2e.py)); [plugin guide](provider-plugins.md) | The loading contract is supported; each plugin's own behavior is its author's. |
+
+## Transports
+
+Full capability table: [transports](transports.md).
+
+| Combination | Status | Evidence | Notes |
+|---|---|---|---|
+| Direct SSH (shell, resume, `-L`, `remo cp`) | **Supported** | `lane:ci#test` (real `sshd` fixture); `lane:smoke-test#incus`; [transport evidence](../specs/037-transport-qualification/evidence.md) | Host keys: [SSH host trust](ssh-host-trust.md). |
+| SSH over SSM (`ec2` hosts) | **Supported** | `lane:smoke-test#aws`; [transport evidence](../specs/037-transport-qualification/evidence.md) | `-L` and `remo cp` use the same SSH command as direct SSH; not run live over SSM. |
+| Local host (no network hop) | **Supported** | `lane:ci#test` | `-L` and `remo cp` are refused: the ports and files are already local. |
+
+## Python
+
+| Combination | Status | Evidence | Notes |
+|---|---|---|---|
+| Python 3.11, 3.12, 3.13 | **Supported** | `lane:ci#test`, `lane:ci#plugin-hetzner`, `lane:ci#plugin-ec2` | |
+| Python 3.14 | **Unverified** | NOT RUN — #363 | Allowed by `requires-python = ">=3.11"`; nothing has installed or tested it. |
+| Python 3.15 and later | **Unsupported** | #271 | The pinned `ansible-core` 2.19 crashes on import under 3.15, so remo cannot run host plays there. |
+
+## Optional components
+
+| Combination | Status | Evidence | Notes |
+|---|---|---|---|
+| SSM connector (reach an exposed project through AWS Systems Manager) | **Preview** | [what has been verified](ssm-connector.md#what-has-been-verified); #207, #331 | Verified live once, for one deployment shape, before the switch to tmux. Shell only. |
+| Browser IDE in the dev container (`remo ide`) | **Planned** | #335, #336, #337 | Not built. `remo list` reports whether a host advertises IDE support. Use your editor's remote-SSH support meanwhile. |
+| Web console (`web` extra, `remo web`, `remo-web` image) | **Deprecated** | `lane:ci#frontend`, `lane:ci#docker-image`; [console guide](web-session-interface.md) | Frozen: security and breakage fixes only. Removal policy below. |
+
+## Versions and compatibility
+
+**Host protocol.** The CLI talks to each host through the `remo-host` script
+the configure play installs. This CLI speaks host protocol version `1`. When a
+host answers with another version, every command that reads `remo-host`
+output (`remo list`, `remo projects`, `remo jobs`, `remo doctor`) refuses that
+answer, and `remo doctor NAME` reports an unsupported host protocol together
+with the upgrade command. Fix it by upgrading the host's tools, or by moving
+the CLI to a release that speaks the host's version:
+
+```bash
+remo doctor mybox          # names the host's protocol version and the upgrade command
+remo configure mybox       # a host you added with remo add
+remo incus upgrade dev1    # a provider-created host: remo <provider> upgrade NAME
+```
+
+Changes inside protocol version 1 are additive: the host's `capabilities`
+answer announces new operations in its `operations` list and new features as
+flags (for example `tmux`, which came with the terminal switch), and the CLI
+checks for one before it uses it.
+
+**Plugins.** Each provider plugin declares the provider API version it was
+built for; remo skips one it cannot host and says why in `remo providers`
+([install compatibility](install.md#compatibility)).
+
+**Migrations from earlier versions:**
+
+| From | To | Guide |
+|---|---|---|
+| A `remo-cli` install from the package index | GitHub Releases through `install.sh` | [Switching from a PyPI install](install.md#switching-from-a-pypi-install) |
+| Zellij project sessions | tmux sessions with several terminals | [Upgrading to tmux](upgrading-to-tmux.md) |
+| The browser web console | `remo shell`; a browser IDE later | [Web console (deprecated)](web-session-interface.md) |
+| The built-in `aws` provider | the `ec2` plugin | [Upgrading from the built-in aws provider](ec2.md#upgrading-from-the-built-in-aws-provider) |
+| The colon-separated `known_hosts` registry | `registry.json` (format v2) | Automatic on first run; the old file is kept as `known_hosts.v1.bak`. [Registry backup and recovery](providers.md#registry-backup-and-recovery) |
+
+**Web console removal policy.** The web console will not be removed before the release after the one that ships a working browser IDE for every kind of host remo supports, and only after a check that nothing else depends on it; at least one release announces the removal in the changelog first.
