@@ -176,6 +176,10 @@ add a checkout on the machine you are reaching without logging in. A host whose
 tools predate this says so and names the command to update it.
 `remo projects list` shows `0` for stopped containers and `?` when a count is unavailable.
 
+To move a project between this machine and a server (either way), keeping its
+uncommitted work: `remo projects move NAME --to HOST`. See
+[moving-projects.md](moving-projects.md).
+
 ## How it differs from a remote host
 
 | | Remote host | Local host |

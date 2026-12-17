@@ -19,6 +19,16 @@
 #   remo-host jobs status --job ID --json
 #   remo-host jobs list --json [--project NAME]
 #   remo-host jobs cancel --job ID --json
+#   remo-host move state --name NAME [--path DEST] [--include-ignored] [--estimate] [--engine] --json
+#   remo-host move stop --project NAME [--if-idle] --json
+#   remo-host move pack --project NAME [--include-ignored]          (tar on stdout)
+#   remo-host move manifest (--project NAME [--include-ignored] | --staging ID --name NAME [--path DEST]) --json
+#   remo-host move receive --name NAME --move-id ID [--path DEST] --json   (tar on stdin)
+#   remo-host move discard --name NAME [--move-id ID] [--path DEST] --json
+#   remo-host move install --name NAME --move-id ID --from LABEL [--include-ignored] [--path DEST] --json
+#   remo-host move retire --project NAME --move-id ID --to LABEL --expect-digest D [--include-ignored] [--delete] --json
+#   remo-host backups list --json
+#   remo-host backups delete --id ID --json
 #
 # JSON commands print ONLY the JSON payload to stdout; all diagnostics go
 # to stderr. `sessions attach` is interactive: it validates NAME then
@@ -147,7 +157,7 @@ cmd_capabilities() {
         local | remote) host_kind_json=",\"host_kind\":\"$host_kind\"" ;;
     esac
 
-    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status","jobs.list","jobs.cancel","exec.jobs","terminals.count","terminals.list"],"zellij":false,"tmux":%s,"docker":%s%s}\n' \
+    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status","jobs.list","jobs.cancel","exec.jobs","terminals.count","terminals.list","move.state","move.stop","move.pack","move.manifest","move.receive","move.discard","move.install","move.retire","backups.list","backups.delete"],"zellij":false,"tmux":%s,"docker":%s%s}\n' \
         "$PROTOCOL_VERSION" \
         "$(json_escape "$version")" \
         "$(json_escape "$PROJECTS_DIR")" \
@@ -1349,6 +1359,775 @@ cmd_projects_rebuild() {
 }
 
 # ---------------------------------------------------------------------------
+# move … / backups … (spec 041, specs/041-project-move/contracts/remo-host-move.md)
+#
+# A project move is run by the machine where `remo projects move` runs: it
+# asks both hosts for `move state`, stops the project on the source, joins
+# `move pack` (source, tar on stdout) to `move receive` (destination, tar on
+# stdin), compares `move manifest` of both copies, then `move install` on the
+# destination and `move retire` on the source. Every mutating verb recognises
+# its own finished work, so a rerun after an interruption converges. The
+# records a rerun needs live here, never only on the machine that ran it:
+#   moves/incoming/NAME  move_id<TAB>from<TAB>include_ignored<TAB>epoch
+#   moves/retired/NAME   move_id<TAB>original path<TAB>backup path<TAB>epoch<TAB>canonical path
+#   backups.tsv          id<TAB>project<TAB>path<TAB>moved_to<TAB>epoch
+# ---------------------------------------------------------------------------
+MOVES_DIR="${REMO_HOST_MOVES_DIR:-$HOME/.local/state/remo/moves}"
+BACKUPS_FILE="${REMO_HOST_BACKUPS_FILE:-$HOME/.local/state/remo/backups.tsv}"
+REFERENCE_TRUST_FILE="$HOME/.local/state/remo/reference-trusted-workspaces"
+
+move_fail() {
+    # move_fail CODE VERB MESSAGE: the bare diagnostic, then the exit status.
+    echo "remo-host: $2: $3" >&2
+    exit "$1"
+}
+
+move_need_value() {
+    [[ $# -ge 3 ]] || move_fail 2 "$1" "$2 needs a value"
+}
+
+# A label or path the client sends: no control characters (they would break
+# the tab-separated records and the JSON).
+move_plain_text() {
+    ! LC_ALL=C printf '%s' "$1" | grep -q '[[:cntrl:]]'
+}
+
+# "path<TAB>source<TAB>status" for NAME from the project list; the shadowed
+# implicit twin of an explicit record is not the project. 3 when unknown.
+move_project_row() {
+    local want="$1" plist name path src st
+    plist="$(remo_project_list)" || return 5
+    while IFS=$'\t' read -r name path src st; do
+        [[ "$name" == "$want" && "$st" != shadowed ]] || continue
+        printf '%s\t%s\t%s\n' "$path" "$src" "$st"
+        return 0
+    done <<<"$plist"
+    return 3
+}
+
+# The destination folder for NAME on this host: --path (a leading ~ expanded,
+# a relative path taken from $HOME), else the projects folder, else
+# ~/projects — the clone verb's rule.
+move_dest() {
+    local name="$1" path="$2" root
+    if [[ -n "$path" ]]; then
+        case "$path" in
+            "~") path="$HOME" ;;
+            "~/"*) path="$HOME/${path#"~/"}" ;;
+        esac
+        [[ "$path" == /* ]] || path="$HOME/$path"
+        while [[ "$path" == */ && "$path" != / ]]; do
+            path="${path%/}"
+        done
+        printf '%s' "$path"
+        return 0
+    fi
+    root="$PROJECTS_DIR"
+    [[ -n "$root" ]] || root="$HOME/projects"
+    printf '%s/%s' "${root%/}" "$name"
+}
+
+move_staging_dir() {
+    printf '%s/.remo-move.%s.%s' "$(dirname "$1")" "$2" "$3"
+}
+
+# Fill MV_TERMINALS (a number or null), MV_CONTAINER and MV_LIVE (true/false).
+# An unknown terminal count counts as live: the safe direction.
+move_liveness() {
+    local info count state
+    info="$(remo_project_terminal_info "$1" "$2" "$DEVCONTAINER_BIN")"
+    count="${info%%$'\t'*}"
+    state="${info#*$'\t'}"
+    MV_TERMINALS="$count"
+    MV_CONTAINER=false
+    [[ "$state" == running ]] && MV_CONTAINER=true
+    MV_LIVE=false
+    if [[ "$count" != 0 || "$MV_CONTAINER" == true ]]; then
+        MV_LIVE=true
+    fi
+}
+
+# Comma-separated JSON strings: the ids of NAME's running detached jobs.
+move_running_jobs() {
+    local name="$1" out="" sep="" meta id
+    [[ -d "$JOBS_DIR" ]] || return 0
+    while IFS= read -r meta; do
+        [[ -n "$meta" ]] || continue
+        id="$(basename "$meta" .json)"
+        valid_job_id "$id" || continue
+        remo_job_running "$JOBS_DIR" "$id" || continue
+        [[ "$(sed -n 's/.*"project":[[:space:]]*"\([^"]*\)".*/\1/p' "$meta")" == "$name" ]] || continue
+        out+="$sep\"$(json_escape "$id")\""
+        sep=","
+    done < <(ls -1 "$JOBS_DIR"/*.json 2>/dev/null)
+    printf '%s' "$out"
+}
+
+# One field of a tab-separated record file (1-based), or nothing.
+move_record_field() {
+    local file="$1" n="$2" line
+    [[ -f "$file" ]] || return 0
+    IFS= read -r line <"$file" || [[ -n "$line" ]] || return 0
+    printf '%s' "$line" | cut -f"$n"
+}
+
+# Write one record line atomically (temp file in the same folder + mv).
+move_write_record() {
+    local file="$1" line="$2" dir tmp
+    dir="$(dirname "$file")"
+    mkdir -p -m 0700 "$dir" || return 5
+    tmp="$(mktemp "$dir/.record.XXXXXX")" || return 5
+    printf '%s\n' "$line" >"$tmp" && chmod 0600 "$tmp" && mv -f "$tmp" "$file"
+}
+
+# The manifest of DIR over the NUL-separated LIST as the JSON object body.
+move_manifest_json() {
+    local out files bytes digest git head refs status git_json=null
+    out="$(remo_move_manifest "$1" "$2")" || return 5
+    IFS=$'\t' read -r files bytes digest git <<<"$out"
+    if [[ "$git" != none ]]; then
+        read -r head refs status <<<"$git"
+        git_json="$(printf '{"head":"%s","refs_digest":"%s","status_digest":"%s"}' \
+            "$(json_escape "$head")" "$refs" "$status")"
+    fi
+    printf '"files":%d,"bytes":%d,"digest":"%s","git":%s' "$files" "$bytes" "$digest" "$git_json"
+}
+
+# ---------------------------------------------------------------------------
+# move state --name NAME [--path DEST] [--include-ignored] [--estimate]
+#            [--engine] --json
+#
+# Read-only. Everything both ends of a move are checked against before
+# anything changes: the project (where, live, jobs, devcontainer, git kind,
+# size estimate with --estimate), the destination folder for NAME on this
+# host and its free space, the container engine (--engine) and runtime, and
+# the move records for NAME.
+# ---------------------------------------------------------------------------
+cmd_move_state() {
+    local name="" path="" all=0 estimate=false engine=false json_given=false name_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --name) move_need_value "move state" "$@"; name="$2"; name_given=true; shift 2 ;;
+            --path) move_need_value "move state" "$@"; path="$2"; shift 2 ;;
+            --include-ignored) all=1; shift ;;
+            --estimate) estimate=true; shift ;;
+            --engine) engine=true; shift ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "move state" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "move state" "--json is required"
+    $name_given || move_fail 2 "move state" "--name NAME is required"
+    validate_project_name "$name" "move state" || exit 3
+    move_plain_text "$path" || move_fail 3 "move state" "invalid --path"
+
+    local row="" rc=0 dir="" src="" st="" project_json=null
+    local live=false terminals=null container=false jobs="" has_dc=false gitk=none
+    local est_b=null est_f=null
+    row="$(move_project_row "$name")" || rc=$?
+    if (( rc == 0 )); then
+        IFS=$'\t' read -r dir src st <<<"$row"
+        project_json="$(printf '{"path":"%s","source":"%s","status":"%s"}' "$(json_escape "$dir")" "$src" "$st")"
+        if [[ "$st" == ok ]]; then
+            move_liveness "$name" "$dir"
+            live="$MV_LIVE"
+            terminals="$MV_TERMINALS"
+            container="$MV_CONTAINER"
+            jobs="$(move_running_jobs "$name")"
+            if [[ -d "$dir/.devcontainer" || -f "$dir/.devcontainer.json" ]]; then
+                has_dc=true
+            fi
+            gitk="$(remo_move_git_kind "$dir")"
+            if $estimate && [[ "$gitk" != linked ]]; then
+                local list kb
+                list="$(mktemp "${TMPDIR:-/tmp}/remo-move-list.XXXXXX")" || exit 5
+                if ! remo_move_file_list "$dir" "$all" "$list"; then
+                    rm -f -- "$list"
+                    move_fail 5 "move state" "could not list the files of $name"
+                fi
+                est_f="$(tr -cd '\000' <"$list" | wc -c | tr -d ' ')"
+                # Regular files only: the list also names directories, and du
+                # of a directory counts its whole tree again (every xargs batch
+                # and BSD du recount it), which would overstate the space needed.
+                kb="$(cd "$dir" && while IFS= read -r -d '' p; do
+                        if [[ -f "$p" && ! -L "$p" ]]; then printf '%s\0' "$p"; fi
+                    done <"$list" >"$list.files" &&
+                    if [[ -s "$list.files" ]]; then xargs -0 du -sk -- <"$list.files" 2>/dev/null; fi |
+                    awk '{ s += $1 } END { print s + 0 }')"
+                rm -f -- "$list.files"
+                est_b="$((kb * 1024))"
+                rm -f -- "$list"
+            fi
+        fi
+    elif (( rc != 3 )); then
+        exit 5
+    fi
+
+    local dest dest_exists=false free docker_ok=false runtime_present=false
+    dest="$(move_dest "$name" "$path")"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        dest_exists=true
+    fi
+    free="$(remo_move_free_bytes "$(dirname "$dest")")"
+    [[ -n "$free" ]] || free=null
+    if $engine && has_docker && remo_timeout 10 docker info >/dev/null 2>&1; then
+        docker_ok=true
+    fi
+    if command -v "$DEVCONTAINER_BIN" >/dev/null 2>&1; then
+        runtime_present=true
+    fi
+
+    local incoming=null retired=null rid rfrom rall rbackup
+    rid="$(move_record_field "$MOVES_DIR/incoming/$name" 1)"
+    if remo_move_valid_id "$rid"; then
+        rfrom="$(move_record_field "$MOVES_DIR/incoming/$name" 2)"
+        rall="$(move_record_field "$MOVES_DIR/incoming/$name" 3)"
+        [[ "$rall" == 1 ]] && rall=true || rall=false
+        incoming="$(printf '{"move_id":"%s","from":"%s","include_ignored":%s}' "$rid" "$(json_escape "$rfrom")" "$rall")"
+    fi
+    rid="$(move_record_field "$MOVES_DIR/retired/$name" 1)"
+    if remo_move_valid_id "$rid"; then
+        rbackup="$(move_record_field "$MOVES_DIR/retired/$name" 3)"
+        retired="$(printf '{"move_id":"%s","backup":"%s"}' "$rid" "$(json_escape "$rbackup")")"
+    fi
+
+    local staging="" sep="" d id
+    for d in "$(dirname "$dest")/.remo-move.$name."*; do
+        [[ -d "$d" ]] || continue
+        id="${d##*/.remo-move."$name".}"
+        remo_move_valid_id "$id" || continue
+        staging+="$sep\"$id\""
+        sep=","
+    done
+
+    printf '{"protocol_version":%d,"name":"%s","project":%s,"live":%s,"terminals":%s,"container_running":%s,"running_jobs":[%s],"has_devcontainer":%s,"git":"%s","estimate_bytes":%s,"estimate_files":%s,"dest":"%s","dest_exists":%s,"free_bytes":%s,"docker":%s,"runtime":"%s","runtime_present":%s,"incoming":%s,"retired":%s,"staging":[%s]}\n' \
+        "$PROTOCOL_VERSION" "$(json_escape "$name")" "$project_json" "$live" "$terminals" "$container" \
+        "$jobs" "$has_dc" "$gitk" "$est_b" "$est_f" "$(json_escape "$dest")" "$dest_exists" "$free" \
+        "$docker_ok" "$(json_escape "$DEVCONTAINER_BIN")" "$runtime_present" "$incoming" "$retired" "$staging"
+}
+
+# ---------------------------------------------------------------------------
+# move stop --project NAME [--if-idle] --json
+#
+# Ends the project's terminals and stops its dev container(s) (stopped, not
+# removed). --if-idle: the user was not asked, so a project that is in use is
+# refused (3) instead. A running detached job is never stopped here (3).
+# ---------------------------------------------------------------------------
+cmd_move_stop() {
+    local name="" if_idle=false json_given=false project_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) move_need_value "move stop" "$@"; name="$2"; project_given=true; shift 2 ;;
+            --if-idle) if_idle=true; shift ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "move stop" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "move stop" "--json is required"
+    $project_given || move_fail 2 "move stop" "--project NAME is required"
+    validate_project_exists "$name" "move stop" || exit 3
+
+    local dir
+    dir="$(remo_project_path "$name")"
+    if [[ -n "$(move_running_jobs "$name")" ]]; then
+        move_fail 3 "move stop" "$name has a running job — cancel it first (remo jobs list)"
+    fi
+    move_liveness "$name" "$dir"
+    if $if_idle && [[ "$MV_LIVE" == true ]]; then
+        move_fail 3 "move stop" "$name is in use (open terminals or a running dev container)"
+    fi
+
+    if [[ ! -d "$dir/.devcontainer" && ! -f "$dir/.devcontainer.json" ]]; then
+        remo_end_host_terminals "$name" "$dir"
+    fi
+    # Only a dev-container project has containers. An engine that is down runs
+    # none; one that answers `info` but not `ps` cannot be trusted to.
+    local ids="" id stopped="" sep=""
+    if [[ -d "$dir/.devcontainer" || -f "$dir/.devcontainer.json" ]] && has_docker &&
+       remo_timeout 10 docker info >/dev/null 2>&1; then
+        ids="$(remo_timeout 10 docker ps -q --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)" ||
+            move_fail 5 "move stop" "the container engine could not be queried"
+        for id in $ids; do
+            remo_timeout 30 docker stop -t 10 "$id" >/dev/null 2>&1 ||
+                move_fail 5 "move stop" "could not stop container $id"
+            stopped+="$sep\"$(json_escape "$id")\""
+            sep=","
+        done
+    fi
+    move_liveness "$name" "$dir"
+    if [[ "$MV_CONTAINER" == true ]] || [[ "$MV_TERMINALS" =~ ^[1-9][0-9]*$ ]]; then
+        move_fail 5 "move stop" "$name still has open terminals or a running container"
+    fi
+    printf '{"protocol_version":%d,"stopped":true,"containers":[%s]}\n' "$PROTOCOL_VERSION" "$stopped"
+}
+
+# ---------------------------------------------------------------------------
+# move pack --project NAME [--include-ignored]
+#
+# Not JSON: the tar stream of what a move copies, on stdout. COPYFILE_DISABLE
+# keeps macOS tar from adding AppleDouble (._*) entries.
+# ---------------------------------------------------------------------------
+cmd_move_pack() {
+    local name="" all=0 project_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) move_need_value "move pack" "$@"; name="$2"; project_given=true; shift 2 ;;
+            --include-ignored) all=1; shift ;;
+            *) move_fail 2 "move pack" "unknown argument: $1" ;;
+        esac
+    done
+    $project_given || move_fail 2 "move pack" "--project NAME is required"
+    validate_project_exists "$name" "move pack" || exit 3
+
+    local dir list rc=0
+    dir="$(remo_project_path "$name")"
+    [[ "$(remo_move_git_kind "$dir")" != linked ]] ||
+        move_fail 3 "move pack" "$name is a linked Git worktree or submodule checkout"
+    list="$(mktemp "${TMPDIR:-/tmp}/remo-move-list.XXXXXX")" || exit 5
+    if ! remo_move_file_list "$dir" "$all" "$list"; then
+        rm -f -- "$list"
+        move_fail 5 "move pack" "could not list the files of $name"
+    fi
+    (cd "$dir" && COPYFILE_DISABLE=1 tar -cf - --no-recursion --null -T "$list") || rc=$?
+    rm -f -- "$list"
+    (( rc == 0 )) || move_fail 5 "move pack" "tar failed (exit $rc)"
+}
+
+# ---------------------------------------------------------------------------
+# move manifest (--project NAME [--include-ignored]
+#               | --staging ID --name NAME [--path DEST]) --json
+#
+# --project: the files a move of NAME copies (source, or the installed copy
+# on a rerun). --staging: every file that arrived in that staging copy.
+# ---------------------------------------------------------------------------
+cmd_move_manifest() {
+    local name="" staging_id="" path="" all=0 json_given=false project_given=false name_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) move_need_value "move manifest" "$@"; name="$2"; project_given=true; shift 2 ;;
+            --staging) move_need_value "move manifest" "$@"; staging_id="$2"; shift 2 ;;
+            --name) move_need_value "move manifest" "$@"; name="$2"; name_given=true; shift 2 ;;
+            --path) move_need_value "move manifest" "$@"; path="$2"; shift 2 ;;
+            --include-ignored) all=1; shift ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "move manifest" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "move manifest" "--json is required"
+
+    local dir list body rc=0
+    list="$(mktemp "${TMPDIR:-/tmp}/remo-move-list.XXXXXX")" || exit 5
+    if $project_given && [[ -z "$staging_id" ]] && ! $name_given; then
+        validate_project_exists "$name" "move manifest" || { rm -f -- "$list"; exit 3; }
+        dir="$(remo_project_path "$name")"
+        remo_move_file_list "$dir" "$all" "$list" || rc=5
+    elif [[ -n "$staging_id" ]] && $name_given && ! $project_given; then
+        validate_project_name "$name" "move manifest" || { rm -f -- "$list"; exit 3; }
+        remo_move_valid_id "$staging_id" || { rm -f -- "$list"; move_fail 3 "move manifest" "invalid move id: $staging_id"; }
+        dir="$(move_staging_dir "$(move_dest "$name" "$path")" "$name" "$staging_id")"
+        [[ -d "$dir" ]] || { rm -f -- "$list"; move_fail 3 "move manifest" "no staging copy for move $staging_id"; }
+        remo_move_tree_list "$dir" "$list" || rc=5
+    else
+        rm -f -- "$list"
+        move_fail 2 "move manifest" "give --project NAME, or --staging ID with --name NAME"
+    fi
+    if (( rc == 0 )); then
+        body="$(move_manifest_json "$dir" "$list")" || rc=5
+    fi
+    rm -f -- "$list"
+    (( rc == 0 )) || move_fail 5 "move manifest" "could not compute the manifest"
+    printf '{"protocol_version":%d,%s}\n' "$PROTOCOL_VERSION" "$body"
+}
+
+# ---------------------------------------------------------------------------
+# move receive --name NAME --move-id ID [--path DEST] --json
+#
+# Extracts the tar stream on stdin into a hidden staging folder beside the
+# destination (same filesystem, so install is a rename). A leftover staging
+# folder of the same move is replaced; a failed extraction removes it.
+# ---------------------------------------------------------------------------
+cmd_move_receive() {
+    local name="" id="" path="" json_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --name) move_need_value "move receive" "$@"; name="$2"; shift 2 ;;
+            --move-id) move_need_value "move receive" "$@"; id="$2"; shift 2 ;;
+            --path) move_need_value "move receive" "$@"; path="$2"; shift 2 ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "move receive" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "move receive" "--json is required"
+    [[ -n "$name" && -n "$id" ]] || move_fail 2 "move receive" "--name NAME and --move-id ID are required"
+    validate_project_name "$name" "move receive" || exit 3
+    remo_move_valid_id "$id" || move_fail 3 "move receive" "invalid move id: $id"
+    move_plain_text "$path" || move_fail 3 "move receive" "invalid --path"
+
+    local dest staging rc=0
+    dest="$(move_dest "$name" "$path")"
+    if move_project_row "$name" >/dev/null; then
+        move_fail 3 "move receive" "a project named $name already exists here"
+    fi
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        move_fail 3 "move receive" "$dest already exists"
+    fi
+    mkdir -p -- "$(dirname "$dest")" || move_fail 5 "move receive" "could not create $(dirname "$dest")"
+    staging="$(move_staging_dir "$dest" "$name" "$id")"
+    rm -rf -- "$staging"
+    mkdir -m 0700 -- "$staging" || move_fail 5 "move receive" "could not create $staging"
+    tar -xf - -C "$staging" --no-same-owner || rc=$?
+    if (( rc != 0 )); then
+        rm -rf -- "$staging"
+        move_fail 5 "move receive" "extraction failed (tar exit $rc); the staging copy was removed"
+    fi
+    # The checkout's own folder mode, not mkdir's 0700.
+    chmod 0755 -- "$staging" 2>/dev/null || true
+    printf '{"protocol_version":%d,"staging":"%s"}\n' "$PROTOCOL_VERSION" "$(json_escape "$staging")"
+}
+
+# ---------------------------------------------------------------------------
+# move discard --name NAME [--move-id ID] [--path DEST] --json
+# Removes NAME's staging copies (one move's, or all). Never touches DEST.
+# ---------------------------------------------------------------------------
+cmd_move_discard() {
+    local name="" id="" path="" json_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --name) move_need_value "move discard" "$@"; name="$2"; shift 2 ;;
+            --move-id) move_need_value "move discard" "$@"; id="$2"; shift 2 ;;
+            --path) move_need_value "move discard" "$@"; path="$2"; shift 2 ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "move discard" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "move discard" "--json is required"
+    [[ -n "$name" ]] || move_fail 2 "move discard" "--name NAME is required"
+    validate_project_name "$name" "move discard" || exit 3
+    if [[ -n "$id" ]] && ! remo_move_valid_id "$id"; then
+        move_fail 3 "move discard" "invalid move id: $id"
+    fi
+    move_plain_text "$path" || move_fail 3 "move discard" "invalid --path"
+
+    local dest d sid out="" sep=""
+    dest="$(move_dest "$name" "$path")"
+    for d in "$(dirname "$dest")/.remo-move.$name."*; do
+        [[ -d "$d" ]] || continue
+        sid="${d##*/.remo-move."$name".}"
+        remo_move_valid_id "$sid" || continue
+        [[ -z "$id" || "$sid" == "$id" ]] || continue
+        rm -rf -- "$d" || move_fail 5 "move discard" "could not remove $d"
+        out+="$sep\"$sid\""
+        sep=","
+    done
+    printf '{"protocol_version":%d,"discarded":[%s]}\n' "$PROTOCOL_VERSION" "$out"
+}
+
+# ---------------------------------------------------------------------------
+# move install --name NAME --move-id ID --from LABEL [--include-ignored]
+#              [--path DEST] --json
+#
+# Renames the verified staging copy to DEST, registers NAME, and records the
+# incoming move. Already installed by this move: already:true, no change.
+# ---------------------------------------------------------------------------
+cmd_move_install() {
+    local name="" id="" from="" path="" all=0 json_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --name) move_need_value "move install" "$@"; name="$2"; shift 2 ;;
+            --move-id) move_need_value "move install" "$@"; id="$2"; shift 2 ;;
+            --from) move_need_value "move install" "$@"; from="$2"; shift 2 ;;
+            --path) move_need_value "move install" "$@"; path="$2"; shift 2 ;;
+            --include-ignored) all=1; shift ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "move install" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "move install" "--json is required"
+    [[ -n "$name" && -n "$id" && -n "$from" ]] || move_fail 2 "move install" "--name, --move-id and --from are required"
+    validate_project_name "$name" "move install" || exit 3
+    remo_move_valid_id "$id" || move_fail 3 "move install" "invalid move id: $id"
+    move_plain_text "$from" && move_plain_text "$path" || move_fail 3 "move install" "invalid --from or --path"
+
+    local dest staging row dir src st record="$MOVES_DIR/incoming/$name"
+    dest="$(move_dest "$name" "$path")"
+    staging="$(move_staging_dir "$dest" "$name" "$id")"
+    if row="$(move_project_row "$name")"; then
+        IFS=$'\t' read -r dir src st <<<"$row"
+        if [[ "$(move_record_field "$record" 1)" == "$id" && -d "$dir" ]]; then
+            printf '{"protocol_version":%d,"name":"%s","path":"%s","already":true}\n' \
+                "$PROTOCOL_VERSION" "$(json_escape "$name")" "$(json_escape "$dir")"
+            return 0
+        fi
+        move_fail 3 "move install" "a project named $name already exists here"
+    fi
+    [[ -d "$staging" ]] || move_fail 3 "move install" "no staging copy for move $id"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        move_fail 3 "move install" "$dest already exists"
+    fi
+    mv -- "$staging" "$dest" || move_fail 5 "move install" "could not move the staging copy into place"
+    local rc=0
+    remo_project_add "$dest" "$name" >/dev/null || rc=$?
+    if (( rc != 0 )); then
+        mv -- "$dest" "$staging" 2>/dev/null || true
+        move_fail 5 "move install" "could not register $name (the copy was put back in staging)"
+    fi
+    if ! move_write_record "$record" "$id"$'\t'"$from"$'\t'"$all"$'\t'"$(date +%s)"; then
+        remo_project_remove "$name" >/dev/null 2>&1 || true
+        mv -- "$dest" "$staging" 2>/dev/null || true
+        move_fail 5 "move install" "could not record the move (the copy was put back in staging)"
+    fi
+    printf '{"protocol_version":%d,"name":"%s","path":"%s","already":false}\n' \
+        "$PROTOCOL_VERSION" "$(json_escape "$name")" "$(json_escape "$REMO_ADDED_PATH")"
+}
+
+# Clear this host's tab records (spec 028) that name project $1.
+move_clear_tab_records() {
+    local f key p
+    [[ -d "$TABS_DIR" ]] || return 0
+    for f in "$TABS_DIR"/*; do
+        [[ -f "$f" ]] || continue
+        key="${f##*/}"
+        [[ "$key" =~ ^[0-9a-f]{32}$ ]] || continue
+        p=""
+        IFS=$'\t' read -r p _ <"$f" || true
+        if [[ "$p" == "$1" ]]; then
+            rm -f -- "$f"
+        fi
+    done
+    return 0
+}
+
+# Remove the exact line $1 from remo's own reference-runtime approval file
+# (spec 035): the checkout has left that path, and a different checkout later
+# placed there must not inherit the approval. Prints true when a line went.
+move_revoke_reference_trust() {
+    local canonical="$1" file="$REFERENCE_TRUST_FILE" tmp
+    if [[ -z "$canonical" || ! -f "$file" || -L "$file" || ! -O "$file" ]] ||
+       ! grep -Fqx -- "$canonical" "$file"; then
+        echo false
+        return 0
+    fi
+    tmp="$(mktemp "$(dirname "$file")/.trust.XXXXXX")" || { echo false; return 0; }
+    grep -Fvx -- "$canonical" "$file" >"$tmp" || true
+    chmod 0600 "$tmp" && mv -f "$tmp" "$file" || { rm -f -- "$tmp"; echo false; return 0; }
+    echo true
+}
+
+# ---------------------------------------------------------------------------
+# move retire --project NAME --move-id ID --to LABEL --expect-digest D
+#             [--include-ignored] [--delete] --json
+#
+# The source's last step, only after the destination copy is verified and
+# installed. Re-checks that NAME is idle and still has digest D, then renames
+# the checkout to <parent>/.remo-backup.NAME.ID (with --delete: to
+# <parent>/.remo-delete.NAME.ID, removed once the rest is done), records the
+# backup, drops NAME from the index, clears tab records and the incoming
+# record naming NAME, and revokes the path's reference approval.
+#
+# The checkout leaves its path in one rename, so it is never half there. A
+# rerun after this move retired NAME (marker present, or the run was killed
+# between the rename and the marker) finishes the cleanup: already:true. A
+# checkout that is back at the old path after this move retired it is not
+# this move's to retire again: refused (3), nothing changed.
+# ---------------------------------------------------------------------------
+
+# Record NAME's backup in BACKUPS_FILE unless it is there already.
+move_record_backup() {
+    local id="$1" name="$2" backup="$3" to="$4" when="$5"
+    [[ -n "$backup" ]] || return 0
+    if [[ -f "$BACKUPS_FILE" ]] && cut -f1,2 "$BACKUPS_FILE" | grep -Fqx -- "$id"$'\t'"$name"; then
+        return 0
+    fi
+    mkdir -p -m 0700 "$(dirname "$BACKUPS_FILE")" || return 5
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$backup" "$to" "$when" >>"$BACKUPS_FILE" || return 5
+    chmod 0600 "$BACKUPS_FILE" 2>/dev/null || true
+}
+
+# Everything after the checkout left ORIG, from the marker: idempotent.
+move_retire_finish() {
+    local name="$1" id="$2" to="$3" already="$4" marker="$MOVES_DIR/retired/$1"
+    local orig backup when canonical trash row dir src st trust
+    orig="$(move_record_field "$marker" 2)"
+    backup="$(move_record_field "$marker" 3)"
+    when="$(move_record_field "$marker" 4)"
+    canonical="$(move_record_field "$marker" 5)"
+    [[ "$when" =~ ^[0-9]+$ ]] || when="$(date +%s)"
+    move_record_backup "$id" "$name" "$backup" "$to" "$when" ||
+        move_fail 5 "move retire" "could not record the backup"
+    if row="$(move_project_row "$name")"; then
+        IFS=$'\t' read -r dir src st <<<"$row"
+        if [[ "$dir" == "$orig" && ! -e "$orig" && "$src" == index ]]; then
+            remo_project_remove "$name" >/dev/null 2>&1 || move_fail 5 "move retire" "could not update the project index"
+        fi
+    fi
+    move_clear_tab_records "$name"
+    rm -f -- "$MOVES_DIR/incoming/$name"
+    trust="$(move_revoke_reference_trust "$canonical")"
+    if [[ -n "$orig" ]]; then
+        trash="$(dirname "$orig")/.remo-delete.$name.$id"
+        if [[ -e "$trash" || -L "$trash" ]]; then
+            rm -rf -- "$trash" 2>/dev/null || true
+            [[ ! -e "$trash" && ! -L "$trash" ]] ||
+                move_fail 5 "move retire" "$name left $orig, but $trash could not be deleted completely; delete it by hand"
+        fi
+    fi
+    printf '{"protocol_version":%d,"retired":true,"already":%s,"backup":%s,"trust_revoked":%s}\n' \
+        "$PROTOCOL_VERSION" "$already" \
+        "$([[ -n "$backup" ]] && printf '"%s"' "$(json_escape "$backup")" || printf null)" "$trust"
+}
+
+cmd_move_retire() {
+    local name="" id="" to="" digest="" all=0 delete=false json_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) move_need_value "move retire" "$@"; name="$2"; shift 2 ;;
+            --move-id) move_need_value "move retire" "$@"; id="$2"; shift 2 ;;
+            --to) move_need_value "move retire" "$@"; to="$2"; shift 2 ;;
+            --expect-digest) move_need_value "move retire" "$@"; digest="$2"; shift 2 ;;
+            --include-ignored) all=1; shift ;;
+            --delete) delete=true; shift ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "move retire" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "move retire" "--json is required"
+    [[ -n "$name" && -n "$id" && -n "$to" && -n "$digest" ]] ||
+        move_fail 2 "move retire" "--project, --move-id, --to and --expect-digest are required"
+    validate_project_name "$name" "move retire" || exit 3
+    remo_move_valid_id "$id" || move_fail 3 "move retire" "invalid move id: $id"
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || move_fail 3 "move retire" "invalid --expect-digest"
+    move_plain_text "$to" || move_fail 3 "move retire" "invalid --to"
+
+    local marker="$MOVES_DIR/retired/$name" row="" rc=0 dir="" src="" st="" orig
+    if [[ "$(move_record_field "$marker" 1)" == "$id" ]]; then
+        orig="$(move_record_field "$marker" 2)"
+        if [[ -n "$orig" ]] && [[ -e "$orig" || -L "$orig" ]]; then
+            move_fail 3 "move retire" "move $id already retired $name, and a checkout is back at $orig; nothing was changed"
+        fi
+        # This move already retired NAME here; finish whatever the cleanup
+        # had not done when it was interrupted.
+        move_retire_finish "$name" "$id" "$to" true
+        return 0
+    fi
+
+    row="$(move_project_row "$name")" || rc=$?
+    (( rc == 0 )) || { (( rc == 3 )) && move_fail 3 "move retire" "project not found: $name"; exit 5; }
+    IFS=$'\t' read -r dir src st <<<"$row"
+    local parent left
+    parent="$(dirname "$dir")"
+    if [[ "$st" != ok ]]; then
+        # Killed between the rename and the marker: the checkout is under
+        # this move's own hidden name beside its old path. Record it and finish.
+        for left in "$parent/.remo-backup.$name.$id" "$parent/.remo-delete.$name.$id"; do
+            if [[ -d "$left" && ! -L "$left" && ! -e "$dir" && ! -L "$dir" ]]; then
+                local bk="" pcanon
+                [[ "$left" == */.remo-backup.* ]] && bk="$left"
+                pcanon="$(cd -P -- "$parent" 2>/dev/null && pwd -P)" || pcanon=""
+                move_write_record "$marker" "$id"$'\t'"$dir"$'\t'"$bk"$'\t'"$(date +%s)"$'\t'"${pcanon:+$pcanon/${dir##*/}}" ||
+                    move_fail 5 "move retire" "could not record the retirement"
+                move_retire_finish "$name" "$id" "$to" true
+                return 0
+            fi
+        done
+        move_fail 3 "move retire" "$name's folder is missing: $dir"
+    fi
+    if [[ -n "$(move_running_jobs "$name")" ]]; then
+        move_fail 3 "move retire" "$name has a running job; nothing was retired"
+    fi
+    move_liveness "$name" "$dir"
+    if [[ "$MV_LIVE" == true ]]; then
+        move_fail 3 "move retire" "$name is in use again (open terminals or a running dev container); nothing was retired"
+    fi
+    local list now
+    list="$(mktemp "${TMPDIR:-/tmp}/remo-move-list.XXXXXX")" || exit 5
+    if ! remo_move_file_list "$dir" "$all" "$list" || ! now="$(remo_move_manifest "$dir" "$list")"; then
+        rm -f -- "$list"
+        move_fail 5 "move retire" "could not re-check $name; nothing was retired"
+    fi
+    rm -f -- "$list"
+    now="$(printf '%s' "$now" | cut -f3)"
+    if [[ "$now" != "$digest" ]]; then
+        move_fail 3 "move retire" "$name changed after it was copied; nothing was retired"
+    fi
+
+    local canonical backup="" away
+    canonical="$(cd -P -- "$dir" 2>/dev/null && pwd -P)" || canonical=""
+    if $delete; then
+        away="$parent/.remo-delete.$name.$id"
+    else
+        away="$parent/.remo-backup.$name.$id"
+        backup="$away"
+    fi
+    [[ ! -e "$away" && ! -L "$away" ]] || move_fail 5 "move retire" "$away already exists; nothing was retired"
+    mv -- "$dir" "$away" || move_fail 5 "move retire" "could not move $dir aside; nothing was retired"
+    # From here the checkout has left its path: record that first, so a rerun
+    # finishes the cleanup instead of looking for the project.
+    move_write_record "$marker" "$id"$'\t'"$dir"$'\t'"$backup"$'\t'"$(date +%s)"$'\t'"$canonical" ||
+        move_fail 5 "move retire" "could not record the retirement"
+    move_retire_finish "$name" "$id" "$to" false
+}
+
+# ---------------------------------------------------------------------------
+# backups list --json / backups delete --id ID --json
+# ---------------------------------------------------------------------------
+cmd_backups_list() {
+    [[ "${1:-}" == --json && $# -eq 1 ]] || move_fail 2 "backups list" "--json is required"
+    local out="" sep="" bid bname bpath bto bepoch status
+    if [[ -f "$BACKUPS_FILE" ]]; then
+        while IFS=$'\t' read -r bid bname bpath bto bepoch; do
+            remo_move_valid_id "$bid" || continue
+            status=missing
+            [[ -d "$bpath" ]] && status=ok
+            out+="$sep$(printf '{"id":"%s","project":"%s","path":"%s","moved_to":"%s","created_at":"%s","status":"%s"}' \
+                "$bid" "$(json_escape "$bname")" "$(json_escape "$bpath")" "$(json_escape "$bto")" \
+                "$(remo_epoch_iso "$bepoch")" "$status")"
+            sep=","
+        done <"$BACKUPS_FILE"
+    fi
+    printf '{"protocol_version":%d,"backups":[%s]}\n' "$PROTOCOL_VERSION" "$out"
+}
+
+cmd_backups_delete() {
+    local id="" json_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --id) move_need_value "backups delete" "$@"; id="$2"; shift 2 ;;
+            --json) json_given=true; shift ;;
+            *) move_fail 2 "backups delete" "unknown argument: $1" ;;
+        esac
+    done
+    $json_given || move_fail 2 "backups delete" "--json is required"
+    [[ -n "$id" ]] || move_fail 2 "backups delete" "--id ID is required"
+    remo_move_valid_id "$id" || move_fail 3 "backups delete" "invalid backup id: $id"
+    [[ -f "$BACKUPS_FILE" ]] || move_fail 3 "backups delete" "no such backup: $id"
+
+    local bid bname bpath bto bepoch found="" keep tmp
+    while IFS=$'\t' read -r bid bname bpath bto bepoch; do
+        if [[ "$bid" == "$id" ]]; then
+            found="$bname"$'\t'"$bpath"
+        fi
+    done <"$BACKUPS_FILE"
+    [[ -n "$found" ]] || move_fail 3 "backups delete" "no such backup: $id"
+    bname="${found%%$'\t'*}"
+    bpath="${found#*$'\t'}"
+    # Only ever a folder this verb's own retire created.
+    if [[ "$(basename "$bpath")" != ".remo-backup.$bname.$id" || "$bpath" != /* ]]; then
+        move_fail 3 "backups delete" "refusing to delete $bpath: not a remo backup folder"
+    fi
+    if [[ -e "$bpath" || -L "$bpath" ]]; then
+        rm -rf -- "$bpath" || move_fail 5 "backups delete" "could not delete $bpath"
+        [[ ! -e "$bpath" ]] || move_fail 5 "backups delete" "could not delete $bpath"
+    fi
+    tmp="$(mktemp "$(dirname "$BACKUPS_FILE")/.backups.XXXXXX")" || exit 5
+    while IFS= read -r keep || [[ -n "$keep" ]]; do
+        [[ "${keep%%$'\t'*}" == "$id" ]] && continue
+        printf '%s\n' "$keep" >>"$tmp"
+    done <"$BACKUPS_FILE"
+    chmod 0600 "$tmp" && mv -f "$tmp" "$BACKUPS_FILE" || { rm -f -- "$tmp"; exit 5; }
+    printf '{"protocol_version":%d,"deleted":"%s"}\n' "$PROTOCOL_VERSION" "$id"
+}
+
+# ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
 case "${1:-}" in
@@ -1451,6 +2230,42 @@ case "${1:-}" in
                 ;;
         esac
         ;;
+    move)
+        shift
+        case "${1:-}" in
+            state) shift; cmd_move_state "$@" ;;
+            stop) shift; cmd_move_stop "$@" ;;
+            pack) shift; cmd_move_pack "$@" ;;
+            manifest) shift; cmd_move_manifest "$@" ;;
+            receive) shift; cmd_move_receive "$@" ;;
+            discard) shift; cmd_move_discard "$@" ;;
+            install) shift; cmd_move_install "$@" ;;
+            retire) shift; cmd_move_retire "$@" ;;
+            "")
+                echo "remo-host: usage: remo-host move {state|stop|pack|manifest|receive|discard|install|retire} ..." >&2
+                exit 2
+                ;;
+            *)
+                echo "remo-host: unsupported subcommand: move $1" >&2
+                exit 4
+                ;;
+        esac
+        ;;
+    backups)
+        shift
+        case "${1:-}" in
+            list) shift; cmd_backups_list "$@" ;;
+            delete) shift; cmd_backups_delete "$@" ;;
+            "")
+                echo "remo-host: usage: remo-host backups {list|delete} ... --json" >&2
+                exit 2
+                ;;
+            *)
+                echo "remo-host: unsupported subcommand: backups $1" >&2
+                exit 4
+                ;;
+        esac
+        ;;
     jobs)
         shift
         case "${1:-}" in
@@ -1482,7 +2297,7 @@ case "${1:-}" in
         exit 0
         ;;
     "")
-        echo "remo-host: usage: remo-host {capabilities|sessions|host|projects|jobs} ..." >&2
+        echo "remo-host: usage: remo-host {capabilities|sessions|host|projects|jobs|move|backups} ..." >&2
         exit 2
         ;;
     *)

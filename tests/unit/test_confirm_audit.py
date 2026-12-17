@@ -29,6 +29,12 @@ REVIEWED: dict[tuple[str, str], tuple[int, bool, str]] = {
         "wrapper handed to providers/connector",
     ),
     ("src/remo_cli/cli/jobs.py", "cancel"): (1, True, "remo jobs cancel --yes"),
+    ("src/remo_cli/cli/projects.py", "move.ask"): (
+        1,
+        True,
+        "remo projects move --yes; --json never reaches it",
+    ),
+    ("src/remo_cli/cli/projects.py", "backups_remove"): (1, True, "remo projects backups remove --yes"),
     ("src/remo_cli/cli/providers/factory.py", "_build_snapshot_group._build_mutating.run"): (
         1,
         True,
@@ -68,6 +74,11 @@ REVIEWED: dict[tuple[str, str], tuple[int, bool, str]] = {
         1,
         True,
         "remo remove --forget --yes",
+    ),
+    ("src/remo_cli/providers/project_move.py", "_ask"): (
+        1,
+        False,
+        "injected callable from the CLI",
     ),
     ("src/remo_cli/providers/connector.py", "unenroll"): (
         1,

@@ -1043,3 +1043,195 @@ remo_jobs_prune() {
         done
     return 0
 }
+
+# ---------------------------------------------------------------------------
+# Project moves (spec 041, specs/041-project-move/contracts/remo-host-move.md)
+#
+# A move copies a checkout between hosts as one tar stream that the machine
+# running `remo projects move` joins between `remo-host move pack` on the
+# source and `remo-host move receive` on the destination. These helpers build
+# the list of what is copied and the manifest both ends compare.
+# ---------------------------------------------------------------------------
+
+# The move id the client generates: UTC time + 8 hex. Anything else is unknown
+# by construction and never used to build a path.
+remo_move_valid_id() {
+    local LC_ALL=C
+    [[ "${1:-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]]
+}
+
+# "git" when DIR is the top of a Git checkout with its own .git folder,
+# "linked" when .git is a file (a linked worktree or a submodule checkout,
+# whose repository lives elsewhere and would not travel), else "none".
+remo_move_git_kind() {
+    local dir="$1"
+    if [[ -d "$dir/.git" && ! -L "$dir/.git" ]]; then
+        if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+            echo git
+            return 0
+        fi
+        echo none
+    elif [[ -e "$dir/.git" || -L "$dir/.git" ]]; then
+        echo linked
+    else
+        echo none
+    fi
+}
+
+# remo_move_file_list DIR ALL OUT: write the NUL-separated, C-sorted, unique
+# list of paths (relative to DIR) that a move copies to OUT. A Git checkout
+# copies what Git tracks or would show as untracked (ignored files skipped),
+# a submodule folder whole, and all of .git. ALL=1, or a folder that is not a
+# Git checkout, copies everything. Directories are listed so empty ones
+# travel too; tar packs the list with --no-recursion.
+remo_move_file_list() {
+    local dir="$1" all="$2" out="$3"
+    (
+        set -o pipefail
+        cd "$dir" || exit 5
+        local p q err
+        if [[ "$all" != 1 && "$(remo_move_git_kind .)" == git ]]; then
+            # Git skips a folder it cannot read with only a warning (exit 0):
+            # its files would then be left out of the copy AND the manifest,
+            # and verification would pass without them. Refuse instead.
+            err="$(mktemp "${TMPDIR:-/tmp}/remo-move-err.XXXXXX")" || exit 5
+            q=0
+            (
+                LC_ALL=C git -c core.quotepath=off ls-files -z --cached --others --exclude-standard 2>"$err" |
+                    while IFS= read -r -d '' p; do
+                        p="${p%/}"
+                        if [[ -L "$p" || -f "$p" ]]; then
+                            printf '%s\0' "$p"
+                        elif [[ -d "$p" ]]; then
+                            # A submodule or a nested repository: its whole tree.
+                            # "./" keeps a name starting with "-" from being
+                            # read as a find option.
+                            find "./$p" -print0 | while IFS= read -r -d '' q; do
+                                printf '%s\0' "${q#./}"
+                            done || exit 5
+                        fi
+                        # A tracked file deleted from the working tree is not listed.
+                    done || exit 5
+                if grep -q -e 'could not open' -e 'Permission denied' "$err"; then
+                    sed 's/^/remo-host: /' "$err" >&2
+                    echo "remo-host: some folders cannot be read; fix their permissions so the move can copy them" >&2
+                    exit 5
+                fi
+                find .git -print0 || exit 5
+            ) || q=$?
+            rm -f -- "$err"
+            exit "$q"
+        else
+            find . -mindepth 1 -print0 | while IFS= read -r -d '' p; do
+                printf '%s\0' "${p#./}"
+            done
+        fi | LC_ALL=C sort -z -u >"$out"
+    )
+}
+
+# SHA-256 of each NUL-separated path in LIST (relative to the current
+# directory), one 64-hex line per path, in order: one hashing process per
+# batch of files, never one per file.
+_remo_move_hash_files() {
+    local list="$1"
+    [[ -s "$list" ]] || return 0
+    if command -v sha256sum >/dev/null 2>&1; then
+        xargs -0 sha256sum -- <"$list"
+    else
+        xargs -0 shasum -a 256 -- <"$list"
+    fi | sed 's/^\\//' | cut -c1-64
+}
+
+# remo_move_manifest DIR LIST: print "files<TAB>bytes<TAB>digest<TAB>git" for
+# the files and symlinks named in LIST (NUL-separated, relative to DIR;
+# directories are implied by their contents and not part of the digest).
+# digest covers each entry's type, path, executable bit and content hash (a
+# symlink: its target). git is "none" or "<head> <refs digest> <status
+# digest>" for a checkout (a ref name never contains a space). Returns 5 on
+# failure.
+remo_move_manifest() {
+    local dir="$1" list="$2" work rc=0
+    work="$(mktemp -d "${TMPDIR:-/tmp}/remo-move.XXXXXX")" || return 5
+    (
+        set -o pipefail
+        cd "$dir" || exit 5
+        local p files=0 kb=0 x h head refs status
+        # Every write is checked: a manifest that silently came out short
+        # (a full temp disk) must fail, never compare equal to another one.
+        : >"$work/files" || exit 5
+        while IFS= read -r -d '' p; do
+            if [[ -L "$p" ]]; then
+                :
+            elif [[ -f "$p" ]]; then
+                printf '%s\0' "$p" || exit 5
+            fi
+        done <"$list" >"$work/files" || exit 5
+        _remo_move_hash_files "$work/files" >"$work/hashes" || exit 5
+        if [[ -s "$work/files" ]]; then
+            kb="$(xargs -0 du -sk -- <"$work/files" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
+        fi
+        exec 3<"$work/hashes"
+        while IFS= read -r -d '' p; do
+            if [[ -L "$p" ]]; then
+                files=$((files + 1))
+                x="$(readlink "./$p")" || exit 5
+                printf 'l\0%s\0-\0%s\0' "$p" "$x"
+            elif [[ -f "$p" ]]; then
+                files=$((files + 1))
+                IFS= read -r h <&3 || exit 5
+                x=-
+                [[ -x "$p" ]] && x=x
+                printf 'f\0%s\0%s\0%s\0' "$p" "$x" "$h"
+            fi
+        done <"$list" >"$work/records" || exit 5
+        exec 3<&-
+        printf '%s' "$files" >"$work/count" || exit 5
+        if [[ "$(remo_move_git_kind .)" == git ]]; then
+            head="$(git symbolic-ref -q HEAD 2>/dev/null || true):$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)"
+            refs="$(git for-each-ref --format='%(objectname) %(refname)' 2>/dev/null | remo_sha256)" || exit 5
+            status="$(GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all 2>/dev/null | remo_sha256)" || exit 5
+            printf '%s %s %s' "$head" "$refs" "$status" >"$work/git" || exit 5
+        else
+            printf 'none' >"$work/git" || exit 5
+        fi
+        printf '%s' "$((kb * 1024))" >"$work/bytes" || exit 5
+    ) || rc=$?
+    if (( rc == 0 )); then
+        printf '%s\t%s\t%s\t%s\n' "$(cat "$work/count")" "$(cat "$work/bytes")" \
+            "$(remo_sha256 <"$work/records")" "$(cat "$work/git")"
+    fi
+    rm -rf -- "$work"
+    (( rc == 0 )) || return 5
+    return 0
+}
+
+# Every file and symlink under DIR, NUL-separated and C-sorted, relative to
+# DIR: the receiving side's list (whatever arrived is what is compared).
+remo_move_tree_list() {
+    local dir="$1" out="$2"
+    (
+        set -o pipefail
+        cd "$dir" || exit 5
+        local p
+        find . -mindepth 1 \( -type f -o -type l \) -print0 | while IFS= read -r -d '' p; do
+            printf '%s\0' "${p#./}"
+        done | LC_ALL=C sort -z -u >"$out"
+    )
+}
+
+# Free bytes on the filesystem that holds PATH (or its nearest existing
+# ancestor), or nothing when df cannot tell.
+remo_move_free_bytes() {
+    local path="$1" kb
+    while [[ -n "$path" && ! -e "$path" ]]; do
+        path="$(dirname "$path")"
+    done
+    kb="$(df -Pk "$path" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    [[ "$kb" =~ ^[0-9]+$ ]] || return 0
+    printf '%s' "$((kb * 1024))"
+}
+
+# EPOCH as UTC ISO 8601: GNU `date -d @N`, else BSD `date -r N`.
+remo_epoch_iso() {
+    date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
+}
