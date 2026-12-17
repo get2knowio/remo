@@ -29,6 +29,7 @@ from remo_cli.core.known_hosts import (
     remove_known_host,
     save_known_host,
 )
+from remo_cli.core.errors import UserAbortedError
 from remo_cli.core.output import (
     confirm,
     print_error,
@@ -299,9 +300,10 @@ def add(
         if not confirm(
             f"Update existing added host '{name}' to {eff_user}@{eff_host}:{eff_port}?",
             default=True,
+            yes_flag="--yes",
         ):
             print_info("Aborted; no changes made.")
-            return 1
+            return UserAbortedError.exit_code
 
     entry = KnownHost(
         type=ADDED_HOST_TYPE,
@@ -368,7 +370,6 @@ def configure(
         MissingDependencyError,
         OperationFailedError,
         PreconditionError,
-        UserAbortedError,
     )
     from remo_cli.core.known_hosts import guard_added_ssh_host_only
 
@@ -415,6 +416,7 @@ def configure(
         f"Node.js, tmux and its host tools, and give '{entry.user}' "
         f"passwordless sudo.",
         default=False,
+        yes_flag="--yes",
     ):
         raise UserAbortedError("Aborted; nothing was configured.")
 
@@ -529,9 +531,10 @@ def remove(*, name: str, assume_yes: bool = False, forget: bool = False) -> int:
                 f"Deregister the local host '{name}'? Its scripts and project "
                 f"list stay; 'remo local setup' registers it again.",
                 default=False,
+                yes_flag="--yes",
             ):
                 print_info("Aborted; no changes made.")
-                return 1
+                return UserAbortedError.exit_code
         remove_known_host(LOCAL_HOST_TYPE, name)
         print_success(
             f"Removed '{name}' from the registry. Scripts and the project list "
@@ -556,9 +559,10 @@ def remove(*, name: str, assume_yes: bool = False, forget: bool = False) -> int:
         if not confirm(
             f"Deregister added host '{name}'? The remote environment is not touched.",
             default=False,
+            yes_flag="--yes",
         ):
             print_info("Aborted; no changes made.")
-            return 1
+            return UserAbortedError.exit_code
 
     remove_known_host(ADDED_HOST_TYPE, name)
     print_success(
@@ -594,9 +598,10 @@ def _forget_provider_entry(name: str, matches: list[KnownHost], *, assume_yes: b
             f"keeps running (and billing), and 'remo {entry.type} sync --all' "
             f"can re-adopt it.",
             default=False,
+            yes_flag="--yes",
         ):
             print_info("Aborted; no changes made.")
-            return 1
+            return UserAbortedError.exit_code
 
     remove_known_host(entry.type, name)
     print_success(

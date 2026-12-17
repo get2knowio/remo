@@ -154,7 +154,7 @@ def test_unsupported_flock_degrades_with_one_warning(tmp_path, monkeypatch, caps
         with advisory_lock(lock, timeout_s=1.0):
             ran += 1
     assert ran == 2
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err  # a warning: stderr (#220)
     assert out.count("locking unavailable") == 1
     assert "x.lock" in out
 

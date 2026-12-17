@@ -26,6 +26,12 @@ PROVIDER_NEUTRAL_MODULES = (
     CORE / "known_hosts.py",
     CORE / "ssh.py",
     CORE / "picker.py",
+    # Spec 039: doctor, the inventory and the upgrade preview take every
+    # per-provider fact (cost notice, upgrade command) from the descriptor.
+    CORE / "diagnostics.py",
+    CORE / "inventory.py",
+    CORE / "upgrade_plan.py",
+    CORE / "output.py",
 )
 
 ALLOWLIST: set[tuple[str, int]] = set()

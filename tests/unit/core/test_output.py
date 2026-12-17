@@ -20,6 +20,17 @@ from remo_cli.core.output import (
 )
 
 
+@pytest.fixture
+def terminal(monkeypatch):
+    """Both streams are terminals: color is on (spec 039 FR-003).
+
+    The off case (not a TTY, ``NO_COLOR``) is in test_output_streams.py.
+    """
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr("remo_cli.core.output.use_color", lambda _stream: True)
+
+
+@pytest.mark.usefixtures("terminal")
 class TestPrintError:
     """Tests for print_error()."""
 
@@ -55,6 +66,7 @@ class TestPrintError:
         assert captured.err == f"{RED}Error:{NC} \n"
 
 
+@pytest.mark.usefixtures("terminal")
 class TestPrintSuccess:
     """Tests for print_success()."""
 
@@ -80,6 +92,7 @@ class TestPrintSuccess:
         assert captured.out == f"{GREEN}all good{NC}\n"
 
 
+@pytest.mark.usefixtures("terminal")
 class TestPrintInfo:
     """Tests for print_info()."""
 
@@ -105,29 +118,31 @@ class TestPrintInfo:
         assert captured.out == f"{BLUE}loading{NC}\n"
 
 
+@pytest.mark.usefixtures("terminal")
 class TestPrintWarning:
     """Tests for print_warning()."""
 
-    def test_writes_to_stdout(self, capsys):
+    def test_writes_to_stderr(self, capsys):
+        # Warnings are diagnostics, never the command's result (#220).
         print_warning("watch out")
         captured = capsys.readouterr()
-        assert "watch out" in captured.out
-        assert captured.err == ""
+        assert "watch out" in captured.err
+        assert captured.out == ""
 
     def test_includes_yellow_ansi(self, capsys):
         print_warning("warning")
         captured = capsys.readouterr()
-        assert YELLOW in captured.out
+        assert YELLOW in captured.err
 
     def test_includes_reset_code(self, capsys):
         print_warning("warning")
         captured = capsys.readouterr()
-        assert NC in captured.out
+        assert NC in captured.err
 
     def test_exact_format(self, capsys):
         print_warning("careful")
         captured = capsys.readouterr()
-        assert captured.out == f"{YELLOW}careful{NC}\n"
+        assert captured.err == f"{YELLOW}careful{NC}\n"
 
 
 class TestConfirm:

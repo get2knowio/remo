@@ -42,19 +42,19 @@ def cli() -> None:
 @click.pass_context
 def _post_command_hook(ctx: click.Context, result: object, **kwargs: object) -> None:
     """Run passive update and completion-staleness checks after every command."""
+    # Hints are not the command's result: stderr, so stdout stays exactly what
+    # the command printed (a script's text, or one JSON document) — spec 039 FR-002.
     try:
+        from remo_cli.core.output import print_hint
         from remo_cli.core.version import check_for_updates_passive
-        from remo_cli.core.output import print_info
 
         hint = check_for_updates_passive()
         if hint:
-            print()
-            print_info(hint)
+            print_hint("\n" + hint)
 
         stale_hint = _stale_completion_hint(ctx)
         if stale_hint:
-            print()
-            print_info(stale_hint)
+            print_hint("\n" + stale_hint)
     except Exception:
         pass
 
@@ -300,6 +300,9 @@ def _register_commands() -> None:
     )
     from remo_cli.cli.local import local  # noqa: F811
     from remo_cli.cli.projects import projects  # noqa: F811
+    from remo_cli.cli.inventory import list_command  # noqa: F811
+    from remo_cli.cli.doctor import doctor  # noqa: F811
+    from remo_cli.cli.jobs import jobs  # noqa: F811
     from remo_cli.cli.web import web  # noqa: F811
     from remo_cli.cli.connector import connector  # noqa: F811
     from remo_cli.cli.plugins import providers  # noqa: F811
@@ -314,6 +317,9 @@ def _register_commands() -> None:
     cli.add_command(configure)
     cli.add_command(local)
     cli.add_command(projects)
+    cli.add_command(list_command)
+    cli.add_command(jobs)
+    cli.add_command(doctor)
     # Built-ins first, then `remo.providers` entry-point plugins in name
     # order (027) — all_descriptors() already returns them in that order.
     for descriptor in all_descriptors():

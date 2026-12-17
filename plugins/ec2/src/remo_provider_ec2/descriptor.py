@@ -108,3 +108,15 @@ DESCRIPTOR = ProviderDescriptor(
         ),
     ),
 )
+
+#: Shown on stderr before `remo ec2 create` provisions anything (spec 039
+#: FR-031). Set only when the installed remo-cli knows the field, so this
+#: plugin keeps loading on an older core that predates it.
+COST_NOTICE = (
+    "AWS EC2 bills this instance while it runs, and its EBS volumes and "
+    "snapshots while they exist — stopped or not. `remo ec2 stop` ends the "
+    "compute charge; only `remo ec2 destroy` (and deleting snapshots) ends "
+    "storage charges. See docs/costs.md."
+)
+if "cost_notice" in getattr(ProviderDescriptor, "__dataclass_fields__", {}):
+    DESCRIPTOR = replace(DESCRIPTOR, cost_notice=COST_NOTICE)

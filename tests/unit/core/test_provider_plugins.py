@@ -112,7 +112,11 @@ def entry_points(monkeypatch: pytest.MonkeyPatch, fresh_registry: None) -> list[
 
 
 def _warnings_from(capsys: pytest.CaptureFixture[str]) -> list[str]:
-    return [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    # Discovery warnings go to stderr and never touch stdout (spec 039 FR-001):
+    # `remo list --json` must stay parseable with a broken plugin installed.
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    return [line for line in captured.err.splitlines() if line.strip()]
 
 
 # ---------------------------------------------------------------------------

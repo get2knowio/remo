@@ -174,6 +174,9 @@ def test_remo_host_capabilities_json_stdout_only(rendered_script: Path, tmp_path
         "projects.remove",
         "projects.list",
         "jobs.status",
+        "jobs.list",
+        "jobs.cancel",
+        "exec.jobs",
         "terminals.count",
         "terminals.list",
     ]

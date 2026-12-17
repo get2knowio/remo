@@ -188,4 +188,4 @@ def test_flock_unsupported_warns_once_and_still_writes(monkeypatch, capsys):
     tab_records.record(K1, "h", None)
     tab_records.record(K2, "h", "p")
     assert tab_records.load(K2) is not None
-    assert capsys.readouterr().out.count("locking unavailable") == 1
+    assert capsys.readouterr().err.count("locking unavailable") == 1

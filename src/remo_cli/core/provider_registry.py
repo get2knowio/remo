@@ -211,6 +211,13 @@ class ProviderDescriptor:
     extra_commands: tuple[CommandSpec, ...] = field(default_factory=tuple)
     host_commands: tuple[CommandSpec, ...] = field(default_factory=tuple)
     sdk_extra: str | None = None
+    # What keeps costing money once `create` has made a host of this type —
+    # running compute, storage while stopped, snapshots — and how to stop or
+    # destroy it. The generated `create` prints it to stderr before
+    # provisioning (no prompt is added), and `remo list` marks such hosts
+    # billable (spec 039 FR-031..FR-033). ``None`` for a provider that runs on
+    # the user's own hardware. Keeps per-provider billing wording out of core.
+    cost_notice: str | None = None
 
     def __post_init__(self) -> None:
         if not self.type_name or self.type_name != self.type_name.lower():

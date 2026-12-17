@@ -56,6 +56,14 @@ class TestArgvAndOutcomes:
         _run(mocker, side_effect=subprocess.TimeoutExpired("ssh", 15))
         assert check_remote_version(case[0]) == (None, "SSH timed out after 15s")
 
+    def test_caller_timeout_bounds_the_probe(self, mocker, case):
+        """Spec 039 FR-007: doctor / list / --dry-run pass their own bound."""
+        from remo_cli.core.ssh import probe_host_tools
+
+        run = _run(mocker, side_effect=subprocess.TimeoutExpired("ssh", 2.5))
+        assert probe_host_tools(case[0], timeout=2.5).error == "SSH timed out after 2.5s"
+        assert run.call_args.kwargs["timeout"] == 2.5
+
     def test_oserror(self, mocker, case):
         _run(mocker, side_effect=OSError("nope"))
         assert check_remote_version(case[0]) == (None, "SSH failed: nope")

@@ -7,6 +7,8 @@ so it imports nothing beyond ``remo_cli.core.provider_registry``.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from remo_cli.core.provider_registry import (
     LOCATION,
     VOLUME_SIZE,
@@ -61,3 +63,14 @@ DESCRIPTOR = ProviderDescriptor(
         "restore leaves as it is."
     ),
 )
+
+#: Shown on stderr before `remo hetzner create` provisions anything (spec 039
+#: FR-031). Set only when the installed remo-cli knows the field, so this
+#: plugin keeps loading on an older core that predates it.
+COST_NOTICE = (
+    "Hetzner bills this server for as long as it exists, powered off or not, "
+    "and its volume and snapshots separately. Only `remo hetzner destroy` "
+    "(and deleting snapshots) ends the charges. See docs/costs.md."
+)
+if "cost_notice" in getattr(ProviderDescriptor, "__dataclass_fields__", {}):
+    DESCRIPTOR = replace(DESCRIPTOR, cost_notice=COST_NOTICE)

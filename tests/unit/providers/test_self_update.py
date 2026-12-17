@@ -33,6 +33,7 @@ class Harness:
         self.ran: list[tuple[list[str], dict]] = []
         self.fetched: list[str] = []
         self.prompts: list[str] = []
+        self.yes_flags: list[str | None] = []
         self.answer = True
         self.rc = 0
         self.newest = "2.0.0"
@@ -46,8 +47,9 @@ class Harness:
         self.fetched.append(url)
         return "#!/bin/bash\n"
 
-    def confirm(self, prompt, default=False):
+    def confirm(self, prompt, default=False, *, yes_flag=None):
         self.prompts.append(prompt)
+        self.yes_flags.append(yes_flag)
         return self.answer
 
     def lookup(self, repo, channel):
@@ -93,6 +95,8 @@ def test_prompt_shows_command_and_declining_aborts(monkeypatch):
     with pytest.raises(UserAbortedError):
         h.run()
     assert "--version 2.0.0" in h.prompts[0]
+    # End-of-input names the flag that skips the prompt (spec 039 FR-006).
+    assert h.yes_flags == ["--yes"]
     assert h.ran == [] and h.fetched == []
 
 

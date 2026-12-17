@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from remo_cli.core.config import get_ansible_dir, get_remo_home, is_verbose
-from remo_cli.core.output import BLUE, NC, print_error, print_info
+from remo_cli.core.output import BLUE, NC, print_error, print_info, use_color
 
 # ANSI color reset for inline use
 _RESET = NC
@@ -105,7 +105,10 @@ def _filter_line(line: str, pending: list[str]) -> str | None:
             output_parts.append(f"\r  · {pending[0]}")
             pending[0] = ""
         cleaned = re.sub(r" \*{2,}$", "", line)
-        output_parts.append(f"\r\n\r{BLUE}{cleaned}{NC}")
+        # Color only on a terminal and never with NO_COLOR (spec 039 FR-003).
+        if use_color(sys.stdout):
+            cleaned = f"{BLUE}{cleaned}{NC}"
+        output_parts.append(f"\r\n\r{cleaned}")
         return "\n".join(output_parts)
 
     # PLAY RECAP → flush pending, suppress line

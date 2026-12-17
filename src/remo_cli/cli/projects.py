@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import click
 
+from remo_cli.cli.inventory import complete_host_names
 from remo_cli.cli.providers.factory import provider_command
 
 
@@ -20,7 +21,7 @@ def projects() -> None:
 
 
 @projects.command("list")
-@click.argument("host")
+@click.argument("host", shell_complete=complete_host_names)
 @provider_command
 def list_(host: str) -> None:
     """List HOST's projects and their open terminal counts."""
@@ -31,7 +32,7 @@ def list_(host: str) -> None:
 
 
 @projects.command("add")
-@click.argument("host")
+@click.argument("host", shell_complete=complete_host_names)
 @click.argument("path")
 @click.option("--name", default=None, help="Project name (default: the folder name).")
 @provider_command
@@ -47,7 +48,7 @@ def add(host: str, path: str, name: str | None) -> None:
 
 
 @projects.command("remove")
-@click.argument("host")
+@click.argument("host", shell_complete=complete_host_names)
 @click.argument("name")
 @provider_command
 def remove(host: str, name: str) -> None:

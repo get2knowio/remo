@@ -12,6 +12,10 @@ browser IDE inside each enabled Dev Container, with access to the same project
 session as SSH. The existing [web console](docs/web-session-interface.md) is
 deprecated.
 
+**New here?** [Getting started](docs/getting-started.md) goes from install to a
+running session. Scripting remo: [automation](docs/automation.md) (streams, JSON,
+exit codes). What keeps costing money on cloud hosts: [costs](docs/costs.md).
+
 ## Installation
 
 As of December 12, 2026, the latest stable release,
@@ -375,9 +379,19 @@ remo shell -p my-app --detach --exec 'claude remote-control --name remo-rc'
 remo shell -p my-app --detach --exec './long-build.sh'
 ```
 
-Detached output is captured to `~/.local/state/remo/<project>.log` on the
-remote, so you can tail it later (`remo shell -p my-app --exec 'tail -f
-~/.local/state/remo/my-app.log'`). The command's environment gets
+Each detached command is a **job** with its own log and exit code. The launch
+prints the job id; `remo jobs` follows it up from your workstation:
+
+```bash
+remo jobs list myhost                 # newest first: status, exit code, command
+remo jobs show myhost exec-20261216…  # status plus the end of its log
+remo jobs cancel myhost exec-20261216…  # asks first; --yes for scripts
+```
+
+The log lives under `~/.local/state/remo/jobs/` on the host; finished jobs are
+kept for seven days and a running job is never pruned. A host whose tools
+predate jobs names its upgrade command (see [Automation](docs/automation.md#detached-jobs)).
+The command's environment gets
 `REMO_INSTANCE` and `REMO_PROJECT` exported automatically — handy for
 deterministic naming, e.g.:
 
@@ -450,8 +464,13 @@ remo resume --forget        # delete this tab's record
 remo resume --forget-all    # delete every record and rotate the tab secret
 ```
 
-Each tab is told apart by the first of `TMUX_PANE`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`,
-`ITERM_SESSION_ID`, `TERM_SESSION_ID` or `WT_SESSION` that your terminal sets (in that order).
+Each tab is told apart by the first of `TMUX_PANE`, `ZELLIJ_PANE_ID` (with
+`ZELLIJ_SESSION_NAME`), `WINDOW` (with screen's `STY`), `WEZTERM_PANE`, `KITTY_WINDOW_ID`,
+`ITERM_SESSION_ID`, `TERM_SESSION_ID` or `WT_SESSION` that your terminal sets (in that order);
+WezTerm and kitty ids also carry `WEZTERM_UNIX_SOCKET` / `KITTY_PID` when set, so two
+emulator processes never share a record. (Upgrading to this rule forgets the existing record
+of a tab inside zellij or screen, or in WezTerm/kitty — `remo resume` falls back to the picker
+once.)
 Every `remo shell` from a tab remembers its host (and `-p` project) in
 `<REMO_HOME>/tab-records.json` (default `~/.config/remo/`); a secret in `tab-secret` next to it
 turns the tab identity into a one-way key, and only that salted digest ever reaches a host

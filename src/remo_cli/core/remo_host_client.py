@@ -29,6 +29,7 @@ from enum import Enum
 from remo_cli.core.errors import PreconditionError
 from remo_cli.core.tab_identity import TAB_KEY_RE
 from remo_cli.models.capability import RemoteCapability
+from remo_cli.models.detached_job import DetachedJob
 from remo_cli.models.host_job import JobRef, JobState, JobStatus
 from remo_cli.models.host_stats import DiskUsage, HostStats, TempReading
 from remo_cli.models.session_target import DevcontainerRunning, ZellijState
@@ -294,7 +295,8 @@ def build_remo_host_argv(
 
     Supported verbs: ``"capabilities"``, ``"sessions list"``,
     ``"sessions attach"``, ``"sessions lookup"`` (takes *key*, spec 028),
-    ``"host stats"``, ``"jobs status"``,
+    ``"host stats"``, ``"jobs status"``, ``"jobs list"`` (optional
+    *project*), ``"jobs cancel"`` (*job*, spec 039),
     ``"projects clone"``, ``"projects delete"``, ``"projects rebuild"``
     (contracts/remo-host-protocol.md). *project* is required for
     ``"sessions attach"``/``"projects delete"``/``"projects rebuild"`` and
@@ -361,9 +363,14 @@ def build_remo_host_argv(
         _reject_unsupported_flags(
             verb, project=project, repo=repo, name=name, job=job, no_cache=no_cache
         )
-    elif verb == "jobs status":
+    elif verb in ("jobs status", "jobs cancel"):
         _reject_unsupported_flags(verb, project=project, repo=repo, name=name, no_cache=no_cache)
         argv += ["--job", _require_flag(verb, "job", job)]
+    elif verb == "jobs list":
+        # Spec 039: *project* optionally narrows the list.
+        _reject_unsupported_flags(verb, repo=repo, name=name, job=job, no_cache=no_cache)
+        if project:
+            argv += ["--project", project]
     elif verb == "projects clone":
         _reject_unsupported_flags(verb, project=project, job=job, no_cache=no_cache)
         argv += ["--repo", _require_flag(verb, "repo", repo)]
@@ -831,6 +838,94 @@ def get_job_status(
         return JobStatus.from_dict(payload)
     except ValueError as e:
         raise MalformedResponseError(f"job status response invalid: {e}") from e
+
+
+def list_jobs(
+    ssh_argv_prefix: list[str],
+    *,
+    project: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    payload_cap: int = DEFAULT_PAYLOAD_CAP,
+    supported_range: tuple[int, int] = SUPPORTED_PROTOCOL_RANGE,
+) -> list[DetachedJob]:
+    """Run `remo-host jobs list --json [--project P]` (spec 039), newest first.
+
+    Entries that cannot be parsed are skipped rather than failing the list.
+    """
+    if project is not None:
+        # An existing project's name: spaces and Unicode are legal (the argv
+        # is shell-quoted), as for delete/rebuild.
+        _validate_existing_project(project)
+    payload = run_remo_host_json(
+        ssh_argv_prefix,
+        "jobs list",
+        project=project,
+        timeout=timeout,
+        payload_cap=payload_cap,
+        supported_range=supported_range,
+    )
+    entries = payload.get("jobs")
+    if not isinstance(entries, list):
+        raise MalformedResponseError("jobs list response has no 'jobs' array")
+    jobs: list[DetachedJob] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            jobs.append(DetachedJob.from_dict(entry))
+        except ValueError:
+            continue
+    return jobs
+
+
+def get_job(
+    ssh_argv_prefix: list[str],
+    job_id: str,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    payload_cap: int = DEFAULT_PAYLOAD_CAP,
+    supported_range: tuple[int, int] = SUPPORTED_PROTOCOL_RANGE,
+) -> DetachedJob:
+    """`jobs status` parsed as a :class:`DetachedJob` (kind, command, cancel
+    state and the log tail; spec 039)."""
+    _validate_safe_name(job_id, what="job id")
+    payload = run_remo_host_json(
+        ssh_argv_prefix,
+        "jobs status",
+        job=job_id,
+        timeout=timeout,
+        payload_cap=payload_cap,
+        supported_range=supported_range,
+    )
+    try:
+        return DetachedJob.from_dict(payload)
+    except ValueError as e:
+        raise MalformedResponseError(f"job status response invalid: {e}") from e
+
+
+def cancel_job(
+    ssh_argv_prefix: list[str],
+    job_id: str,
+    *,
+    timeout: float = 60,
+    payload_cap: int = DEFAULT_PAYLOAD_CAP,
+    supported_range: tuple[int, int] = SUPPORTED_PROTOCOL_RANGE,
+) -> bool:
+    """Run `remo-host jobs cancel --job ID --json` (spec 039).
+
+    Returns whether the job was still running (and so was cancelled). The
+    timeout covers the host's grace period before it escalates to KILL.
+    """
+    _validate_safe_name(job_id, what="job id")
+    payload = run_remo_host_json(
+        ssh_argv_prefix,
+        "jobs cancel",
+        job=job_id,
+        timeout=timeout,
+        payload_cap=payload_cap,
+        supported_range=supported_range,
+    )
+    return payload.get("was_running") is True
 
 
 def start_project_clone(

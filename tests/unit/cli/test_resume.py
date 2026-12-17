@@ -567,4 +567,5 @@ def test_resume_path_names_local_setup_for_a_locally_managed_host(mocker, capsys
     confirm.assert_not_called()
     upgrade.assert_not_called()
     connect.assert_called_once()
-    assert "remo local setup (run it on that machine)" in capsys.readouterr().out
+    # The upgrade advice is a warning: stderr (#220).
+    assert "remo local setup (run it on that machine)" in capsys.readouterr().err

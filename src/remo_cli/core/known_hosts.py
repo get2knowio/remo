@@ -365,6 +365,12 @@ def _match_host_name(all_hosts: list[KnownHost], name: str) -> KnownHost | None:
     return None
 
 
+def match_host_name(hosts: list[KnownHost], name: str) -> KnownHost | None:
+    """Match *name* against *hosts* exactly as ``remo shell NAME`` does, with
+    no registry read of its own (``remo doctor`` passes a read-only view)."""
+    return _match_host_name(hosts, name)
+
+
 def find_remo_host_by_name(name: str) -> KnownHost | None:
     """:func:`resolve_remo_host_by_name` without the exit: ``None`` on a miss.
 

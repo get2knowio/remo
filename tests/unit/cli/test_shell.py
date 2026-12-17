@@ -377,6 +377,20 @@ class TestShellProjectLaunchFlags:
         assert kwargs["exec_cmd"] == "claude remote-control --name remo-rc"
 
     @pytest.mark.usefixtures("_patch_shell_deps")
+    def test_detach_success_points_at_remo_jobs_on_stderr(self, runner, mocker):
+        """Spec 039 FR-050: the follow-up hint is stderr, stdout stays the
+        host's own launch line."""
+        mocker.patch("remo_cli.core.version.get_current_version", return_value="unknown")
+        mocker.patch("remo_cli.core.ssh.shell_connect", return_value=0)
+
+        result = runner.invoke(shell, ["-p", "my-app", "--detach", "--exec", "make test"])
+
+        assert result.exit_code == 0, result.output
+        assert "Follow it with: remo jobs list " in result.stderr
+        assert result.stderr.rstrip().endswith("-p my-app")
+        assert "Follow it with" not in result.stdout
+
+    @pytest.mark.usefixtures("_patch_shell_deps")
     def test_detach_without_exec_errors(self, runner, mocker):
         mocker.patch("remo_cli.core.version.get_current_version", return_value="unknown")
         mock_sc = mocker.patch("remo_cli.core.ssh.shell_connect")

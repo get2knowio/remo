@@ -160,4 +160,9 @@ def unenroll_cmd(name: str, purge: bool, assume_yes: bool) -> int:
     from remo_cli.core.output import confirm  # noqa: PLC0415
     from remo_cli.providers.connector import unenroll as provider_unenroll  # noqa: PLC0415
 
-    return provider_unenroll(name, purge=purge, assume_yes=assume_yes, confirm=confirm)
+    return provider_unenroll(
+        name,
+        purge=purge,
+        assume_yes=assume_yes,
+        confirm=lambda prompt: confirm(prompt, yes_flag="--yes"),
+    )

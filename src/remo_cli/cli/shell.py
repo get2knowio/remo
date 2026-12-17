@@ -7,12 +7,14 @@ from typing import TYPE_CHECKING, Any
 
 import click
 
+from remo_cli.cli.inventory import complete_host_names, complete_project_names
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 
 @click.command()
-@click.argument("name", required=False, default=None)
+@click.argument("name", required=False, default=None, shell_complete=complete_host_names)
 @click.option(
     "-L",
     "tunnels",
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
     "--project",
     "project",
     default=None,
+    shell_complete=complete_project_names,
     help="Skip the menu and jump straight to PROJECT under ~/projects",
 )
 @click.option(
@@ -131,6 +134,17 @@ def shell(
         # Explicit commands report their status. Esc leaving the project
         # menu still ends project-menu with 1 without failing `remo shell`.
         raise SystemExit(returncode)
+    if detach and returncode == 0:
+        import shlex  # noqa: PLC0415
+
+        from remo_cli.core.output import print_hint  # noqa: PLC0415
+
+        # stderr: the host's own "Launched detached ... (job: ID ...)" line is
+        # the result (spec 039 FR-050). Hosts without job support print no id.
+        # Quoted, so a project name with a space pastes back as one argument.
+        print_hint(
+            f"Follow it with: remo jobs list {shlex.quote(name or host.name)} -p {shlex.quote(project or '')}"
+        )
 
 
 def this_tab_key() -> str | None:

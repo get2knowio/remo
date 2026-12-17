@@ -488,7 +488,7 @@ class HostToolsProbe:
     info: HostInfo = field(default_factory=HostInfo)
 
 
-def probe_host_tools(host: KnownHost) -> HostToolsProbe:
+def probe_host_tools(host: KnownHost, *, timeout: float = 15) -> HostToolsProbe:
     """Read the remo version marker and host-info record from *host*.
 
     Error semantics are those ``check_remote_version`` always had:
@@ -502,9 +502,9 @@ def probe_host_tools(host: KnownHost) -> HostToolsProbe:
     cmd = access.probe_argv(host, PROBE_COMMAND)
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return HostToolsProbe(error="SSH timed out after 15s")
+        return HostToolsProbe(error=f"SSH timed out after {timeout:g}s")
     except OSError as e:
         return HostToolsProbe(error=f"SSH failed: {e}")
 

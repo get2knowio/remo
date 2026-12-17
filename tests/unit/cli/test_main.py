@@ -112,6 +112,9 @@ class TestSubcommandRegistration:
         "connector",
         "local",
         "projects",
+        "list",
+        "jobs",
+        "doctor",
         "providers",
         "self-update",
     ]

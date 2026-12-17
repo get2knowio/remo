@@ -17,6 +17,8 @@
 #   remo-host projects delete --project NAME --json
 #   remo-host projects rebuild --project NAME [--no-cache] --json
 #   remo-host jobs status --job ID --json
+#   remo-host jobs list --json [--project NAME]
+#   remo-host jobs cancel --job ID --json
 #
 # JSON commands print ONLY the JSON payload to stdout; all diagnostics go
 # to stderr. `sessions attach` is interactive: it validates NAME then
@@ -145,7 +147,7 @@ cmd_capabilities() {
         local | remote) host_kind_json=",\"host_kind\":\"$host_kind\"" ;;
     esac
 
-    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status","terminals.count","terminals.list"],"zellij":false,"tmux":%s,"docker":%s%s}\n' \
+    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status","jobs.list","jobs.cancel","exec.jobs","terminals.count","terminals.list"],"zellij":false,"tmux":%s,"docker":%s%s}\n' \
         "$PROTOCOL_VERSION" \
         "$(json_escape "$version")" \
         "$(json_escape "$PROJECTS_DIR")" \
@@ -673,18 +675,17 @@ cmd_host_stats() {
 #   - the wrapper writes the command's exit code to $JOBS_DIR/<job_id>.exit
 #     on completion
 #   - prints the job reference JSON to stdout and returns immediately
-# Job files older than 24h are pruned on each start.
+# Finished jobs older than 7 days are pruned on each start; a running job is
+# never pruned (remo_jobs_prune in remo-lib.sh, spec 039).
 # ---------------------------------------------------------------------------
 
 prune_old_jobs() {
-    find "$JOBS_DIR" -maxdepth 1 -type f \
-        \( -name '*.json' -o -name '*.log' -o -name '*.exit' \) \
-        -mmin +1440 -delete 2>/dev/null || true
+    remo_jobs_prune
 }
 
 # Unique, shell-safe job id: <kind>-<timestamp>-<random hex>.
 new_job_id() {
-    printf '%s-%s-%04x%04x' "$1" "$(date +%Y%m%d%H%M%S)" "$RANDOM" "$RANDOM"
+    remo_new_job_id "$1"
 }
 
 start_job() {
@@ -711,9 +712,9 @@ start_job() {
         remo-host-job "$@" >>"$log_file" 2>&1 </dev/null &
     pid=$!
 
-    printf '{"job_id":"%s","kind":"%s","project":"%s","started_at":"%s","pid":%d}\n' \
+    printf '{"job_id":"%s","kind":"%s","project":"%s","started_at":"%s","pid":%d,"pid_start":"%s"}\n' \
         "$(json_escape "$job_id")" "$(json_escape "$kind")" "$(json_escape "$project")" \
-        "$(json_escape "$started_at")" "$pid" >"$meta_file"
+        "$(json_escape "$started_at")" "$pid" "$(remo_pid_start "$pid")" >"$meta_file"
 
     printf '{"protocol_version":%d,"job_id":"%s","kind":"%s","project":"%s"}\n' \
         "$PROTOCOL_VERSION" \
@@ -723,6 +724,61 @@ start_job() {
 # ---------------------------------------------------------------------------
 # jobs status --job ID --json
 # ---------------------------------------------------------------------------
+# Fill J_* for job $1 (caller validated the id and checked the meta file).
+# `state` keeps its three values (running/succeeded/failed) so every existing
+# client parses it unchanged; `cancelled` says a failure was a cancel (039).
+job_fields() {
+    local job_id="$1"
+    local meta_file="$JOBS_DIR/$job_id.json"
+    local exit_file="$JOBS_DIR/$job_id.exit"
+    local pid pid_start
+    pid="$(remo_job_pid "$meta_file")"
+    pid_start="$(remo_job_pid_start "$meta_file")"
+    J_STARTED="$(sed -n 's/.*"started_at":[[:space:]]*"\([^"]*\)".*/\1/p' "$meta_file")"
+    J_KIND="$(sed -n 's/.*"kind":[[:space:]]*"\([^"]*\)".*/\1/p' "$meta_file")"
+    J_PROJECT="$(sed -n 's/.*"project":[[:space:]]*"\([^"]*\)".*/\1/p' "$meta_file")"
+    # The command line lives in its own file (never parsed out of JSON).
+    J_COMMAND="$(remo_json_escape "$(head -c 200 "$JOBS_DIR/$job_id.cmd" 2>/dev/null | { iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || cat; })")"
+    J_EXIT="null"
+    J_FINISHED="null"
+    # An existing-but-empty exit file cannot mean "finished" (the worker
+    # renames it into place fully written) — fall through to the pid check
+    # rather than misreporting the job failed.
+    if [[ -f "$exit_file" && -n "$(tr -cd '0-9' <"$exit_file")" ]]; then
+        J_EXIT="$(tr -cd '0-9' <"$exit_file")"
+        if [[ "$J_EXIT" == "0" ]]; then
+            J_STATE="succeeded"
+        else
+            J_STATE="failed"
+        fi
+        J_FINISHED="\"$(json_escape "$(remo_file_mtime_iso "$exit_file")")\""
+    elif remo_pid_is "$pid" "$pid_start"; then
+        J_STATE="running"
+    else
+        # Dead pid (or one reused by another process) and no exit file: the
+        # job was interrupted (reboot, kill) or cancelled.
+        J_STATE="failed"
+        if [[ -f "$JOBS_DIR/$job_id.cancelled" ]]; then
+            J_FINISHED="\"$(json_escape "$(remo_file_mtime_iso "$JOBS_DIR/$job_id.cancelled")")\""
+        fi
+    fi
+    # A cancel recorded while the job ran marks it cancelled whatever its exit
+    # code (a command that exits 0 on TERM was still cancelled). Only an exit
+    # file written before the cancel marker means the job had already ended.
+    J_CANCELLED=false
+    if [[ -f "$JOBS_DIR/$job_id.cancelled" ]] &&
+       { [[ ! -f "$exit_file" ]] || ! [[ "$exit_file" -ot "$JOBS_DIR/$job_id.cancelled" ]]; }; then
+        J_CANCELLED=true
+    fi
+    J_PID="$pid"
+}
+
+# The ids new_job_id / remo_new_job_id generate; anything else is unknown by
+# construction and never used to build a path.
+valid_job_id() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+}
+
 cmd_jobs_status() {
     local job_id="" json_given=false
 
@@ -752,44 +808,13 @@ cmd_jobs_status() {
         exit 2
     fi
 
-    # Ids are generated by new_job_id, so anything outside its charset is
-    # unknown by construction (and never used to build a path).
-    if ! [[ "$job_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    if ! valid_job_id "$job_id" || [[ ! -f "$JOBS_DIR/$job_id.json" ]]; then
         echo "remo-host: jobs status: unknown job: $job_id" >&2
         exit 3
     fi
 
-    local meta_file="$JOBS_DIR/$job_id.json"
+    job_fields "$job_id"
     local log_file="$JOBS_DIR/$job_id.log"
-    local exit_file="$JOBS_DIR/$job_id.exit"
-
-    if [[ ! -f "$meta_file" ]]; then
-        echo "remo-host: jobs status: unknown job: $job_id" >&2
-        exit 3
-    fi
-
-    local pid started_at
-    pid="$(sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$meta_file")"
-    started_at="$(sed -n 's/.*"started_at":[[:space:]]*"\([^"]*\)".*/\1/p' "$meta_file")"
-
-    local state exit_code="null" finished_at="null"
-    # An existing-but-empty exit file cannot mean "finished" (the worker
-    # renames it into place fully written) — fall through to the pid check
-    # rather than misreporting the job failed.
-    if [[ -f "$exit_file" && -n "$(tr -cd '0-9' <"$exit_file")" ]]; then
-        exit_code="$(tr -cd '0-9' <"$exit_file")"
-        if [[ "$exit_code" == "0" ]]; then
-            state="succeeded"
-        else
-            state="failed"
-        fi
-        finished_at="\"$(json_escape "$(remo_file_mtime_iso "$exit_file")")\""
-    elif [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-        state="running"
-    else
-        # Dead pid and no exit file: the job was interrupted (reboot, kill).
-        state="failed"
-    fi
 
     # Last 8 KiB of the log; strip control characters json_escape does not
     # cover (ANSI escapes etc.) so the payload stays valid JSON. The byte
@@ -804,9 +829,155 @@ cmd_jobs_status() {
         log_tail="${log_tail%x}"
     fi
 
-    printf '{"protocol_version":%d,"job_id":"%s","state":"%s","exit_code":%s,"started_at":"%s","finished_at":%s,"log_tail":"%s"}\n' \
-        "$PROTOCOL_VERSION" "$(json_escape "$job_id")" "$state" "$exit_code" \
-        "$(json_escape "$started_at")" "$finished_at" "$(json_escape "$log_tail")"
+    printf '{"protocol_version":%d,"job_id":"%s","state":"%s","exit_code":%s,"started_at":"%s","finished_at":%s,"log_tail":"%s","kind":"%s","project":"%s","cancelled":%s,"command":"%s"}\n' \
+        "$PROTOCOL_VERSION" "$(json_escape "$job_id")" "$J_STATE" "$J_EXIT" \
+        "$(json_escape "$J_STARTED")" "$J_FINISHED" "$(json_escape "$log_tail")" \
+        "$(json_escape "$J_KIND")" "$(json_escape "$J_PROJECT")" "$J_CANCELLED" "$J_COMMAND"
+}
+
+# ---------------------------------------------------------------------------
+# jobs list --json [--project NAME]   (spec 039; newest first)
+# ---------------------------------------------------------------------------
+cmd_jobs_list() {
+    local project="" json_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project)
+                project="${2:-}"
+                shift 2
+                ;;
+            --json)
+                json_given=true
+                shift
+                ;;
+            *)
+                echo "remo-host: jobs list: unknown argument: $1" >&2
+                exit 2
+                ;;
+        esac
+    done
+    if ! $json_given; then
+        echo "remo-host: jobs list: --json is required" >&2
+        exit 2
+    fi
+
+    local entries="" sep="" meta id
+    if [[ -d "$JOBS_DIR" ]]; then
+        while IFS= read -r meta; do
+            [[ -n "$meta" ]] || continue
+            id="$(basename "$meta" .json)"
+            valid_job_id "$id" || continue
+            job_fields "$id"
+            if [[ -n "$project" && "$J_PROJECT" != "$project" ]]; then
+                continue
+            fi
+            entries+="$sep$(printf '{"job_id":"%s","kind":"%s","project":"%s","started_at":"%s","state":"%s","exit_code":%s,"finished_at":%s,"cancelled":%s,"command":"%s"}' \
+                "$(json_escape "$id")" "$(json_escape "$J_KIND")" "$(json_escape "$J_PROJECT")" \
+                "$(json_escape "$J_STARTED")" "$J_STATE" "$J_EXIT" "$J_FINISHED" "$J_CANCELLED" "$J_COMMAND")"
+            sep=","
+        done < <(ls -1t "$JOBS_DIR"/*.json 2>/dev/null)
+    fi
+    printf '{"protocol_version":%d,"jobs":[%s]}\n' "$PROTOCOL_VERSION" "$entries"
+}
+
+# ---------------------------------------------------------------------------
+# jobs cancel --job ID --json   (spec 039)
+#
+# Marks the job cancelled, then TERMs it: inside the container (the
+# in-container command recorded its pid in /tmp/remo-job-<id>.pid) and the
+# host worker's process group and its children. Each side escalates to KILL
+# after the grace period while anything of the job is still alive there. A
+# finished job is left alone (was_running:false).
+# ---------------------------------------------------------------------------
+cmd_jobs_cancel() {
+    local job_id="" json_given=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --job)
+                job_id="${2:-}"
+                shift 2
+                ;;
+            --json)
+                json_given=true
+                shift
+                ;;
+            *)
+                echo "remo-host: jobs cancel: unknown argument: $1" >&2
+                exit 2
+                ;;
+        esac
+    done
+    if ! $json_given; then
+        echo "remo-host: jobs cancel: --json is required" >&2
+        exit 2
+    fi
+    if [[ -z "$job_id" ]]; then
+        echo "remo-host: jobs cancel: --job ID is required" >&2
+        exit 2
+    fi
+    if ! valid_job_id "$job_id" || [[ ! -f "$JOBS_DIR/$job_id.json" ]]; then
+        echo "remo-host: jobs cancel: unknown job: $job_id" >&2
+        exit 3
+    fi
+
+    job_fields "$job_id"
+    local was_running=false
+    if [[ "$J_STATE" == "running" ]]; then
+        was_running=true
+        : >"$JOBS_DIR/$job_id.cancelled"
+        local meta_file="$JOBS_DIR/$job_id.json" container dir grace waited=0 inner_pid=""
+        container="$(sed -n 's/.*"container":[[:space:]]*\([a-z]*\).*/\1/p' "$meta_file")"
+        dir="$(sed -n 's/.*"project_dir":[[:space:]]*"\([^"]*\)".*/\1/p' "$meta_file")"
+        grace="${REMO_JOB_CANCEL_GRACE:-10}"
+        [[ "$grace" =~ ^[0-9]+$ ]] || grace=10
+        # Inside the container the job's processes are out of the host's
+        # reach: signalling the host-side exec client leaves them running, and
+        # the client exits as soon as it is signalled, so the host worker's
+        # liveness says nothing about them. One exec therefore does the whole
+        # in-container cancel: collect the job's process tree through /proc
+        # (slim images ship neither pkill nor ps), TERM it leaves first, wait
+        # out the grace period, then KILL whatever is still alive.
+        local CONTAINER_CANCEL='p="$(cat "/tmp/remo-job-$1.pid" 2>/dev/null)"; [ -n "$p" ] || exit 0
+t() { for d in /proc/[0-9]*; do pp="$(sed "s/.*) //" "$d/stat" 2>/dev/null | cut -d" " -f2)"; [ "$pp" = "$1" ] && t "${d#/proc/}"; done; echo "$1"; }
+ids="$(t "$p")"
+alive() { for i in $ids; do s="$(sed "s/.*) //" "/proc/$i/stat" 2>/dev/null | cut -c1)"; [ -n "$s" ] && [ "$s" != Z ] && return 0; done; return 1; }
+for i in $ids; do kill -TERM "$i" 2>/dev/null; done
+n=0; while [ "$n" -lt "$2" ] && alive; do sleep 1; n=$((n + 1)); done
+if alive; then for i in $ids; do kill -KILL "$i" 2>/dev/null; done; fi
+rm -f "/tmp/remo-job-$1.pid"; exit 0'
+        if [[ "$container" == true && -d "$dir" ]] &&
+           remo_prepare_runtime "$DEVCONTAINER_BIN" "$dir" 2>/dev/null; then
+            remo_timeout $((grace + 15)) "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$dir" \
+                sh -c "$CONTAINER_CANCEL" remo-cancel "$job_id" "$grace" >/dev/null 2>&1 &
+            inner_pid=$!
+        fi
+        # On the host: the worker's process group (setsid made the worker its
+        # leader) and, where setsid was missing, the worker's children.
+        host_signal() {
+            [[ -n "$J_PID" ]] || return 0
+            pkill "-$1" -P "$J_PID" 2>/dev/null || true
+            kill "-$1" -- "-$J_PID" 2>/dev/null || kill "-$1" "$J_PID" 2>/dev/null || true
+        }
+        # Alive while anything in the worker's group is: a command that
+        # ignores TERM outlives a worker that does not.
+        host_alive() {
+            [[ -n "$J_PID" ]] || return 1
+            kill -0 -- "-$J_PID" 2>/dev/null || kill -0 "$J_PID" 2>/dev/null
+        }
+        host_signal TERM
+        while host_alive && [[ "$waited" -lt "$grace" ]]; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        if host_alive; then
+            host_signal KILL
+        fi
+        if [[ -n "$inner_pid" ]]; then
+            wait "$inner_pid" 2>/dev/null || true
+        fi
+    fi
+    printf '{"protocol_version":%d,"job_id":"%s","cancelled":%s,"was_running":%s}\n' \
+        "$PROTOCOL_VERSION" "$(json_escape "$job_id")" "$was_running" "$was_running"
 }
 
 # ---------------------------------------------------------------------------
@@ -1287,8 +1458,16 @@ case "${1:-}" in
                 shift
                 cmd_jobs_status "$@"
                 ;;
+            list)
+                shift
+                cmd_jobs_list "$@"
+                ;;
+            cancel)
+                shift
+                cmd_jobs_cancel "$@"
+                ;;
             "")
-                echo "remo-host: usage: remo-host jobs status --job ID --json" >&2
+                echo "remo-host: usage: remo-host jobs {status|list|cancel} ... --json" >&2
                 exit 2
                 ;;
             *)
@@ -1298,7 +1477,8 @@ case "${1:-}" in
         esac
         ;;
     -h|--help)
-        sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+        # The header comment block, however long it grows.
+        awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
         exit 0
         ;;
     "")

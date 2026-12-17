@@ -684,19 +684,19 @@ class TestFlapDetection:
     def test_no_warning_when_server_has_no_generation(self, capsys):
         # First-ever push to a fresh service: no marker -> no warning.
         run_push(URL, CODE, interactive=False)
-        assert "was changed" not in capsys.readouterr().out
+        assert "was changed" not in capsys.readouterr().err
 
     def test_no_warning_when_server_not_ahead(self, capsys):
         self._seed_generation(5)
         self._server_generation(5)
         run_push(URL, CODE, interactive=False)
-        assert "was changed" not in capsys.readouterr().out
+        assert "was changed" not in capsys.readouterr().err
 
     def test_warns_when_server_ahead_and_proceeds_non_interactive(self, capsys):
         # Workstation B: no cache entry (cached_gen=0), server advanced to 3.
         self._server_generation(3, workstation="hostA/alice")
         run_push(URL, CODE, interactive=False)  # --yes semantics: warn + proceed
-        out = capsys.readouterr().out
+        out = capsys.readouterr().err  # a warning: stderr (#220)
         assert "was changed" in out
         assert "hostA/alice" in out
         self.client.put_registry.assert_called_once()  # proceeded
@@ -705,7 +705,7 @@ class TestFlapDetection:
         self._seed_generation(2)
         self._server_generation(4)
         run_push(URL, CODE, interactive=False)
-        assert "was changed" in capsys.readouterr().out
+        assert "was changed" in capsys.readouterr().err
 
     def test_interactive_abort_declines_the_push(self, mocker):
         self._server_generation(3)
