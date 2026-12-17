@@ -96,12 +96,19 @@ Releases run through GitHub Actions in **two lanes**:
 A pre-release is created as a **draft** and only published (`--draft=false`)
 after step 6, so a failed run never leaves a visible, half-built RC.
 
-**The immutability gate and plugin versions.** First-party plugins keep their
-own version in `plugins/*/pyproject.toml`. If plugin source changes but its
-version does not, the rebuilt wheel keeps the same file name with new bytes and
-the `immutability` step fails the release. How plugin versions move (in
-lockstep with remo-cli, or independently) is an open maintainer decision; until
-it is made, bump a changed plugin's version in the same pull request.
+**Plugin versions move in lockstep with remo-cli** (decided in #345). Every
+release rebuilds every first-party plugin, and the `immutability` step refuses
+a wheel file name that was already published with different bytes, so a plugin
+cannot keep a version of its own. Each `plugins/*/pyproject.toml` therefore
+carries remo-cli's version and requires `remo-cli>=` that same version; both
+lines are marked `# x-release-please-version`, and release-please bumps them
+with the root `pyproject.toml` (they are listed under `extra-files` in
+`release-please-config.json`). `dev-build.yml` stamps a pre-release's version
+into the plugins as well as remo-cli. `check-metadata` refuses a stable release
+whose plugin wheels or `uv.lock` entries differ from the tag, and
+`tests/unit/test_plugin_lockstep_version.py` catches drift on every pull
+request. You never bump a plugin version by hand; a new first-party plugin
+starts at remo-cli's current version and gets an `extra-files` entry.
 
 Check the gates for any commit without publishing anything:
 

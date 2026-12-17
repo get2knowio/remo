@@ -118,17 +118,24 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Building version: $VERSION"
 
-      - name: Stamp version into pyproject.toml
+      # The first-party plugins move in lockstep with remo-cli (#345), so they
+      # get the same version: a plugin that kept its committed version would
+      # be rebuilt under an already-published wheel name and the immutability
+      # gate would refuse the pre-release. Only `version` is stamped; the
+      # `remo-cli>=` floor stays at the last stable release, since a dev
+      # version's +g<sha> local segment is not allowed in a `>=` specifier.
+      - name: Stamp version into pyproject.toml (remo-cli + plugins)
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          sed -i -E "0,/^version = \".*\"/s//version = \"${VERSION}\"/" pyproject.toml
-          grep -m1 '^version = ' pyproject.toml
+          for f in pyproject.toml plugins/*/pyproject.toml; do
+            sed -i -E "0,/^version = \".*\"/s//version = \"${VERSION}\"/" "$f"
+            grep -m1 '^version = ' "$f"
+          done
 
       # Every workspace member: remo-cli plus the first-party provider plugins
-      # (plugins/*). The plugins keep their own version; only remo-cli's is
-      # stamped above.
+      # (plugins/*), all stamped with the same version above.
       - name: Build wheels + sdists
         run: uv build --all-packages
 

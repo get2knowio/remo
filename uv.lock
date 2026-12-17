@@ -1,10 +1,10 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
     "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
+    "(python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version < '3.12' and sys_platform == 'emscripten')",
 ]
 
 [options]
@@ -1245,7 +1245,7 @@ source = { editable = "tests/fixtures/remo_fixture_provider" }
 
 [[package]]
 name = "remo-provider-ec2"
-version = "0.1.0"
+version = "4.4.2"
 source = { editable = "plugins/ec2" }
 dependencies = [
     { name = "boto3" },
@@ -1260,7 +1260,7 @@ requires-dist = [
 
 [[package]]
 name = "remo-provider-hetzner"
-version = "0.1.0"
+version = "4.4.2"
 source = { editable = "plugins/hetzner" }
 dependencies = [
     { name = "hcloud" },

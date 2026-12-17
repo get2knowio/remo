@@ -14,6 +14,14 @@
           "type": "toml",
           "path": "pyproject.toml",
           "jsonpath": "$.project.version"
+        },
+        {
+          "type": "generic",
+          "path": "plugins/ec2/pyproject.toml"
+        },
+        {
+          "type": "generic",
+          "path": "plugins/hetzner/pyproject.toml"
         }
       ]
     }
