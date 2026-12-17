@@ -755,9 +755,9 @@ jobs:
           if ! command -v deacon > /dev/null && ! command -v devcontainer > /dev/null; then
             npm install -g @devcontainers/cli > /dev/null
           fi
-          uv run remo local setup --projects-dir "$HOME/remo-projects"
           P="$HOME/remo-projects/movesmoke"
           mkdir -p "$P"
+          uv run remo local setup --projects-dir "$HOME/remo-projects"
           G="git -C $P -c user.name=ci -c user.email=ci@example.invalid"
           $G init -q -b main
           $G commit -q --allow-empty -m init
