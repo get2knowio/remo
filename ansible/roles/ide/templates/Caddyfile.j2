@@ -5,6 +5,11 @@
 # door cookie (FR-013, FR-014), the project's marker (FR-020) and its adopted
 # socket (FR-019). The login link and the project index are the helper's own
 # routes (FR-012, FR-017). No admin endpoint, no TLS, no TCP on remote hosts.
+#
+# One site, bound by `ide_door_bind`: a 0600 unix socket on every host reached
+# over ssh, 127.0.0.1 only on a local host (spec 032 slice 3), where
+# `ide_door_site` names the port (`http://:PORT`, so the Host header of
+# <label>.<host id>.localhost:PORT still matches the site).
 {
 	admin off
 	auto_https off
@@ -25,7 +30,7 @@
 	}
 }
 
-http:// {
+{{ ide_door_site | default('http://') }} {
 	bind {{ ide_door_bind }}
 
 	# A client never chooses the upstream: the header is the helper's alone.

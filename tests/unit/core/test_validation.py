@@ -179,6 +179,13 @@ class TestValidateToolName:
         # Should not raise
         validate_tool_name(tool)
 
+    def test_ide_is_a_selectable_tool(self):
+        assert "ide" in ALL_TOOLS
+        args = build_tool_args(only=("ide",), skip=())
+        assert "configure_ide=true" in args
+        assert "configure_docker=false" in args
+        assert "configure_ide=false" in build_tool_args(only=(), skip=("ide",))
+
     def test_unknown_tool_rejected(self):
         with pytest.raises(click.BadParameter):
             validate_tool_name("nonexistent_tool")

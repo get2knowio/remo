@@ -7,10 +7,9 @@ continue while your terminal is disconnected. Remo itself requires no hosted
 account.
 
 Each project keeps one tmux session that can hold several terminals, and
-survives disconnects. A browser IDE inside each project's Dev Container is
-planned ([spec 032](specs/032-browser-session/spec.md)); it is not available
-yet. The older browser [web console](docs/web-session-interface.md) is
-deprecated and frozen.
+survives disconnects. `remo ide` opens a project's browser editor, running
+inside its Dev Container ([Browser editor](#browser-editor)). The older browser
+[web console](docs/web-session-interface.md) is deprecated and frozen.
 
 **New here?** [Getting started](docs/getting-started.md) goes from install to a
 running session. What runs where, and how well it is tested:
@@ -538,6 +537,51 @@ stashes, use `remo projects move NAME --to HOST`. It verifies the copy before
 retiring the original, which it keeps as a backup. See
 [docs/moving-projects.md](docs/moving-projects.md).
 
+### Browser editor
+
+`remo ide` opens a project's editor (code-server, a full VS Code in the
+browser) running **inside the project's Dev Container**, on a host that remo
+manages. Nothing in the project's files or image changes, and nothing is
+exposed on the network: the editor listens on a unix socket on the host
+behind a small login door, and the only way in is an SSH port forward that
+`remo ide` opens on your own loopback address.
+
+```bash
+touch ~/projects/my-app/.remo-ide   # enable it for this project (once; remo ide offers to do it)
+remo ide my-env -p my-app           # open it in your browser; Ctrl-C closes the forward
+remo ide my-env -p my-app --no-open # print the address; mint no login
+remo ide my-env --logout            # invalidate every editor login on the host
+remo ide my-env --stop              # stop every editor and the front door on the host
+```
+
+- **Needs** a project with a Dev Container run by `deacon` (the default
+  runtime; the reference `devcontainer` CLI is not supported yet, #337), a
+  host that advertises it (`remo list` shows `IDE` as `available`; remo offers
+  `remo <provider> configure` / the tools upgrade when it is missing), and an
+  `AllowStreamLocalForwarding` SSH server setting (the default).
+- **Enabling** a project is the `.remo-ide` marker file in its folder. The first
+  `remo ide` after enabling asks to recreate the Dev Container once, because the
+  editor needs four extra mounts; every later `up` and rebuild keeps them.
+- **The address** is `http://<project>.<host id>.localhost:<port>/`; the login
+  link remo opens contains a single-use secret that is never printed, logged or
+  written to disk. A second browser needs a second `remo ide`.
+- **Terminals**: the editor's terminal panel shows the project's own tmux
+  terminals (the same ones `remo shell` attaches), and "+" makes a new one. For
+  a terminal-only layout hide the side bars and maximise the panel with the
+  editor's own controls.
+- **Costs**: about 1.2 GiB of memory per open editor, and a few keys (`F1`,
+  `Ctrl P`) belong to the editor while others (`Ctrl W`, `Ctrl T`, `Ctrl N`)
+  belong to the browser tab. On a small host or a phone, `remo shell` is lighter.
+- **Stops**: the editor stops by itself after 30 minutes with no browser
+  connected; `remo ide HOST --stop` stops everything now. Closing `remo ide`
+  (Ctrl-C) only closes the forward.
+- **Your own machine** (`remo local`) works too, on Linux and macOS, with
+  Caddy 2.11 or later on `PATH`; see [docs/local.md](docs/local.md#browser-editor).
+  macOS is not verified yet ([support matrix](docs/support-matrix.md#optional-components)).
+
+The security boundary (login, cookies, ports, what is mounted) is described in
+the [operator handbook](docs/operator-handbook.md#ide-network-boundary).
+
 ### Version Checking
 
 Remo checks that your local CLI and remote environment are running compatible versions before connecting. If the remote is behind, you'll be prompted to update it. Use `--no-update-check` to skip.
@@ -558,6 +602,7 @@ Every remo environment includes:
 | **GitHub CLI** | `gh` for GitHub workflow integration |
 | **tmux** | remo's own pinned static build: persistent sessions with several terminals |
 | **fzf** | Fuzzy finder powering the project menu (server-side) |
+| **code-server + Caddy** | The browser editor behind `remo ide`: pinned, checksum-verified builds under `~/.local/share/remo/ide` (opt out with `--skip ide`) |
 
 ---
 
@@ -817,6 +862,12 @@ remo resume -L 8080 --no-open       # Same flags as remo shell
 remo resume --forget                # Delete this tab's resume record
 remo resume --forget-all            # Delete all records and rotate the tab secret
 
+# Browser editor (code-server in the project's Dev Container)
+remo ide my-env -p my-app           # Open it in a browser through an SSH forward
+remo ide my-env -p my-app --no-open # Print the address only
+remo ide my-env --logout            # Invalidate every editor login
+remo ide my-env --stop              # Stop the editors and the front door
+
 # File transfer
 remo cp ./file.txt :/tmp/           # Upload file
 remo cp :/var/log/app.log ./        # Download file
@@ -950,7 +1001,7 @@ See platform-specific docs for full options:
 > **Deprecated and frozen.** The in-repo web console (`remo web ...`, the `web` extra and the
 > `remo-web` image) gets no new features, only fixes for security problems and breakage. Use
 > `remo shell` over SSH instead; for a phone, see [Jump Straight to a Project](#jump-straight-to-a-project).
-> A browser IDE inside each project's Dev Container is planned (`remo ide` does not exist yet).
+> For a browser editor, use [`remo ide`](#browser-editor).
 
 Existing installations keep working as documented in
 [docs/web-session-interface.md](docs/web-session-interface.md), including its

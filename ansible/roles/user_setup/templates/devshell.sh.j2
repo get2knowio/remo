@@ -96,7 +96,17 @@ fi
 # Start the devcontainer if not already running
 echo "Starting devcontainer for $REPO_NAME..."
 remo_prepare_runtime "{{ devcontainer_cli_bin }}" "$WORKSPACE_DIR"
-"${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$WORKSPACE_DIR" {{ devcontainer_up_extra_args }}
+# A marked project's container is created with the editor's mounts whoever
+# creates it (spec 032 FR-031); an unmarked project's `up` is unchanged.
+_up_mount=()
+if remo_ide_enabled "$WORKSPACE_DIR"; then
+    remo_container_state "$WORKSPACE_DIR"
+    if [ "$REMO_CONTAINER_STATE" = absent ]; then
+        remo_up_mounts "{{ devcontainer_cli_bin }}" "$REPO_NAME" "$WORKSPACE_DIR" yes || exit 1
+        _up_mount=("${REMO_UP_MOUNTS[@]}")
+    fi
+fi
+"${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$WORKSPACE_DIR" {{ devcontainer_up_extra_args }} "${_up_mount[@]}"
 
 # Loop to allow re-entry if there are local changes
 while true; do

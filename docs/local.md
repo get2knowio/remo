@@ -42,6 +42,7 @@ and register nothing.
 | fzf | yes | `brew install fzf` | `sudo apt install fzf` | `sudo dnf install fzf` | `sudo pacman -S fzf` |
 | devcontainer runtime: `deacon` (preferred) or `devcontainer` | yes | `brew install deacon` or `npm install -g @devcontainers/cli` | same | same | same |
 | container engine (`docker` on PATH) | yes | Docker Desktop, OrbStack or Colima | Docker Engine | Docker Engine | Docker Engine |
+| caddy 2.11 or newer (browser editor only) | no | `brew install caddy` | `sudo apt install caddy` (or [the official packages](https://caddyserver.com/docs/install)) | `sudo dnf install caddy` | `sudo pacman -S caddy` |
 | gh | no | `brew install gh` | `sudo apt install gh` | `sudo dnf install gh` | `sudo pacman -S github-cli` |
 
 If the engine is installed but not running, setup warns and carries on; the
@@ -114,6 +115,29 @@ which is why no rc file needs to change. Review the checkout and grant any neede
 When the session ends, remo stops the devcontainer only under the rules in
 [When remo stops a project's devcontainer](../README.md#when-remo-stops-a-projects-devcontainer),
 which apply to every remo host alike.
+
+## Browser editor
+
+`remo ide local -p PROJECT` opens the project's browser editor
+([guide](../README.md#browser-editor)). On this machine there is no SSH hop and
+no remote install: remo uses the Caddy it detected on `PATH`
+(`remo local check` shows `caddy >= 2.11`; remo never installs it, and
+`remo local setup` records its path in `~/.local/state/remo/local.env`).
+Without Caddy, `remo ide` says so and everything else keeps working.
+
+- The editor and its login door run on this machine; the door listens on a
+  `127.0.0.1` port that `remo ide` chooses, and the browser opens
+  `http://<project>.<host id>.localhost:<port>/`. Any local process can reach
+  that port, but the door answers only to the right host name and a valid
+  login (a single-use secret in the link remo opens).
+- A project needs the `.remo-ide` marker and a devcontainer run by `deacon`.
+- **Linux**: the editor listens on a unix socket shared with the container.
+- **macOS**: Docker Desktop and OrbStack cannot share a unix socket with the
+  container, so the editor listens on the container's own loopback and the
+  door reaches it through a relay that runs `docker exec`. This path has not
+  been run on a Mac yet ([support matrix](support-matrix.md#optional-components)).
+- `remo ide local --stop` stops the editors and the door; they also stop by
+  themselves after 30 minutes with no browser connected.
 
 ## Reach this machine from another one
 

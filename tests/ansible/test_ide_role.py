@@ -4,8 +4,7 @@ pinned SHA-256 (spec 032, FR-060, FR-061; contracts/ide-artifacts.md).
 The role runs for real through ``ansible-playbook`` against localhost with
 ``connection: local``, a temp HOME, ``file://`` release fixtures built here and
 the download bases pointed at them. Test digests are passed as extra vars;
-the shipped defaults are placeholders until tasks.md T040, and a test pins
-that the role refuses them before any download.
+a test pins that the role refuses placeholder digests before any download.
 """
 
 from __future__ import annotations
@@ -245,8 +244,14 @@ def test_a_digest_mismatch_fails_naming_both_digests_and_leaves_nothing(
     assert not list(env.scratch.glob("remo-ide-*"))
 
 
-def test_the_shipped_placeholder_pins_fail_before_any_download(env: Env) -> None:
-    r = env.run(digests=False)
+def test_placeholder_pins_fail_before_any_download(env: Env) -> None:
+    # The shipped pins are real since T040; a release that ever ships a
+    # placeholder again must be refused before any download.
+    placeholder = {
+        "code-server": {CS: {"x86_64": PLACEHOLDER, "aarch64": PLACEHOLDER}},
+        "caddy": {CADDY: {"x86_64": PLACEHOLDER, "aarch64": PLACEHOLDER}},
+    }
+    r = env.run(extra={"ide_sha256": placeholder})
     assert r.returncode != 0
     assert "The editor's artifact digests are not set" in r.stdout
     assert "tasks.md T040" in r.stdout
@@ -311,3 +316,63 @@ def test_no_registered_variable_is_read_without_a_default() -> None:
             if "is defined" in line:
                 continue
             assert not bare.search(line), f"{path.name}:{number}: {line.strip()}"
+
+
+# ---- slices 2 and 3: the door's configuration, the bridge, local machines ----
+
+
+def _active(text: str) -> str:
+    """A Caddyfile without its comments."""
+    return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+
+
+def test_a_remote_host_gets_a_unix_socket_door_and_the_bridge(env: Env) -> None:
+    r = env.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    door_state = env.home / ".local" / "state" / "remo" / "ide" / "door"
+    config = _active((env.ide / "Caddyfile").read_text())
+    assert f"bind unix/{door_state}/door.sock|0600" in config
+    assert "http:// {" in config
+    assert "127.0.0.1" not in config and ":__REMO_IDE_PORT__" not in config
+    assert f"reverse_proxy unix/{door_state}/auth.sock" in config
+    assert not (env.ide / "Caddyfile.loopback").exists()  # only a local machine has a loopback door
+    bridge = env.ide / "door" / "remo_ide_bridge.py"
+    assert bridge.read_bytes() == (ROLES / "ide" / "files" / "remo_ide_bridge.py").read_bytes()
+    assert bridge.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_local_machine_gets_a_loopback_door_and_downloads_no_caddy(env: Env) -> None:
+    r = env.run(
+        extra={
+            "remo_local_install": True,
+            "ide_sha256": {"code-server": env.pins()["code-server"], "caddy": {}},
+        }
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (env.cs_dir / "VERSION").exists()
+    assert not env.caddy_dir.exists()
+    assert not any((env.ide / "caddy").iterdir())  # nothing of Caddy was downloaded or unpacked
+    assert (
+        r.stdout.count("Download the release and check its pinned digest") == 1
+    )  # code-server only
+    assert (env.ide / "CURRENT").read_text() == f"{CS} detected\n"
+    loop = _active((env.ide / "Caddyfile.loopback").read_text())
+    assert "http://:__REMO_IDE_PORT__ {" in loop and "\tbind 127.0.0.1\n" in loop
+    assert "unix/" in loop  # the door's own sockets stay unix sockets
+    assert "bind unix/" not in loop
+    unix = _active((env.ide / "Caddyfile").read_text())
+    assert "bind unix/" in unix and "127.0.0.1" not in unix
+
+
+def test_a_local_machine_still_refuses_a_code_server_without_a_pin(env: Env) -> None:
+    r = env.run(extra={"remo_local_install": True, "ide_sha256": {"code-server": {}, "caddy": {}}})
+    assert r.returncode != 0
+    assert "code-server" in r.stdout and not env.ide.exists()
+
+
+def test_the_door_configuration_is_unchanged_by_a_second_run(env: Env) -> None:
+    assert env.run().returncode == 0
+    before = (env.ide / "Caddyfile").read_bytes()
+    second = env.run()
+    assert second.returncode == 0 and _changed(second) == 0
+    assert (env.ide / "Caddyfile").read_bytes() == before

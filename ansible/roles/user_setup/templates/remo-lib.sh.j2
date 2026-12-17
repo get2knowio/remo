@@ -606,6 +606,213 @@ remo_container_tools_stream() {
     return "$rc"
 }
 
+# ---------------------------------------------------------------------------
+# The browser editor (spec 032)
+#
+# The helpers every launcher shares: where the pinned editor parts live, which
+# project has the marker, and the FOUR mounts a marked project's container gets
+# whenever remo creates or recreates it (FR-031). The launcher itself is
+# remo-ide; nothing here starts a process.
+# ---------------------------------------------------------------------------
+
+REMO_IDE_ROOT="${REMO_IDE_ROOT:-$HOME/.local/share/remo/ide}"
+REMO_IDE_MARKER=".remo-ide"
+REMO_IDE_VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+# <state>/ide: the door's private folder and the per-project folders.
+remo_ide_state_dir() {
+    printf '%s\n' "${REMO_STATE_DIR:-$HOME/.local/state/remo}/ide"
+}
+
+# A project's label: "p" and the first 12 hex digits of SHA-256 of its name,
+# the same value remo-ide-door computes (FR-016); a name is never a path
+# component or a host name.
+remo_ide_label() {
+    printf 'p%s\n' "$(printf '%s' "$1" | remo_sha256 | cut -c1-12)"
+}
+
+# Succeeds when DIR holds the marker as a regular file (never a link): the
+# door applies the same test on every request (FR-020).
+remo_ide_enabled() {
+    [[ -f "$1/$REMO_IDE_MARKER" && ! -L "$1/$REMO_IDE_MARKER" ]]
+}
+
+# x86_64 or aarch64, as the pins are named; empty for anything else.
+remo_ide_arch() {
+    case "$(uname -m 2>/dev/null)" in
+        x86_64 | amd64) printf 'x86_64\n' ;;
+        aarch64 | arm64) printf 'aarch64\n' ;;
+    esac
+}
+
+# One KEY from local.env (a local machine's detected tools), or nothing.
+_remo_ide_local_env() {
+    local env_file="${REMO_LOCAL_ENV:-$HOME/.local/state/remo/local.env}" line value=""
+    [[ -f "$env_file" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" == "$1="* ]] && value="${line#"$1="}"
+    done <"$env_file"
+    printf '%s\n' "$value"
+}
+
+# Sets REMO_IDE_CS_VERSION and REMO_IDE_CADDY_VERSION from the role's CURRENT
+# file ("<code-server> <caddy>"; a local machine's second word is "detected").
+remo_ide_versions() {
+    local cs caddy extra
+    REMO_IDE_CS_VERSION=""
+    REMO_IDE_CADDY_VERSION=""
+    read -r cs caddy extra <"$REMO_IDE_ROOT/CURRENT" 2>/dev/null || true
+    [[ "$cs" =~ $REMO_IDE_VERSION_RE && -z "${extra:-}" ]] || return 1
+    [[ "$caddy" =~ $REMO_IDE_VERSION_RE || "$caddy" == detected ]] || return 1
+    REMO_IDE_CS_VERSION="$cs"
+    REMO_IDE_CADDY_VERSION="$caddy"
+}
+
+# The pinned code-server folder of the current version (complete: VERSION is
+# written last by the role), the folder a marked project's container gets
+# read-only.
+remo_ide_code_server_dir() {
+    local arch dir
+    remo_ide_versions || return 1
+    arch="$(remo_ide_arch)"
+    [[ -n "$arch" ]] || return 1
+    dir="$REMO_IDE_ROOT/code-server/$REMO_IDE_CS_VERSION-$arch"
+    [[ -f "$dir/VERSION" && -x "$dir/bin/code-server" ]] || return 1
+    printf '%s\n' "$dir"
+}
+
+# The Caddy this host runs: the pinned build the role installed, or on a local
+# machine the one `remo local setup` detected (REMO_CADDY in local.env).
+remo_ide_caddy_bin() {
+    local arch bin
+    bin="$(_remo_ide_local_env REMO_CADDY)"
+    if [[ -n "$bin" ]]; then
+        [[ -x "$bin" ]] || return 1
+        printf '%s\n' "$bin"
+        return 0
+    fi
+    remo_ide_versions || return 1
+    [[ "$REMO_IDE_CADDY_VERSION" != detected ]] || return 1
+    arch="$(remo_ide_arch)"
+    [[ -n "$arch" ]] || return 1
+    bin="$REMO_IDE_ROOT/caddy/$REMO_IDE_CADDY_VERSION-$arch/caddy"
+    [[ -f "$REMO_IDE_ROOT/caddy/$REMO_IDE_CADDY_VERSION-$arch/VERSION" && -x "$bin" ]] || return 1
+    printf '%s\n' "$bin"
+}
+
+# Succeeds when everything the editor needs is installed on this host: a
+# complete code-server of the current version, Caddy, the door helper, and a
+# python3 of 3.8 or later to run it. What `capabilities` advertises as `ide`.
+remo_ide_installed() {
+    remo_ide_code_server_dir >/dev/null 2>&1 &&
+        remo_ide_caddy_bin >/dev/null 2>&1 &&
+        [[ -f "$REMO_IDE_ROOT/door/remo_ide_door.py" ]] &&
+        command -v python3 >/dev/null 2>&1 &&
+        python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null
+}
+
+# Create DIR (mode 0700) if missing and refuse it unless it is a real folder
+# of ours that nobody else can enter: the socket folder, the editor-data folder
+# and the door's folder hold what a login or a shell hangs on (FR-011).
+remo_ide_private_dir() {
+    local dir="$1" owner mode
+    if [[ -L "$dir" ]]; then
+        echo "remo: refusing $dir: it is a link" >&2
+        return 1
+    fi
+    if [[ ! -e "$dir" ]]; then
+        mkdir -p -m 0700 "$(dirname "$dir")" 2>/dev/null || true
+        mkdir -m 0700 "$dir" 2>/dev/null || [[ -d "$dir" ]] || {
+            echo "remo: cannot create $dir" >&2
+            return 1
+        }
+    fi
+    owner="$(stat -c %u "$dir" 2>/dev/null || stat -f %u "$dir" 2>/dev/null)"
+    mode="$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)"
+    if [[ "$owner" != "$(id -u)" ]]; then
+        echo "remo: refusing $dir: it is owned by uid ${owner:-unknown}, not you. Fix: remove it and re-run" >&2
+        return 1
+    fi
+    if (( 8#${mode:-777} & 8#077 )); then
+        echo "remo: refusing $dir: it is accessible to others (mode ${mode:-unknown}; it must be 0700). Fix: chmod 700 '$dir'" >&2
+        return 1
+    fi
+}
+
+# Prepare LABEL's two private folders: the socket folder (where the editor
+# creates its socket before it is adopted) and the editor-data folder.
+remo_ide_project_dirs() {
+    local state label="$1"
+    state="$(remo_ide_state_dir)"
+    remo_ide_private_dir "${REMO_STATE_DIR:-$HOME/.local/state/remo}" &&
+        remo_ide_private_dir "$state" &&
+        remo_ide_private_dir "$state/run" &&
+        remo_ide_private_dir "$state/run/$label" &&
+        remo_ide_private_dir "$state/data" &&
+        remo_ide_private_dir "$state/data/$label"
+}
+
+# remo_up_mounts RUNTIME NAME DIR CREATING
+#
+# Fills REMO_UP_MOUNTS with what `up` must be given when it can create or
+# recreate NAME's container (CREATING=yes; otherwise nothing, since an existing
+# container keeps the mounts it was made with): spec 033's read-only tools
+# folder and, for a project with the marker, the editor's three (FR-031): the
+# read-only code-server folder, the project's own socket folder and its own
+# editor-data folder. Only Deacon accepts a read-only mount (spec 033 R4), so
+# the reference CLI gets none of them and `remo ide` refuses it by name.
+remo_up_mounts() {
+    local runtime="$1" name="$2" dir="$3" creating="$4" flag cs label state
+    REMO_UP_MOUNTS=()
+    [[ "$creating" == yes && "$runtime" == deacon ]] || return 0
+    flag="{{ remo_container_tools_mount_flag | default('--mount') }}"
+    if remo_tools_release >/dev/null 2>&1; then
+        REMO_UP_MOUNTS+=("$flag" "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
+    fi
+    if remo_ide_enabled "$dir" && cs="$(remo_ide_code_server_dir)"; then
+        label="$(remo_ide_label "$name")"
+        remo_ide_project_dirs "$label" || return 1
+        state="$(remo_ide_state_dir)"
+        REMO_UP_MOUNTS+=(
+            "$flag" "type=bind,source=$cs,target=/opt/remo-ide/code-server,readonly"
+            "$flag" "type=bind,source=$state/run/$label,target=/opt/remo-ide/run"
+            "$flag" "type=bind,source=$state/data/$label,target=/opt/remo-ide/data"
+        )
+    fi
+    return 0
+}
+
+# Sets REMO_CONTAINER_STATE for DIR's dev container: running, stopped, absent,
+# or unknown when the engine cannot be queried (callers treat unknown as "may
+# exist": the safe direction).
+remo_container_state() {
+    local running any
+    REMO_CONTAINER_STATE=unknown
+    running="$(remo_timeout 10 docker ps -q --filter "label=devcontainer.local_folder=$1" 2>/dev/null)" || return 0
+    if [[ -n "$running" ]]; then
+        REMO_CONTAINER_STATE=running
+        return 0
+    fi
+    any="$(remo_timeout 10 docker ps -aq --filter "label=devcontainer.local_folder=$1" 2>/dev/null)" || return 0
+    if [[ -n "$any" ]]; then REMO_CONTAINER_STATE=stopped; else REMO_CONTAINER_STATE=absent; fi
+}
+
+# Succeeds when every container of DIR carries the editor's mounts: the three
+# destinations, and the code-server folder read-only. Status 2 when the engine
+# cannot be queried or there is no container.
+remo_ide_container_mounted() {
+    local ids id mounts
+    ids="$(remo_timeout 10 docker ps -aq --filter "label=devcontainer.local_folder=$1" 2>/dev/null)" || return 2
+    [[ -n "$ids" ]] || return 2
+    for id in $ids; do
+        mounts="$(remo_timeout 10 docker inspect --format '{% raw %}{{range .Mounts}}{{.Destination}} {{.RW}}{{"\n"}}{{end}}{% endraw %}' "$id" 2>/dev/null)" || return 2
+        printf '%s\n' "$mounts" | grep -qx '/opt/remo-ide/code-server false' || return 1
+        printf '%s\n' "$mounts" | grep -qx '/opt/remo-ide/run true' || return 1
+        printf '%s\n' "$mounts" | grep -qx '/opt/remo-ide/data true' || return 1
+    done
+    return 0
+}
+
 # Bound the whole reply before loading it into Bash. A valid one is at most
 # "running\n999\n". Replace NUL (which Bash discards) with an invalid byte,
 # and preserve extra blank lines through command substitution with a sentinel.

@@ -114,6 +114,7 @@ class TestSubcommandRegistration:
         "projects",
         "list",
         "jobs",
+        "ide",
         "doctor",
         "providers",
         "self-update",

@@ -27,6 +27,8 @@ class RemoteCapability:
     zellij: bool = False
     tmux: bool = False
     docker: bool = False
+    #: The browser editor's parts are installed (spec 032); additive, absent on older hosts.
+    ide: bool = False
     host_kind: str | None = None
 
     # ------------------------------------------------------------------
@@ -66,5 +68,6 @@ class RemoteCapability:
             zellij=bool(data.get("zellij", False)),
             tmux=bool(data.get("tmux", False)),
             docker=bool(data.get("docker", False)),
+            ide=data.get("ide") is True,
             host_kind=host_kind,
         )

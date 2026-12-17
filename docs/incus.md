@@ -118,7 +118,7 @@ writes.
 | `--host-user <user>` | SSH user on the **Incus host**, for host-side `incus` commands — not the container login (always `remo`) |
 | `-v` | Verbose output |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`, `ide`
 
 
 > **Terminals and tmux.** remo's sessions are tmux's now, on every host
@@ -219,6 +219,7 @@ only. To mark one permanently instead, use `remo incus tag <n>
 | **Hostname DNS** | Works if your router registers DHCP hostnames |
 | **Host Mounts** | Optional persistent data directories from the Incus host |
 | **macvlan Network** | Containers appear as separate devices on your LAN |
+| **Browser editor** | `remo ide` ([guide](../README.md#browser-editor)): code-server inside a project's Dev Container, reached through an SSH forward — no extra port is opened. Installed with the host tools (`--skip ide` leaves it out) |
 
 ## Bootstrap
 

@@ -12,6 +12,7 @@
 #   configure_github_cli: false
 #   configure_fzf: false
 #   configure_tmux: false
+#   configure_ide: false
 
 # Decide the devcontainer runtime BEFORE anything that renders it (user_setup
 # bakes it into the launcher scripts) — spec 026, contracts/runtime-resolution.md.
@@ -151,6 +152,15 @@
     name: tmux
   when:
     - configure_tmux | default(true) | bool
+    - not (configure_user_setup | default(true) | bool)
+
+# The browser editor (spec 032). When user_setup ran it already did this; this
+# include is for `--only ide`.
+- name: Install the browser editor's host parts
+  ansible.builtin.include_role:
+    name: ide
+  when:
+    - configure_ide | default(true) | bool
     - not (configure_user_setup | default(true) | bool)
 
 - name: Write remo version marker

@@ -60,6 +60,11 @@ TMUX_URL = "https://github.com/tmux/tmux/wiki/Installing"
 #: remo's tmux configuration and the terminal features it relies on need 3.4 (spec 033, FR-062).
 MIN_TMUX = (3, 4)
 TMUX_PROBE_TIMEOUT_S = 5
+#: The browser editor's door runs on Caddy 2.11 or later (spec 032, FR-062). On a
+#: local machine it is a detected, optional prerequisite: remo never installs it.
+MIN_CADDY = (2, 11)
+CADDY_URL = "https://caddyserver.com/docs/install"
+CADDY_PROBE_TIMEOUT_S = 5
 DEVCONTAINER_URL = "https://containers.dev/supporting#devcontainer-cli"
 DEACON_URL = "https://github.com/get2knowio/deacon"
 ENGINE_START_HINT = (
@@ -73,6 +78,7 @@ _PACKAGES: dict[str, tuple[str | None, str | None, str | None, str | None]] = {
     "fzf": ("fzf", "fzf", "fzf", "fzf"),
     "tmux": ("tmux", "tmux", "tmux", "tmux"),
     "gh": ("gh", "gh", "gh", "github-cli"),
+    "caddy": ("caddy", "caddy", "caddy", "caddy"),
 }
 
 
@@ -234,6 +240,49 @@ def _tmux_prereq() -> Prerequisite:
     return Prerequisite("tmux >= 3.4", True, "present", f"{found} ({version[0]}.{version[1]})", "")
 
 
+def caddy_version(path: str) -> tuple[int, int] | None:
+    """``(major, minor)`` of the Caddy at *path* (``v2.11.9 h1:...``), or ``None``
+    when it is not a Caddy or does not answer."""
+    try:
+        out = subprocess.run(
+            [path, "version"], capture_output=True, text=True, timeout=CADDY_PROBE_TIMEOUT_S
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.match(r"v?(\d+)\.(\d+)", out.stdout.strip())
+    if out.returncode != 0 or match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def detect_caddy() -> tuple[str, str] | None:
+    """``(path, version)`` of the Caddy on PATH when it is 2.11 or later."""
+    found = shutil.which("caddy")
+    if not found:
+        return None
+    version = caddy_version(found)
+    if version is None or version < MIN_CADDY:
+        return None
+    return found, f"{version[0]}.{version[1]}"
+
+
+def _caddy_prereq() -> Prerequisite:
+    """Caddy >= 2.11 for the browser editor (spec 032, FR-062): optional, never
+    installed by remo; without it ``remo ide`` is unavailable on this machine."""
+    name = "caddy >= 2.11"
+    hint = _install_hint("caddy", CADDY_URL)
+    found = shutil.which("caddy")
+    if not found:
+        return Prerequisite(name, False, "missing", "not found on PATH", hint)
+    version = caddy_version(found)
+    if version is None:
+        return Prerequisite(name, False, "missing", f"{found} did not report a version", hint)
+    if version < MIN_CADDY:
+        older = f"{found} is caddy {version[0]}.{version[1]}; 2.11 or later is needed"
+        return Prerequisite(name, False, "missing", older, hint)
+    return Prerequisite(name, False, "present", f"{found} ({version[0]}.{version[1]})", "")
+
+
 def detect_devcontainer_runtime() -> tuple[str, str] | None:
     """``(runtime, path)`` with the same precedence as
     ``ansible/tasks/resolve_devcontainer_runtime.yml``: deacon, then the
@@ -306,6 +355,7 @@ def check_prerequisites() -> list[Prerequisite]:
 
     results.append(_container_engine())
     results.append(_which_prereq("gh", required=False, url="https://cli.github.com"))
+    results.append(_caddy_prereq())
     return results
 
 
@@ -538,7 +588,13 @@ def setup(
         if r.status == "not_running":
             print_warning(f"{r.name}: {r.detail}")
         elif r.status == "missing":
-            print_warning(f"{r.name} not found — optional; {r.install_hint}")
+            if r.name.startswith("caddy"):
+                print_warning(
+                    f"{r.name}: {r.detail} — optional; without it `remo ide` is unavailable "
+                    f"on this machine. {r.install_hint}"
+                )
+            else:
+                print_warning(f"{r.name} not found — optional; {r.install_hint}")
 
     bash = find_bash()
     assert bash is not None  # guaranteed by the required-tools gate above
@@ -572,6 +628,9 @@ def setup(
     host_tmux = detect_tmux()
     if host_tmux:
         play_vars["remo_local_tmux"] = host_tmux[0]
+    host_caddy = detect_caddy()
+    if host_caddy:
+        play_vars["remo_local_caddy"] = host_caddy[0]
     if runtime:
         play_vars["devcontainer_runtime"] = runtime[0]
     version = get_current_version()

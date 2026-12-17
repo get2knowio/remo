@@ -233,13 +233,20 @@ else
     remo_sess_unlock
 fi
 
-# Deacon can add a read-only tools mount when it creates the container. The
-# reference CLI 0.92.0 rejects that mount argument, so it uses the same stream
-# path as an existing container without the mount (R4).
-_up_mount=()
-if [[ "$_runtime" == deacon && ( "$_exists" == no || -n "$_rebuild_flag" ) ]]; then
-    _up_mount=({{ remo_container_tools_mount_flag | default('--mount') }} "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
+# Deacon can add read-only mounts when it creates the container: remo's tools
+# and, for a project with the editor's marker, the editor's three (spec 032
+# FR-031). The reference CLI 0.92.0 rejects the read-only argument, so it uses
+# the same stream path as an existing container without the mount (R4). Every
+# `up` that can create or recreate the container goes through remo_up_mounts,
+# so a rebuild started here keeps the editor's mounts.
+_creating=no
+if [[ "$_exists" == no || -n "$_rebuild_flag" ]]; then _creating=yes; fi
+if ! remo_up_mounts "$_runtime" "$_project" "$_project_dir" "$_creating"; then
+    remo_sess_unlock
+    echo "remo-session-shell: could not prepare the editor's folders" >&2
+    exit 1
 fi
+_up_mount=("${REMO_UP_MOUNTS[@]}")
 
 echo "Starting devcontainer for $_project..."
 # shellcheck disable=SC2086  # the extra args and rebuild flag are word lists
@@ -294,7 +301,8 @@ if ! remo_container_tools_present "$_runtime" "$_project_dir"; then
             printf 'Recreate the container now? Type "yes" to do it: '
             read -r _answer
             if [[ "$_answer" == "yes" ]]; then
-                _up_mount=({{ remo_container_tools_mount_flag | default('--mount') }} "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
+                remo_up_mounts "$_runtime" "$_project" "$_project_dir" yes || exit 1
+                _up_mount=("${REMO_UP_MOUNTS[@]}")
                 # shellcheck disable=SC2086
                 if ! "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$_project_dir" {{ devcontainer_up_extra_args | default('') }} --remove-existing-container "${_up_mount[@]}"; then
                     echo "{{ devcontainer_cli_bin }} up failed."

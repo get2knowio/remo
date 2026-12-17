@@ -115,7 +115,7 @@ remo proxmox info --name dev1
 | `--host-user <user>` | SSH user on the **Proxmox node**, for host-side `pct` commands — not the container login (always `remo`). Defaults to the value recorded at create/sync time; if none was recorded, your `ssh_config` decides. |
 | `--devcontainer-runtime <name>` | `auto`, `deacon`, or `devcontainer`. Re-provisions the launcher scripts to use the chosen runtime and records the choice on the host. |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`, `ide`
 
 
 > **Terminals and tmux.** remo's sessions are tmux's now, on every host
@@ -202,6 +202,7 @@ VMID is a hard error — unlike `create`'s best-effort marker application.
 | **Unprivileged + Nesting** | Default security posture; Docker-in-Docker works out of the box |
 | **Auto-start on boot** | `--onboot 1` — survives node reboots |
 | **Same dev tools as Incus/Hetzner** | Docker, Node.js, fzf, github_cli, devcontainers, tmux, user_setup |
+| **Browser editor** | `remo ide` ([guide](../README.md#browser-editor)): code-server inside a project's Dev Container, reached through an SSH forward — no extra port is opened. Installed with the host tools (`--skip ide` leaves it out) |
 
 ## Devcontainer runtime (deacon by default)
 

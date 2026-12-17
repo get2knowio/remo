@@ -118,7 +118,7 @@ remo ec2 snapshot delete <instance> <snap-name> [-y]    # Remove snapshot
 | `--skip <tool>` | Skip specified tool (can repeat) |
 | `NAME` | Positional, required. Resource namespace (the instance's `remo` name). |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`, `ide`
 
 
 > **Terminals and tmux.** remo's sessions are tmux's now, on every host
@@ -188,6 +188,7 @@ Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`
 | **SSM Access** | Zero-inbound-port access via AWS SSM Session Manager |
 | **Stop/Start** | Pause compute billing without destroying the instance; `remo shell` auto-starts stopped instances. After a start (explicit or automatic), a direct-access instance is given up to 120 s for SSH to answer on its new IP before remo connects; SSM access waits for the agent instead |
 | **Spot Instances** | Optional spot pricing for ~70% cost savings |
+| **Browser editor** | `remo ide` ([guide](../README.md#browser-editor)): code-server inside a project's Dev Container, reached through an SSH forward. Installed with the host tools (`--skip ide` leaves it out) |
 | **Multi-user** | Resources namespaced by `--name` for shared AWS accounts |
 | **Patch Manager** | Automatic OS security patching via AWS SSM Patch Manager — daily scan, weekly install (Sunday 4 AM UTC) with auto-reboot |
 

@@ -1,0 +1,1022 @@
+#!{{ remo_bash_path | default('/bin/bash') }}
+# remo-ide - the host side of the browser editor (spec 032).
+# Managed by Ansible - do not edit manually
+#
+# `remo-host ide ...` runs this; a person never does, and a container never
+# does (contracts/remo-host-protocol.md). Every verb prints ONLY its JSON
+# document on stdout and every diagnostic on stderr.
+#
+#   remo-ide list --json
+#   remo-ide status --project NAME --json
+#   remo-ide enable --project NAME --json
+#   remo-ide open --project NAME [--door unix|tcp:PORT] [--no-mint] [--recreate] --json
+#   remo-ide stop --json
+#   remo-ide logout --json
+#   remo-ide forget --project NAME          (internal: `projects delete`)
+#   remo-ide launch --project NAME ...      (internal: one editor's supervisor)
+#
+# Exit statuses: 0 ok; 2 usage; 3 no such project; 5 a failure (the message
+# names the log file); and, for `open`:
+#   10 the project has no marker          14 the editor is not installed here
+#   11 the runtime cannot mount read-only 15 the container must be recreated
+#   12 the image cannot run the editor    16 the door runs in another mode
+#   13 the container user is not the remo user's uid   17 no container engine
+#
+# What it does and never does (FR-018, FR-019, FR-024): it never gives a
+# container the engine's socket or a multiplexer's, it runs the container
+# runtime only as `up` and `exec` with fixed arguments (through
+# remo_prepare_runtime, so the workspace-trust gate of spec 035 applies to the
+# editor exactly as to a terminal), and it moves the editor's socket out of the
+# folder the container can write before the door ever connects to it.
+
+PROTOCOL_VERSION=1
+PROJECTS_DIR="{{ dev_workspace_dir }}"
+DEVCONTAINER_BIN="{{ devcontainer_cli_bin }}"
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/$(basename "${BASH_SOURCE[0]}")"
+
+REMO_LIB_PATH="$(dirname "${BASH_SOURCE[0]}")/remo-lib.sh"
+[ -r "$REMO_LIB_PATH" ] || REMO_LIB_PATH="$HOME/.local/bin/remo-lib.sh"
+# shellcheck source=/dev/null
+. "$REMO_LIB_PATH"
+remo_load_local_path
+
+# The code-server container paths (FR-031) and the in-container loopback port
+# the editor uses where a unix socket cannot cross the engine's virtual
+# machine (a local macOS host).
+CONTAINER_ROOT=/opt/remo-ide
+CONTAINER_PORT=38517
+IDLE_SECONDS="${REMO_IDE_IDLE_SECONDS:-1800}"
+[[ "$IDLE_SECONDS" =~ ^[0-9]+$ && "$IDLE_SECONDS" -gt 60 ]] || IDLE_SECONDS=1800
+
+IDE_STATE="$(remo_ide_state_dir)"
+DOOR_DIR="$IDE_STATE/door"
+PROCS_DIR="$IDE_STATE/procs"
+LOG_DIR="$IDE_STATE/logs"
+IDE_DOOR="$REMO_IDE_ROOT/door/remo_ide_door.py"
+IDE_BRIDGE="$REMO_IDE_ROOT/door/remo_ide_bridge.py"
+
+fail() {
+    local status="$1"
+    shift
+    printf 'remo-ide: %s\n' "$*" >&2
+    exit "$status"
+}
+
+need_value() {
+    [[ $# -ge 3 && -n "${3:-}" ]] || fail 2 "$1: $2 needs a value"
+}
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+# The start time of PID, so a reused pid is never taken for ours.
+pid_start() {
+    local s=""
+    s="$(remo_pid_start "$1")"
+    [[ -n "$s" ]] || s="$(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //')"
+    printf '%s' "$s"
+}
+
+# Record "pid<TAB>start" of PID in FILE.
+record_pid() {
+    printf '%s\t%s\n' "$1" "$(pid_start "$1")" >"$2.tmp.$$" && mv -f "$2.tmp.$$" "$2"
+}
+
+# Succeeds while the process recorded in FILE is the one that was recorded.
+recorded_alive() {
+    local pid start now
+    [[ -f "$1" ]] || return 1
+    IFS=$'\t' read -r pid start <"$1" || true
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    # A process that ended and has not been reaped is not running.
+    case "$(LC_ALL=C ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')" in Z*) return 1 ;; esac
+    [[ -z "$start" ]] && return 0
+    now="$(pid_start "$pid")"
+    [[ -z "$now" || "$now" == "$start" ]]
+}
+
+recorded_pid() {
+    local pid
+    IFS=$'\t' read -r pid _ <"$1" 2>/dev/null || true
+    [[ "$pid" =~ ^[0-9]+$ ]] && printf '%s\n' "$pid"
+}
+
+# Wait up to $1 seconds for the command to succeed.
+wait_for() {
+    local n=$(($1 * 10)) i=0
+    shift
+    while ! "$@"; do
+        i=$((i + 1))
+        [[ "$i" -ge "$n" ]] && return 1
+        sleep 0.1
+    done
+}
+
+# Take the lock folder $1, waiting up to $2 seconds. A lock whose holder has
+# ended (its recorded pid and start time), or whose holder never wrote its pid
+# within a minute, is broken. Held locks are released by open_cleanup.
+OPEN_LOCKS=()
+ide_lock() {
+    local dir="$1" n=0 tries=$(($2 * 10)) stale
+    while ! mkdir "$dir" 2>/dev/null; do
+        stale=false
+        if [[ -f "$dir/pid" ]]; then
+            recorded_alive "$dir/pid" || stale=true
+        elif [[ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
+            stale=true
+        fi
+        if $stale; then
+            mv "$dir" "$dir.stale.$$" 2>/dev/null && rm -rf "$dir.stale.$$"
+            continue
+        fi
+        n=$((n + 1))
+        [[ "$n" -lt "$tries" ]] || return 1
+        sleep 0.1
+    done
+    record_pid "$$" "$dir/pid"
+    OPEN_LOCKS+=("$dir")
+}
+
+# Release a lock this process took (and forget it, so open_cleanup never
+# removes a lock another process has taken since).
+ide_unlock() {
+    local kept=() lock
+    for lock in "${OPEN_LOCKS[@]}"; do [[ "$lock" == "$1" ]] || kept+=("$lock"); done
+    OPEN_LOCKS=("${kept[@]}")
+    rm -rf "$1"
+}
+
+has_devcontainer() {
+    [[ -d "$1/.devcontainer" || -f "$1/.devcontainer.json" ]]
+}
+
+door_cmd() {
+    python3 "$IDE_DOOR" --state "$DOOR_DIR" "$@"
+}
+
+door_up() {
+    door_cmd ping >/dev/null 2>&1
+}
+
+prepare_state() {
+    remo_ide_private_dir "${REMO_STATE_DIR:-$HOME/.local/state/remo}" &&
+        remo_ide_private_dir "$IDE_STATE" &&
+        remo_ide_private_dir "$PROCS_DIR" &&
+        remo_ide_private_dir "$PROCS_DIR/editors" &&
+        remo_ide_private_dir "$LOG_DIR"
+}
+
+# Resolve --project NAME to NAME_DIR or exit 3 (like every remo-host verb).
+resolve_project() {
+    local name="$1"
+    validate_project_name "$name" "ide" || exit 3
+    NAME_DIR="$(remo_project_path "$name")" || fail 3 "ide: unknown project: $name"
+    [[ -d "$NAME_DIR" ]] || fail 3 "ide: project folder is missing: $name"
+}
+
+json_bool() { if "$@"; then printf true; else printf false; fi; }
+
+# ---------------------------------------------------------------------------
+# list --json: the enabled projects
+# ---------------------------------------------------------------------------
+cmd_list() {
+    local plist name path src pstatus first=true out=""
+    [[ "${1:-}" == --json ]] || fail 2 "ide list: --json is required"
+    plist="$(remo_project_list 2>/dev/null || true)"
+    if [[ -n "$plist" ]]; then
+        while IFS=$'\t' read -r name path src pstatus; do
+            [[ "$pstatus" == ok ]] || continue
+            remo_ide_enabled "$path" || continue
+            $first || out+=","
+            first=false
+            out+="{\"name\":\"$(remo_json_escape "$name")\"}"
+        done <<<"$plist"
+    fi
+    printf '{"protocol_version":%d,"projects":[%s]}\n' "$PROTOCOL_VERSION" "$out"
+}
+
+# ---------------------------------------------------------------------------
+# status --project NAME --json
+#
+# What the CLI needs to ask the right question before it changes anything:
+# enabled?, which container state, are the editor's mounts there, how many
+# terminals would a recreation end?
+# ---------------------------------------------------------------------------
+cmd_status() {
+    local name="" json=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) need_value status --project "${2:-}"; name="$2"; shift 2 ;;
+            --json) json=true; shift ;;
+            *) fail 2 "ide status: unknown argument: $1" ;;
+        esac
+    done
+    $json || fail 2 "ide status: --json is required"
+    [[ -n "$name" ]] || fail 2 "ide status: --project NAME is required"
+    resolve_project "$name"
+    local dir="$NAME_DIR" enabled=false dc=false container=absent mounted=null terminals=null info
+    remo_ide_enabled "$dir" && enabled=true
+    if has_devcontainer "$dir"; then
+        dc=true
+        remo_container_state "$dir"
+        container="$REMO_CONTAINER_STATE"
+        if [[ "$container" == running || "$container" == stopped ]]; then
+            if remo_ide_container_mounted "$dir"; then
+                mounted=true
+            else
+                case $? in 1) mounted=false ;; *) mounted=null ;; esac
+            fi
+        fi
+    fi
+    info="$(remo_project_terminal_info "$name" "$dir" "$DEVCONTAINER_BIN" 2>/dev/null || true)"
+    terminals="${info%%$'\t'*}"
+    [[ "$terminals" =~ ^[0-9]{1,3}$ || "$terminals" == null ]] || terminals=null
+    local runtime_ok=true
+    if $dc && [[ "$DEVCONTAINER_BIN" != deacon ]]; then runtime_ok=false; fi
+    # A loopback door (a local host) that already runs keeps its port: the CLI
+    # opens the next editor on it instead of asking for another (exit 16).
+    local door_port=null stored
+    if recorded_alive "$PROCS_DIR/caddy.pid"; then
+        stored="$(stored_mode)"
+        [[ "$stored" =~ ^tcp:([1-9][0-9]{3,4})$ ]] && door_port="${BASH_REMATCH[1]}"
+    fi
+    printf '{"protocol_version":%d,"project":"%s","enabled":%s,"devcontainer":%s,"runtime":"%s","runtime_supported":%s,"container":"%s","mounted":%s,"terminals":%s,"editor":%s,"editors":%d,"door_port":%s}\n' \
+        "$PROTOCOL_VERSION" "$(remo_json_escape "$name")" "$enabled" "$dc" \
+        "$(remo_json_escape "$DEVCONTAINER_BIN")" "$runtime_ok" "$container" "$mounted" "$terminals" \
+        "$(json_bool recorded_alive "$PROCS_DIR/editors/$(remo_ide_label "$name")")" "$(count_editors)" "$door_port"
+}
+
+count_editors() {
+    local f n=0
+    for f in "$PROCS_DIR"/editors/p*; do
+        [[ -f "$f" && "${f##*/}" != *.* ]] || continue
+        recorded_alive "$f" && n=$((n + 1))
+    done
+    printf '%d' "$n"
+}
+
+# ---------------------------------------------------------------------------
+# enable --project NAME --json
+#
+# Creates the marker (a regular file) and, where the project is a git
+# repository, adds its name to the repository's local exclude file (FR-020).
+# The CLI asked first; this verb never asks.
+# ---------------------------------------------------------------------------
+cmd_enable() {
+    local name="" json=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) need_value enable --project "${2:-}"; name="$2"; shift 2 ;;
+            --json) json=true; shift ;;
+            *) fail 2 "ide enable: unknown argument: $1" ;;
+        esac
+    done
+    $json || fail 2 "ide enable: --json is required"
+    [[ -n "$name" ]] || fail 2 "ide enable: --project NAME is required"
+    resolve_project "$name"
+    local dir="$NAME_DIR" marker excluded=false exclude
+    marker="$dir/$REMO_IDE_MARKER"
+    if [[ -e "$marker" || -L "$marker" ]]; then
+        remo_ide_enabled "$dir" || fail 5 "ide enable: $marker exists and is not a regular file; remove it and run this again"
+    else
+        : >"$marker" 2>/dev/null || fail 5 "ide enable: cannot create $marker"
+    fi
+    if command -v git >/dev/null 2>&1 && git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+        exclude="$(git -C "$dir" rev-parse --git-path info/exclude 2>/dev/null)"
+        case "$exclude" in /*) ;; *) exclude="$dir/$exclude" ;; esac
+        if [[ -n "$exclude" ]]; then
+            mkdir -p "$(dirname "$exclude")" 2>/dev/null || true
+            # A file whose last line has no newline would otherwise merge
+            # its last pattern with ours, breaking both.
+            local sep=""
+            [[ -s "$exclude" && -n "$(tail -c 1 "$exclude" 2>/dev/null)" ]] && sep=$'\n'
+            if grep -qxF "$REMO_IDE_MARKER" "$exclude" 2>/dev/null; then
+                excluded=true
+            elif printf '%s%s\n' "$sep" "$REMO_IDE_MARKER" >>"$exclude" 2>/dev/null; then
+                excluded=true
+            fi
+        fi
+    fi
+    printf '{"protocol_version":%d,"project":"%s","enabled":true,"excluded":%s}\n' \
+        "$PROTOCOL_VERSION" "$(remo_json_escape "$name")" "$excluded"
+}
+
+# ---------------------------------------------------------------------------
+# The door: the helper and Caddy
+# ---------------------------------------------------------------------------
+
+DOOR_MODE=unix        # unix | tcp
+DOOR_PORT=""
+
+# Succeeds when Caddy answers on the door: the unix socket exists, or the
+# loopback port accepts a connection.
+# Succeeds when the Caddy remo started is alive and its door answers: a
+# loopback port that answers while that Caddy is gone belongs to someone else.
+caddy_serving() {
+    recorded_alive "$PROCS_DIR/caddy.pid" && door_listening "$@"
+}
+
+door_listening() {
+    if [[ "$1" == unix ]]; then
+        [[ -S "$DOOR_DIR/door.sock" ]]
+    else
+        python3 - "$2" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket()
+s.settimeout(1)
+try:
+    s.connect(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+PY
+    fi
+}
+
+stored_mode() {
+    cat "$PROCS_DIR/door.mode" 2>/dev/null
+}
+
+start_helper() {
+    door_up && return 0
+    remo_detach python3 "$IDE_DOOR" --state "$DOOR_DIR" serve >>"$LOG_DIR/door.log" 2>&1 </dev/null &
+    record_pid "$!" "$PROCS_DIR/door.pid"
+    wait_for 15 door_up || fail 5 "the editor's door helper did not start (see $LOG_DIR/door.log)"
+}
+
+start_caddy() {
+    local mode="$1" port="${2:-}" caddy config stored
+    stored="$(stored_mode)"
+    if recorded_alive "$PROCS_DIR/caddy.pid"; then
+        if [[ "$stored" != "$mode${port:+:$port}" ]]; then
+            fail 16 "the editor's door already runs as '${stored:-unknown}'; stop it first (remo ide HOST --stop), then run this again"
+        fi
+        return 0
+    fi
+    caddy="$(remo_ide_caddy_bin)" || fail 14 "Caddy is not available on this host"
+    if [[ "$mode" == unix ]]; then
+        config="$REMO_IDE_ROOT/Caddyfile"
+        [[ -f "$config" ]] || fail 14 "the door's Caddy configuration is missing ($config); run the host's configure again"
+        rm -f "$DOOR_DIR/door.sock"
+    else
+        [[ "$port" =~ ^[1-9][0-9]{3,4}$ && "$port" -ge 1024 && "$port" -le 65535 ]] || fail 2 "ide open: --door tcp:PORT needs a port from 1024 to 65535"
+        # Something else took the port since the CLI chose it (a port the dev
+        # container publishes, say): never send the browser and its login there.
+        if door_listening tcp "$port"; then
+            fail 5 "port $port on 127.0.0.1 is already in use by another program; run remo ide again (without --port, or with a free port)"
+        fi
+        [[ -f "$REMO_IDE_ROOT/Caddyfile.loopback" ]] || fail 14 "this host has no loopback door configuration; run remo local setup again"
+        config="$PROCS_DIR/Caddyfile.run"
+        sed "s/__REMO_IDE_PORT__/$port/g" "$REMO_IDE_ROOT/Caddyfile.loopback" >"$config.tmp.$$" && mv -f "$config.tmp.$$" "$config"
+        chmod 0600 "$config"
+    fi
+    remo_ide_private_dir "$IDE_STATE/caddy" || exit 5
+    remo_detach env XDG_DATA_HOME="$IDE_STATE/caddy" XDG_CONFIG_HOME="$IDE_STATE/caddy" \
+        "$caddy" run --config "$config" --adapter caddyfile >>"$LOG_DIR/caddy.log" 2>&1 </dev/null &
+    record_pid "$!" "$PROCS_DIR/caddy.pid"
+    printf '%s\n' "$mode${port:+:$port}" >"$PROCS_DIR/door.mode"
+    wait_for 15 caddy_serving "$mode" "$port" || fail 5 "Caddy did not start the editor's door (see $LOG_DIR/caddy.log)"
+}
+
+# ---------------------------------------------------------------------------
+# open
+# ---------------------------------------------------------------------------
+
+# Fixed scripts that run INSIDE the container (never built from anything the
+# host or a person supplied; values arrive as arguments or `env` variables).
+#
+# image check: musl and glibc older than 2.28 cannot run code-server. Prints
+# the reason on stdout; the status says it: 0 fine, 12 not fine.
+IMAGE_CHECK='
+for l in /lib/ld-musl-*.so.1 /usr/lib/ld-musl-*.so.1; do [ -e "$l" ] && { echo "musl libc"; exit 12; }; done
+v=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed "s/^[^0-9]*//")
+[ -n "$v" ] || v=$(ldd --version 2>&1 | sed -n "1s/.* //p")
+case "$v" in
+  [0-9]*.[0-9]*) ;;
+  *) echo "unknown libc"; exit 12 ;;
+esac
+major=${v%%.*}; rest=${v#*.}; minor=${rest%%[!0-9]*}
+if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 28 ]; }; then echo "glibc $v"; exit 12; fi
+echo "glibc $v"; id -u'
+
+# The editor, in the container. It records its own pid (its tree is what the
+# supervisor ends), installs remo's extension from the file the host put in the
+# editor-data folder, and becomes code-server. $1 is the listener: a socket
+# path or host:port. The workspace is the exec's own working directory.
+EDITOR_RUN='
+d=/opt/remo-ide
+umask 077
+cs="$d/code-server/bin/code-server"
+[ -x "$cs" ] || exit 21
+mkdir -p "$d/data/user-data" "$d/data/extensions" "$d/data/config"
+printf "%s\n" "$$" >"$d/run/editor.pid"
+if [ -f "$d/data/remo-terminals.vsix" ]; then
+  "$cs" --user-data-dir "$d/data/user-data" --extensions-dir "$d/data/extensions" \
+    --install-extension "$d/data/remo-terminals.vsix" --force >"$d/data/install.log" 2>&1 || exit 22
+fi
+case "$1" in
+  /*) listen="--socket $1 --socket-mode 600" ;;
+  *) listen="--bind-addr $1" ;;
+esac
+shift
+export XDG_CONFIG_HOME="$d/data/config"
+# shellcheck disable=SC2086
+exec "$cs" --auth none $listen --disable-telemetry --disable-update-check \
+  --disable-proxy --disable-workspace-trust --idle-timeout-seconds "$1" \
+  --reconnection-grace-time 60 --user-data-dir "$d/data/user-data" \
+  --extensions-dir "$d/data/extensions" "$PWD"'
+
+# Remo's settings ($1) and, when $2 is "yes", the packed extension (stdin), put
+# in the editor-data folder from INSIDE the container: that folder is the
+# container's to write, so a host write there would follow any link the
+# container left in it.
+EDITOR_PREPARE='
+d=/opt/remo-ide/data
+umask 077
+mkdir -p "$d/user-data/Machine" "$d/user-data/User" "$d/extensions" "$d/config" || exit 1
+printf "%s\n" "$1" >"$d/user-data/Machine/settings.json.tmp" || exit 1
+mv -f "$d/user-data/Machine/settings.json.tmp" "$d/user-data/Machine/settings.json" || exit 1
+[ "$2" = yes ] || exit 0
+cat >"$d/remo-terminals.vsix.tmp" && mv -f "$d/remo-terminals.vsix.tmp" "$d/remo-terminals.vsix"'
+
+# The TCP relay the macOS bridge runs through the runtime's exec, with the
+# editor's own node (no other tool is needed in the image).
+RELAY='
+var n=require("net"),c=n.connect(+process.argv[1],"127.0.0.1");
+process.stdin.pipe(c);c.pipe(process.stdout);
+c.on("close",function(){process.exit(0)});c.on("error",function(){process.exit(1)});
+process.stdin.on("end",function(){c.end()});'
+
+# End the editor's process tree: the pid it recorded, its descendants (found
+# through /proc: slim images ship neither pkill nor ps), TERM first, KILL after
+# the grace period.
+EDITOR_KILL='
+p=$(cat /opt/remo-ide/run/editor.pid 2>/dev/null); [ -n "$p" ] || exit 0
+case "$p" in *[!0-9]*) exit 0 ;; esac
+t() { for d in /proc/[0-9]*; do pp=$(sed "s/.*) //" "$d/stat" 2>/dev/null | cut -d" " -f2); [ "$pp" = "$1" ] && t "${d#/proc/}"; done; echo "$1"; }
+ids=$(t "$p")
+alive() { for i in $ids; do s=$(sed "s/.*) //" "/proc/$i/stat" 2>/dev/null | cut -c1); [ -n "$s" ] && [ "$s" != Z ] && return 0; done; return 1; }
+for i in $ids; do kill -TERM "$i" 2>/dev/null; done
+n=0; while [ "$n" -lt "$1" ] && alive; do sleep 1; n=$((n + 1)); done
+if alive; then for i in $ids; do kill -KILL "$i" 2>/dev/null; done; fi
+rm -f /opt/remo-ide/run/editor.pid; exit 0'
+
+# Where the container finds remo-term: the read-only mount or the streamed
+# copy (the same two places as remo_container_term).
+TERM_DIR='
+for d in /opt/remo/$1 /tmp/remo-tools/$1; do [ -f "$d/remo-term" ] && [ -f "$d/VERSION" ] && { echo "$d"; exit 0; }; done; exit 9'
+
+# Exec a fixed script in the container: $1 the script, the rest its arguments.
+container_exec() {
+    local script="$1"
+    shift
+    "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$OPEN_DIR" sh -c "$script" remo-ide "$@"
+}
+
+OPEN_NAME=""
+OPEN_DIR=""
+OPEN_LABEL=""
+OPEN_DC=false
+OPEN_STARTED=false
+
+# On every exit of `open`: release its locks and its session registration and,
+# when it fails after bringing the container up, run the stop rule, so a
+# container remo started only for an editor that never served does not run on.
+open_cleanup() {
+    local rc=$? lock
+    trap - EXIT
+    for lock in "${OPEN_LOCKS[@]}"; do rm -rf "$lock"; done
+    OPEN_LOCKS=()
+    [[ -n "${REMO_SESS_DIR:-}" ]] && remo_sess_cleanup
+    if [[ "$rc" -ne 0 && "$OPEN_STARTED" == true ]]; then
+        remo_stop_rule_check "$OPEN_DIR" "$DEVCONTAINER_BIN" "$OPEN_NAME" >/dev/null 2>&1 || true
+        case "${REMO_STOP_MESSAGE:-}" in Warning:*) printf 'remo-ide: %s\n' "$REMO_STOP_MESSAGE" >&2 ;; esac
+    fi
+    exit "$rc"
+}
+
+# Bring the project's container up with the editor's mounts, once, the way a
+# session shell does: registered with the project's session records so the stop
+# rule cannot stop it from under us, and recorded as remo's own when remo
+# started it (so the stop rule can stop it again when the editor ends).
+open_container() {
+    local recreate="$1" was_running=unknown rebuild_flag="" creating=no mounted_rc=0
+    remo_prepare_runtime "$DEVCONTAINER_BIN" "$OPEN_DIR" || exit 5
+    if command -v docker >/dev/null 2>&1 && ! remo_timeout 10 docker info >/dev/null 2>&1; then
+        fail 17 "the container engine is not running; start it (Docker Desktop or OrbStack: open the app; Colima: colima start; Linux: sudo systemctl start docker), then run this again"
+    fi
+    remo_tools_release >/dev/null 2>&1 || fail 14 "remo's terminal tools are not installed on this host; run the host's configure again"
+    remo_sess_init "$OPEN_DIR"
+    remo_sess_lock 60 && remo_sess_register || fail 5 "could not register with this project's session records"
+    remo_container_state "$OPEN_DIR"
+    case "$REMO_CONTAINER_STATE" in
+        running) was_running=yes ;;
+        stopped | absent) was_running=no ;;
+    esac
+    if [[ "$REMO_CONTAINER_STATE" == unknown ]]; then
+        remo_sess_unlock
+        fail 5 "could not check the project's container"
+    fi
+    if [[ "$REMO_CONTAINER_STATE" != absent ]]; then
+        remo_ide_container_mounted "$OPEN_DIR" || mounted_rc=$?
+        if [[ "$mounted_rc" -eq 2 ]]; then
+            remo_sess_unlock
+            fail 5 "could not check the project's container for the editor's mounts"
+        elif [[ "$mounted_rc" -eq 1 ]]; then
+            if [[ "$recreate" != true ]]; then
+                remo_sess_unlock
+                fail 15 "the project's container was made without the editor's mounts; it must be recreated (this ends its terminals)"
+            fi
+            rebuild_flag="--remove-existing-container"
+        fi
+    fi
+    if [[ "$REMO_CONTAINER_STATE" == absent || -n "$rebuild_flag" ]]; then creating=yes; fi
+    remo_up_mounts "$DEVCONTAINER_BIN" "$OPEN_NAME" "$OPEN_DIR" "$creating" || { remo_sess_unlock; exit 5; }
+    # As a session shell: the lock is kept through a recreation only. Our
+    # registration is what keeps an exiting session from stopping the container;
+    # holding the lock through a long build would stall every other launch.
+    [[ -n "$rebuild_flag" ]] || remo_sess_unlock
+    OPEN_STARTED=true
+    # `up`'s output goes to the project's log, never into the reply: the CLI
+    # shows the reply's last words, not a build log.
+    printf '%s starting the dev container for %s\n' "$(remo_iso_now)" "$OPEN_NAME" >>"$LOG_DIR/$OPEN_LABEL.log"
+    # shellcheck disable=SC2086  # the extra args are a word list
+    if ! "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$OPEN_DIR" {{ devcontainer_up_extra_args | default('') }} $rebuild_flag "${REMO_UP_MOUNTS[@]}" >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1; then
+        remo_sess_unlock
+        fail 5 "$DEVCONTAINER_BIN up failed for $OPEN_NAME (see $LOG_DIR/$OPEN_LABEL.log)"
+    fi
+    if [[ "$was_running" == no ]] || { [[ -n "$rebuild_flag" ]] && [[ -f "$REMO_SESS_DIR/owner" ]]; }; then
+        remo_sess_container_records "$OPEN_DIR" >"$REMO_SESS_DIR/owner" 2>/dev/null || : >"$REMO_SESS_DIR/owner"
+    fi
+    remo_sess_unlock
+    # The editor's terminals need remo-term in the container.
+    if ! remo_container_tools_present "$DEVCONTAINER_BIN" "$OPEN_DIR"; then
+        remo_sess_lock 60 || fail 5 "could not lock the project to copy terminal tools"
+        remo_container_tools_present "$DEVCONTAINER_BIN" "$OPEN_DIR" || remo_container_tools_stream "$DEVCONTAINER_BIN" "$OPEN_DIR"
+        local rc=$?
+        remo_sess_unlock
+        [[ "$rc" -eq 0 ]] || fail 5 "could not copy remo's terminal tools into the container"
+    fi
+}
+
+# The editor must run as the remo user's uid (the door reaches a 0600 socket
+# of that uid) in an image code-server can run in.
+check_image() {
+    local out rc=0 uid
+    out="$(container_exec "$IMAGE_CHECK" 2>/dev/null)" || rc=$?
+    if [[ "$rc" -eq 12 ]]; then
+        fail 12 "this container's image cannot run the editor ($(printf '%s' "${out%%$'\n'*}" | tr -cd 'A-Za-z0-9. ')): code-server needs glibc 2.28 or later (Alpine and other musl images are not supported). Terminals over ssh are unaffected"
+    elif [[ "$rc" -ne 0 ]]; then
+        fail 5 "could not inspect the container's image"
+    fi
+    uid="${out##*$'\n'}"
+    [[ "$uid" =~ ^[0-9]{1,10}$ ]] || fail 5 "could not read the container user's uid"
+    if [[ "$uid" != "$(id -u)" ]]; then
+        fail 13 "the container's user has uid $uid but the remo user has uid $(id -u); the door reaches the editor's socket only as the same uid. Set the dev container's remoteUser to a user with uid $(id -u) (or leave updateRemoteUserUID at its default)"
+    fi
+}
+
+cmd_open() {
+    local name="" json=false door=unix mint=true recreate=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) need_value open --project "${2:-}"; name="$2"; shift 2 ;;
+            --door) need_value open --door "${2:-}"; door="$2"; shift 2 ;;
+            --no-mint) mint=false; shift ;;
+            --recreate) recreate=true; shift ;;
+            --json) json=true; shift ;;
+            *) fail 2 "ide open: unknown argument: $1" ;;
+        esac
+    done
+    $json || fail 2 "ide open: --json is required"
+    [[ -n "$name" ]] || fail 2 "ide open: --project NAME is required"
+    case "$door" in
+        unix) DOOR_MODE=unix ;;
+        tcp:*) DOOR_MODE=tcp; DOOR_PORT="${door#tcp:}"; [[ "$DOOR_PORT" =~ ^[1-9][0-9]{3,4}$ ]] || fail 2 "ide open: --door tcp:PORT needs a port number" ;;
+        *) fail 2 "ide open: --door must be unix or tcp:PORT" ;;
+    esac
+    resolve_project "$name"
+    OPEN_NAME="$name"
+    OPEN_DIR="$NAME_DIR"
+    OPEN_LABEL="$(remo_ide_label "$name")"
+    trap open_cleanup EXIT
+    remo_ide_installed || fail 14 "the browser editor is not installed on this host; run the host's configure again (remo configure, or remo local setup on this machine)"
+    remo_ide_enabled "$OPEN_DIR" || fail 10 "the editor is not enabled for $name: create $OPEN_DIR/$REMO_IDE_MARKER (touch '$OPEN_DIR/$REMO_IDE_MARKER')"
+    has_devcontainer "$OPEN_DIR" && OPEN_DC=true
+    if ! $OPEN_DC && [[ "$(uname -s)" == Darwin ]]; then
+        fail 14 "on macOS the editor runs only in the project's dev container (the code-server remo installs is a Linux build); add a dev container to $name"
+    fi
+    if $OPEN_DC && [[ "$DEVCONTAINER_BIN" != deacon ]]; then
+        fail 11 "this host runs the reference Dev Containers CLI ($DEVCONTAINER_BIN), which rejects the read-only mount the editor needs; use Deacon (--devcontainer-runtime deacon). Terminals are unaffected"
+    fi
+    # Socket paths have a hard length limit; say so before anything starts.
+    local sock_len
+    sock_len="$(printf '%s' "$DOOR_DIR/upstream/$OPEN_LABEL.sock" | wc -c | tr -d ' ')"
+    [[ "$sock_len" -lt 100 ]] || fail 5 "the door's socket path would be too long for a unix socket (${sock_len} characters): use a shorter home directory"
+    prepare_state || exit 5
+    remo_ide_project_dirs "$OPEN_LABEL" || exit 5
+
+    if $OPEN_DC; then
+        open_container "$recreate"
+        check_image
+    fi
+
+    # One `open` at a time starts the door, and one at a time a project's
+    # editor: two at once would start two Caddies (the second removing the
+    # first's socket, leaving it running where --stop never finds it) or two
+    # supervisors for one editor.
+    ide_lock "$PROCS_DIR/door.lock" 60 || fail 5 "another remo ide is starting the editor's door; try again"
+    start_helper
+    start_caddy "$DOOR_MODE" "$DOOR_PORT"
+    ide_unlock "$PROCS_DIR/door.lock"
+    door_cmd register --project "$name" --dir "$OPEN_DIR" >/dev/null || fail 5 "could not register the project with the door"
+
+    local epid="$PROCS_DIR/editors/$OPEN_LABEL"
+    ide_lock "$epid.lock" 120 || fail 5 "another remo ide is starting this project's editor; try again"
+    if ! recorded_alive "$epid"; then
+        rm -f "$epid" "$epid.ready" "$epid.failed"
+        remo_detach "$SELF" launch --project "$name" --dir "$OPEN_DIR" --label "$OPEN_LABEL" \
+            --container "$OPEN_DC" --door "$DOOR_MODE" >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1 </dev/null &
+        local spawned=$!
+        # Wait for the supervisor to say the editor is serving or has failed.
+        local waited=0
+        while [[ ! -f "$epid.ready" && ! -f "$epid.failed" ]]; do
+            kill -0 "$spawned" 2>/dev/null || [[ -f "$epid.ready" || -f "$epid.failed" ]] ||
+                fail 5 "the editor's launcher ended before the editor was serving (see $LOG_DIR/$OPEN_LABEL.log)"
+            sleep 0.2
+            waited=$((waited + 1))
+            [[ "$waited" -lt 450 ]] || fail 5 "the editor did not start within 90 seconds (see $LOG_DIR/$OPEN_LABEL.log)"
+        done
+        if [[ -f "$epid.failed" ]]; then
+            local why
+            why="$(head -c 200 "$epid.failed" | tr -cd 'A-Za-z0-9 .,:;()/_-')"
+            rm -f "$epid.failed"
+            fail 5 "the editor failed to start: ${why:-unknown reason} (see $LOG_DIR/$OPEN_LABEL.log)"
+        fi
+    fi
+    ide_unlock "$epid.lock"
+
+    local host_id secret="" reply
+    host_id="$(door_cmd host-id 2>/dev/null)" || fail 5 "the door has no host id"
+    if $mint; then
+        reply="$(door_cmd mint --project "$name" 2>/dev/null)" || fail 5 "the door could not issue a login link (see $LOG_DIR/door.log)"
+        secret="$(printf '%s' "$reply" | sed -n 's/.*"secret": "\([A-Za-z0-9_-]*\)".*/\1/p')"
+        [[ -n "$secret" ]] || fail 5 "the door's reply held no login secret"
+    fi
+    local socket_json=null port_json=null secret_json=null
+    [[ "$DOOR_MODE" == unix ]] && socket_json="\"$(remo_json_escape "$DOOR_DIR/door.sock")\""
+    [[ "$DOOR_MODE" == tcp ]] && port_json="$DOOR_PORT"
+    [[ -n "$secret" ]] && secret_json="\"$secret\""
+    printf '{"protocol_version":%d,"host_id":"%s","label":"%s","door_socket":%s,"door_port":%s,"editors":%d,"secret":%s}\n' \
+        "$PROTOCOL_VERSION" "$(remo_json_escape "$host_id")" "$OPEN_LABEL" "$socket_json" "$port_json" "$(count_editors)" "$secret_json"
+}
+
+# ---------------------------------------------------------------------------
+# launch: one editor's supervisor (FR-051)
+#
+# Runs detached. Starts the editor, moves its socket out of the folder the
+# container can write (FR-019), says "ready", waits, and when the editor ends
+# for any reason ends its whole process tree, removes its sockets and runs
+# spec 033's stop rule.
+# ---------------------------------------------------------------------------
+
+L_NAME="" L_DIR="" L_LABEL="" L_DC=false L_DOOR=unix
+L_CHILD="" L_BRIDGE=""
+L_PID_FILE=""
+
+# Remo's settings, not the project's (FR-023): the person's own settings and
+# extensions live beside them and persist.
+settings_json() {
+    cat <<'JSON'
+{
+  "terminal.integrated.defaultProfile.linux": "remo terminal",
+  "terminal.integrated.profiles.linux": {
+    "bash": null,
+    "zsh": null,
+    "fish": null,
+    "tmux": null,
+    "pwsh": null
+  },
+  "terminal.integrated.hideOnStartup": "whenEmpty",
+  "terminal.integrated.showExitAlert": false,
+  "terminal.integrated.enablePersistentSessions": false,
+  "chat.disableAIFeatures": true,
+  "telemetry.telemetryLevel": "off",
+  "extensions.autoCheckUpdates": false,
+  "extensions.autoUpdate": false,
+  "workbench.enableExperiments": false
+}
+JSON
+}
+
+# A host editor's data folder (no container can write it): settings and the
+# packed extension written by the host.
+write_settings() {
+    local data="$1" vsix="$2"
+    mkdir -p "$data/user-data/Machine" "$data/user-data/User" "$data/extensions" "$data/config" || return 1
+    chmod 0700 "$data/user-data" "$data/user-data/Machine" "$data/user-data/User" "$data/extensions" "$data/config" 2>/dev/null || true
+    settings_json >"$data/user-data/Machine/settings.json.tmp.$$" &&
+        mv -f "$data/user-data/Machine/settings.json.tmp.$$" "$data/user-data/Machine/settings.json" || return 1
+    if [[ -f "$vsix" ]]; then
+        cp "$vsix" "$data/remo-terminals.vsix.tmp.$$" && mv -f "$data/remo-terminals.vsix.tmp.$$" "$data/remo-terminals.vsix" &&
+            chmod 0600 "$data/remo-terminals.vsix"
+    fi
+}
+
+# Everything the supervisor leaves behind, removed (idempotent).
+launch_cleanup() {
+    trap - EXIT TERM INT HUP
+    local rc="${1:-0}"
+    if [[ -n "$L_BRIDGE" ]]; then
+        kill -TERM "$L_BRIDGE" 2>/dev/null || true
+    fi
+    if [[ "$L_DC" == true ]]; then
+        if remo_prepare_runtime "$DEVCONTAINER_BIN" "$L_DIR" 2>/dev/null; then
+            OPEN_DIR="$L_DIR"
+            remo_timeout 40 "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$L_DIR" sh -c "$EDITOR_KILL" remo-ide 10 >/dev/null 2>&1 || true
+        fi
+    elif [[ -n "$L_CHILD" ]]; then
+        kill_host_editor
+    fi
+    [[ -n "$L_CHILD" ]] && kill -TERM "$L_CHILD" 2>/dev/null || true
+    rm -f "$DOOR_DIR/upstream/$L_LABEL.sock" "$IDE_STATE/run/$L_LABEL/editor.sock" \
+        "$L_PID_FILE" "$L_PID_FILE.ready" 2>/dev/null || true
+    if [[ "$L_DC" == true ]]; then
+        remo_stop_rule_check "$L_DIR" "$DEVCONTAINER_BIN" "$L_NAME" || true
+        [[ -z "${REMO_STOP_MESSAGE:-}" ]] || echo "$REMO_STOP_MESSAGE"
+    fi
+    exit "$rc"
+}
+
+# Every descendant of PID (deepest first), through the process table: the
+# portable `ps -A -o pid=,ppid=` is all macOS and Linux share.
+descendants() {
+    local child
+    for child in $(LC_ALL=C ps -A -o pid=,ppid= 2>/dev/null | awk -v p="$1" '$2 == p { print $1 }'); do
+        descendants "$child"
+        printf '%s\n' "$child"
+    done
+}
+
+# A host editor's tree: the editor and everything it started, TERM first, KILL
+# after a short grace period. Never the supervisor's own process group: the
+# supervisor still has sockets to remove and the stop rule to run.
+kill_host_editor() {
+    local pids p n=0 alive
+    [[ -n "$L_CHILD" ]] || return 0
+    pids="$(descendants "$L_CHILD") $L_CHILD"
+    for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
+    while [[ "$n" -lt 20 ]]; do
+        alive=false
+        for p in $pids; do
+            kill -0 "$p" 2>/dev/null || continue
+            case "$(LC_ALL=C ps -o stat= -p "$p" 2>/dev/null | tr -d ' ')" in Z* | "") continue ;; esac
+            alive=true
+        done
+        $alive || return 0
+        sleep 0.1
+        n=$((n + 1))
+    done
+    for p in $pids; do kill -KILL "$p" 2>/dev/null || true; done
+}
+
+cmd_launch() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) L_NAME="$2"; shift 2 ;;
+            --dir) L_DIR="$2"; shift 2 ;;
+            --label) L_LABEL="$2"; shift 2 ;;
+            --container) L_DC="$2"; shift 2 ;;
+            --door) L_DOOR="$2"; shift 2 ;;
+            *) fail 2 "ide launch: unknown argument: $1" ;;
+        esac
+    done
+    [[ "$L_LABEL" =~ ^p[0-9a-f]{12}$ && -n "$L_NAME" && -d "$L_DIR" ]] || fail 2 "ide launch: bad arguments"
+    [[ "$L_LABEL" == "$(remo_ide_label "$L_NAME")" ]] || fail 2 "ide launch: the label is not the project's"
+    L_PID_FILE="$PROCS_DIR/editors/$L_LABEL"
+    record_pid "$$" "$L_PID_FILE"
+    trap 'launch_cleanup 0' TERM INT HUP
+    trap 'launch_cleanup $?' EXIT
+
+    local run="$IDE_STATE/run/$L_LABEL" data="$IDE_STATE/data/$L_LABEL" sock
+    sock="$run/editor.sock"
+    rm -f "$sock" "$DOOR_DIR/upstream/$L_LABEL.sock"
+    local vsix="$REMO_IDE_ROOT/extension/remo-terminals.vsix" has_vsix=yes
+    if [[ ! -f "$vsix" ]]; then
+        has_vsix=no
+        vsix=/dev/null
+        echo "remo-ide: the packed extension is missing ($REMO_IDE_ROOT/extension/remo-terminals.vsix); the terminal panel will not follow the session" >&2
+    fi
+
+    local term_json instance
+    instance="${REMO_INSTANCE:-$(hostname)}"
+    local listen="$CONTAINER_ROOT/run/editor.sock" bridge=false
+    if [[ "$L_DC" == true && "$(uname -s)" == Darwin ]]; then
+        # The engine's virtual machine cannot share a unix socket, whether the
+        # door is this machine's loopback port or the unix socket a remote
+        # workstation forwards: the editor listens on the container's own
+        # loopback, reached through exec.
+        listen="127.0.0.1:$CONTAINER_PORT"
+        bridge=true
+    fi
+
+    if [[ "$L_DC" == true ]]; then
+        remo_prepare_runtime "$DEVCONTAINER_BIN" "$L_DIR" || { echo "workspace is not trusted" >"$L_PID_FILE.failed"; exit 5; }
+        OPEN_DIR="$L_DIR"
+        container_exec "$EDITOR_PREPARE" "$(settings_json)" "$has_vsix" <"$vsix" >/dev/null 2>&1 ||
+            { echo "could not write the editor's settings" >"$L_PID_FILE.failed"; exit 5; }
+        local release termdir
+        release="$(remo_tools_release)" || { echo "remo's tools are missing" >"$L_PID_FILE.failed"; exit 5; }
+        termdir="$(container_exec "$TERM_DIR" "$release" 2>/dev/null)" || { echo "remo-term is not in the container" >"$L_PID_FILE.failed"; exit 5; }
+        local workspace
+        workspace="$("${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$L_DIR" pwd 2>/dev/null)" || workspace=""
+        [[ "$workspace" == /* && "$workspace" != *[[:cntrl:]]* ]] || { echo "could not find the workspace folder in the container" >"$L_PID_FILE.failed"; exit 5; }
+        [[ "$termdir" == /* && "$termdir" != *[[:cntrl:]]* ]] || { echo "bad remo-term location" >"$L_PID_FILE.failed"; exit 5; }
+        term_json="[\"sh\",\"$(remo_json_escape "$termdir/remo-term")\",\"--project\",\"$(remo_json_escape "$L_NAME")\",\"--dir\",\"$(remo_json_escape "$workspace")\"]"
+        # The editor is an exec session of the container (FR-050).
+        "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$L_DIR" \
+            env REMO_IDE_TERM="$term_json" REMO_INSTANCE="$instance" REMO_PROJECT="$L_NAME" \
+            sh -c "$EDITOR_RUN" remo-ide "$listen" "$IDLE_SECONDS" </dev/null &
+        L_CHILD=$!
+    else
+        local cs argv_prefix
+        write_settings "$data" "$vsix" || { echo "could not write the editor's settings" >"$L_PID_FILE.failed"; exit 5; }
+        cs="$(remo_ide_code_server_dir)" || { echo "code-server is not installed" >"$L_PID_FILE.failed"; exit 5; }
+        remo_host_term_argv "$L_NAME" "$L_DIR" || { echo "remo's terminal tools are missing on this host" >"$L_PID_FILE.failed"; exit 5; }
+        term_json="["
+        for argv_prefix in "${REMO_HT_ARGV[@]}"; do
+            [[ "$term_json" == "[" ]] || term_json+=","
+            term_json+="\"$(remo_json_escape "$argv_prefix")\""
+        done
+        term_json+="]"
+        if [[ -f "$data/remo-terminals.vsix" ]]; then
+            "$cs/bin/code-server" --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" \
+                --install-extension "$data/remo-terminals.vsix" --force >"$data/install.log" 2>&1 || { echo "the extension could not be installed" >"$L_PID_FILE.failed"; exit 5; }
+        fi
+        (
+            cd "$L_DIR" || exit 5
+            exec env REMO_IDE_TERM="$term_json" REMO_INSTANCE="$instance" REMO_PROJECT="$L_NAME" \
+                XDG_CONFIG_HOME="$data/config" \
+                "$cs/bin/code-server" --auth none --socket "$sock" --socket-mode 600 \
+                --disable-telemetry --disable-update-check --disable-proxy --disable-workspace-trust \
+                --idle-timeout-seconds "$IDLE_SECONDS" --reconnection-grace-time 60 \
+                --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" "$L_DIR"
+        ) </dev/null &
+        L_CHILD=$!
+    fi
+
+    if $bridge; then
+        # The editor's TCP port is inside the container; the bridge listens on
+        # the door's host-only folder and relays each connection through exec.
+        remo_ide_private_dir "$DOOR_DIR/upstream" || { echo "the door's folder is not private" >"$L_PID_FILE.failed"; exit 5; }
+        python3 "$IDE_BRIDGE" --socket "$DOOR_DIR/upstream/$L_LABEL.sock" -- \
+            "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$L_DIR" \
+            "$CONTAINER_ROOT/code-server/lib/node" -e "$RELAY" "$CONTAINER_PORT" &
+        L_BRIDGE=$!
+        wait_for 20 test -S "$DOOR_DIR/upstream/$L_LABEL.sock" || { echo "the exec bridge did not start" >"$L_PID_FILE.failed"; exit 5; }
+    else
+        # Wait for the editor's socket, then adopt it: renamed into the door's
+        # host-only folder after an lstat check (FR-019, research R3).
+        local waited=0
+        while [[ ! -S "$sock" ]]; do
+            if ! kill -0 "$L_CHILD" 2>/dev/null; then
+                echo "the editor exited before it was serving" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+            sleep 0.2
+            waited=$((waited + 1))
+            if [[ "$waited" -ge 300 ]]; then
+                echo "the editor did not open its socket within 60 seconds" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+        done
+        door_cmd adopt --project "$L_NAME" --socket "$sock" || { echo "the door refused the editor's socket" >"$L_PID_FILE.failed"; exit 5; }
+    fi
+    : >"$L_PID_FILE.ready"
+    echo "$(remo_iso_now) editor for $L_LABEL serving (door: $L_DOOR$($bridge && printf ', exec bridge'))"
+    local rc=0
+    wait "$L_CHILD" || rc=$?
+    echo "$(remo_iso_now) editor for $L_LABEL ended (status $rc)"
+    L_CHILD=""
+    exit 0
+}
+
+# ---------------------------------------------------------------------------
+# stop / logout / forget
+# ---------------------------------------------------------------------------
+
+# End the supervisor recorded in FILE (it ends its editor's tree, removes the
+# sockets and runs the stop rule) and wait for it. Succeeds when one ran.
+stop_recorded() {
+    local file="$1" pid waited=0
+    recorded_alive "$file" || { rm -f "$file" "$file.ready" "$file.failed"; return 1; }
+    pid="$(recorded_pid "$file")"
+    kill -TERM "$pid" 2>/dev/null || true
+    while recorded_alive "$file" && [[ "$waited" -lt 150 ]]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if recorded_alive "$file"; then
+        kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$file" "$file.ready" "$file.failed"
+    return 0
+}
+
+stop_process() {
+    local file="$1" pid waited=0
+    recorded_alive "$file" || { rm -f "$file"; return 1; }
+    pid="$(recorded_pid "$file")"
+    kill -TERM "$pid" 2>/dev/null || true
+    while recorded_alive "$file" && [[ "$waited" -lt 100 ]]; do
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+    recorded_alive "$file" && kill -KILL "$pid" 2>/dev/null
+    rm -f "$file"
+    return 0
+}
+
+cmd_stop() {
+    [[ "${1:-}" == --json ]] || fail 2 "ide stop: --json is required"
+    local f editors=0 door=false waited=0 alive pending=()
+    # Every supervisor at once, then one wait for all of them: each may take a
+    # while to end its editor and run the stop rule, and the CLI waits for this
+    # reply (providers/ide.py STOP_TIMEOUT_S).
+    for f in "$PROCS_DIR"/editors/p*; do
+        [[ -f "$f" && "${f##*/}" != *.* ]] || continue
+        if recorded_alive "$f"; then
+            kill -TERM "$(recorded_pid "$f")" 2>/dev/null || true
+            pending+=("$f")
+            editors=$((editors + 1))
+        else
+            rm -f "$f" "$f.ready" "$f.failed"
+        fi
+    done
+    while :; do
+        alive=false
+        for f in "${pending[@]}"; do recorded_alive "$f" && alive=true; done
+        $alive && [[ "$waited" -lt 150 ]] || break
+        sleep 1
+        waited=$((waited + 1))
+    done
+    for f in "${pending[@]}"; do
+        recorded_alive "$f" && kill -KILL "$(recorded_pid "$f")" 2>/dev/null
+        rm -f "$f" "$f.ready" "$f.failed"
+    done
+    stop_process "$PROCS_DIR/caddy.pid" && door=true
+    rm -f "$PROCS_DIR/door.mode" "$PROCS_DIR/Caddyfile.run" "$DOOR_DIR/door.sock"
+    stop_process "$PROCS_DIR/door.pid" && door=true
+    rm -f "$DOOR_DIR/auth.sock" "$DOOR_DIR/ctl.sock" "$DOOR_DIR"/upstream/p*.sock 2>/dev/null || true
+    printf '{"protocol_version":%d,"editors_stopped":%d,"door_stopped":%s}\n' "$PROTOCOL_VERSION" "$editors" "$door"
+}
+
+cmd_logout() {
+    [[ "${1:-}" == --json ]] || fail 2 "ide logout: --json is required"
+    remo_ide_installed || fail 14 "the browser editor is not installed on this host"
+    prepare_state || exit 5
+    door_cmd logout >/dev/null || fail 5 "the door could not log out (see $LOG_DIR/door.log)"
+    printf '{"protocol_version":%d,"logged_out":true}\n' "$PROTOCOL_VERSION"
+}
+
+# The project is going away: its editor, its registration and its two private
+# folders (never shared with another project).
+cmd_forget() {
+    local name=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --project) need_value forget --project "${2:-}"; name="$2"; shift 2 ;;
+            *) fail 2 "ide forget: unknown argument: $1" ;;
+        esac
+    done
+    [[ -n "$name" ]] || fail 2 "ide forget: --project NAME is required"
+    validate_project_name "$name" "ide" || exit 3
+    local label
+    label="$(remo_ide_label "$name")"
+    stop_recorded "$PROCS_DIR/editors/$label" || true
+    [[ -f "$IDE_DOOR" ]] && command -v python3 >/dev/null 2>&1 && door_cmd unregister --project "$name" >/dev/null 2>&1 || true
+    rm -rf "${IDE_STATE:?}/run/$label" "${IDE_STATE:?}/data/$label" "$LOG_DIR/$label.log"
+}
+
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
+case "${1:-}" in
+    list) shift; cmd_list "$@" ;;
+    status) shift; cmd_status "$@" ;;
+    enable) shift; cmd_enable "$@" ;;
+    open) shift; cmd_open "$@" ;;
+    stop) shift; cmd_stop "$@" ;;
+    logout) shift; cmd_logout "$@" ;;
+    forget) shift; cmd_forget "$@" ;;
+    launch) shift; prepare_state || exit 5; cmd_launch "$@" ;;
+    "")
+        echo "remo-ide: usage: remo-ide {list|status|enable|open|stop|logout} ..." >&2
+        exit 2
+        ;;
+    *)
+        echo "remo-ide: unsupported subcommand: $1" >&2
+        exit 4
+        ;;
+esac

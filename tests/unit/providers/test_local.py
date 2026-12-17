@@ -50,6 +50,7 @@ def _full(toolbox: Path, *, docker_ok: bool = True) -> None:
     for tool in ("git", "fzf", "deacon", "gh"):
         _shim(toolbox, tool, "exit 0")
     _shim(toolbox, "tmux", 'echo "tmux 3.8"')
+    _shim(toolbox, "caddy", 'echo "v2.11.9 h1:abc"')
     _shim(toolbox, "docker", "exit 0" if docker_ok else "exit 1")
 
 
@@ -151,6 +152,43 @@ class TestCheckPrerequisites:
         assert gh.status == "missing" and not gh.required
         assert local.missing_required(results) == []
 
+    def test_caddy_is_optional_and_versioned(self, toolbox):
+        _full(toolbox)
+        row = _by_name(local.check_prerequisites())["caddy >= 2.11"]
+        assert row.status == "present" and not row.required
+        assert "2.11" in row.detail
+
+    def test_missing_caddy_is_optional(self, toolbox):
+        _full(toolbox)
+        (toolbox / "caddy").unlink()
+        results = local.check_prerequisites()
+        row = _by_name(results)["caddy >= 2.11"]
+        assert row.status == "missing" and not row.required
+        assert row.install_hint
+        assert local.missing_required(results) == []
+
+    def test_an_older_caddy_counts_as_missing(self, toolbox):
+        _full(toolbox)
+        _shim(toolbox, "caddy", 'echo "v2.10.0 h1:abc"')
+        row = _by_name(local.check_prerequisites())["caddy >= 2.11"]
+        assert row.status == "missing" and "2.10" in row.detail and "2.11" in row.detail
+
+    def test_a_caddy_that_does_not_report_a_version_counts_as_missing(self, toolbox):
+        _full(toolbox)
+        _shim(toolbox, "caddy", "echo nonsense; exit 0")
+        row = _by_name(local.check_prerequisites())["caddy >= 2.11"]
+        assert row.status == "missing" and "version" in row.detail
+
+    def test_detect_caddy(self, toolbox):
+        assert local.detect_caddy() is None  # absent
+        _shim(toolbox, "caddy", 'echo "v2.10.3 h1:x"')
+        assert local.detect_caddy() is None  # too old
+        _shim(toolbox, "caddy", "exit 1")
+        assert local.detect_caddy() is None  # not answering
+        _shim(toolbox, "caddy", 'echo "v2.11.9 h1:x"')
+        found = local.detect_caddy()
+        assert found is not None and found[0] == str(toolbox / "caddy") and found[1] == "2.11"
+
     @pytest.mark.parametrize(
         "os_release,expected",
         [
@@ -203,6 +241,7 @@ def ready(mocker, home):
     mocker.patch.object(local, "find_bash", return_value=("/b/bash", "5.2"))
     mocker.patch.object(local, "detect_devcontainer_runtime", return_value=("deacon", "/b/deacon"))
     mocker.patch.object(local, "detect_tmux", return_value=("/b/tmux", "3.8"))
+    mocker.patch.object(local, "detect_caddy", return_value=("/b/caddy", "2.11"))
     return mocker.patch.object(local, "run_playbook", return_value=0)
 
 
@@ -226,6 +265,12 @@ class TestSetup:
         assert extra["remo_bash_path"] == "/b/bash"
         assert extra["devcontainer_runtime"] == "deacon"
         assert extra["remo_local_tmux"] == "/b/tmux"  # recorded as REMO_TMUX by the play
+        assert extra["remo_local_caddy"] == "/b/caddy"  # recorded as REMO_CADDY by the play
+
+    def test_without_caddy_the_play_gets_no_caddy_var(self, ready, mocker):
+        mocker.patch.object(local, "detect_caddy", return_value=None)
+        local.setup()
+        assert "remo_local_caddy" not in _play_vars(ready.call_args.args[1])
 
     def test_a_projects_dir_with_spaces_reaches_the_play_whole(self, ready, tmp_path):
         # key=value extra vars split at the first space; the JSON form does not.
@@ -322,11 +367,15 @@ class TestSetup:
             return_value=[
                 local.Prerequisite("container engine", True, "not_running", "stopped", ""),
                 local.Prerequisite("gh", False, "missing", "no", "brew install gh"),
+                local.Prerequisite(
+                    "caddy >= 2.11", False, "missing", "not found on PATH", "brew install caddy"
+                ),
             ],
         )
         local.setup()
         err = capsys.readouterr().err  # warnings are diagnostics (stderr, #220)
         assert "container engine: stopped" in err and "gh not found" in err
+        assert "caddy >= 2.11" in err and "`remo ide` is unavailable" in err
 
 
 class TestProjectVerbs:

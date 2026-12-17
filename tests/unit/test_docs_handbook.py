@@ -63,9 +63,12 @@ def test_every_topic_links_somewhere(topic: str) -> None:
     assert "](" in body, f"'{topic}' must link to its authoritative section"
 
 
-def test_the_ide_topic_does_not_claim_an_ide() -> None:
+def test_the_ide_topic_describes_the_shipped_boundary() -> None:
     body = _sections(HANDBOOK.read_text(encoding="utf-8"))["IDE network boundary"]
-    assert "No browser IDE is available yet" in body
+    assert "remo ide" in body and "No browser IDE is available yet" not in body
+    # What the boundary rests on must be stated, not implied.
+    for phrase in ("unix socket", "AllowStreamLocalForwarding", "single-use", "--logout"):
+        assert phrase in body, f"the IDE boundary must mention {phrase!r}"
 
 
 @pytest.mark.parametrize("page", CHECKED_PAGES)
