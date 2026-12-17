@@ -16,8 +16,8 @@ ide_digest_placeholder: "IDE-DIGEST-NOT-SET-SEE-TASKS-T040"
 
 # The SHA-256 of each release asset, computed from the downloaded file.
 # Caddy's were matched against upstream's published caddy_2.11.9_checksums.txt.
-# code-server's have NOT yet been compared with GitHub's per-asset digest:
-# that comparison is the owner's, before merge (tasks.md T040).
+# code-server's were matched against GitHub's per-asset digests on the
+# v4.150.0 release page (owner check, 2026-12-17; tasks.md T040).
 ide_sha256:
   code-server:
     "4.150.0":

@@ -65,7 +65,7 @@ login link (FR-010 to FR-019); contract [door.md](contracts/door.md).
 
 ## Phase 6: Slice 2 — `remo ide` (#335)
 
-- [X] T040 Commit the SHA-256 pins of code-server 4.150.0 and Caddy 2.11.9 for x86_64 and aarch64 (#334). Caddy's match the publisher's checksums file. **Caveat: code-server's two pins have NOT been compared with GitHub's per-asset digests; the owner does that before merge** ([evidence](evidence.md)).
+- [X] T040 Commit the SHA-256 pins of code-server 4.150.0 and Caddy 2.11.9 for x86_64 and aarch64 (#334). Caddy's match the publisher's checksums file. code-server's two pins match GitHub's per-asset digests (owner check, 2026-12-17) ([evidence](evidence.md)).
 - [X] T041 [US1] [US6] `remo-host ide ...` and the `ide` capability, through `remo_prepare_runtime`.
   - [X] T041a `capabilities` gains `ide` and the six `ide.*` operations only when code-server, Caddy, the door helper and python3 are installed (`remo_ide_installed`); `models/capability.py` reads it.
   - [X] T041b `remo-host ide {list,status,enable,open,stop,logout}` dispatch to `remo-ide`; exit 4 for an unknown verb or a missing `remo-ide`, 2 for none.

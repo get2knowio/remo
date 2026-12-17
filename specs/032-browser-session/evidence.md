@@ -8,15 +8,14 @@ checks T049 and T064 in [tasks.md](tasks.md).
 
 | Artifact | Architecture | SHA-256 | Compared with the publisher |
 |---|---|---|---|
-| code-server 4.150.0 | x86_64 | `d3f85e164e984c41c763fe15583a3c12644849fa353f10a04c48e96a5a4ff210` | **NOT DONE** |
-| code-server 4.150.0 | aarch64 | `be3c30e6e4269081324c52347035f1cb50a9f2f7ff22ede7fe5a20a9a8894b59` | **NOT DONE** |
+| code-server 4.150.0 | x86_64 | `d3f85e164e984c41c763fe15583a3c12644849fa353f10a04c48e96a5a4ff210` | matched GitHub's per-asset digest on the release page (owner check, 2026-12-17) |
+| code-server 4.150.0 | aarch64 | `be3c30e6e4269081324c52347035f1cb50a9f2f7ff22ede7fe5a20a9a8894b59` | matched GitHub's per-asset digest on the release page (owner check, 2026-12-17) |
 | Caddy 2.11.9 | x86_64 | `5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb` | matched the checksums file published with the release (SHA-512 file, verified) |
 | Caddy 2.11.9 | aarch64 | `5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165` | matched the checksums file published with the release (SHA-512 file, verified) |
 
-The code-server digests were computed from the downloaded release assets but
-have **not** been compared with the per-asset digest GitHub shows for the
-release. The owner does that comparison before merge; until then these two
-values rest on the download alone. The pins live in
+The code-server digests were computed from the downloaded release assets and
+then matched by the owner, on 2026-12-17, against the per-asset digest GitHub
+shows on the v4.150.0 release page. The pins live in
 `ansible/roles/ide/defaults/main.yml`; the install verifies SHA-256 before
 unpacking and refuses a placeholder.
 
@@ -38,6 +37,5 @@ unpacking and refuses a placeholder.
   real browser, on a Hetzner, EC2, Incus or Proxmox host (T049).
 - A local host on Linux and on macOS (T064). The macOS path (host-side relay
   into the container's loopback) has never executed on a Mac.
-- Comparison of the code-server digests with the publisher's (above).
 - A sshd with `AllowStreamLocalForwarding` disabled: the refusal path is tested
   against a stub, not a real server.
