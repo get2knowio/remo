@@ -130,9 +130,11 @@ case "$*" in
         exit 0 ;;
 esac
 ( IFS=$'\t'; echo "$name	$*" >> "$SHIM_LOG" )
+# inject first: a plugin inject names a wheel under the installer's
+# remo-install.XXXXXX workdir, so `*install*` would otherwise swallow it.
 case "$*" in
-    *install*) [ -n "${{SHIM_{upper}_FAIL:-}}" ] && exit 1 ;;
     inject*) [ -n "${{SHIM_{upper}_FAIL_INJECT:-}}" ] && exit 1 ;;
+    *install*) [ -n "${{SHIM_{upper}_FAIL:-}}" ] && exit 1 ;;
 esac
 exit 0
 """
