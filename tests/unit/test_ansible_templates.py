@@ -1525,6 +1525,7 @@ BASH_SCRIPT_TEMPLATES = [
     "project-launch.sh.j2",
     "devshell.sh.j2",
     "remo-session-shell.sh.j2",
+    "remo-ide.sh.j2",
 ]
 
 

@@ -415,6 +415,67 @@ option, encoded below.
 - Q: How long does the editor wait with no browser connected before it
   stops? → A: 30 minutes (code-server's idle timeout, 1800 seconds). (FR-052)
 
+### Session 2026-12-17 (reconciliation for slices 2 and 3)
+
+Editorial only: no requirement changes force. Anchors the tasks and contracts
+rely on were re-read against `main` at `307cfda` (specs 035 to 041 landed since
+slice 1). The anchors held: `remo_prepare_runtime` (035) still gates every
+host-side run of workspace content; `core/output.confirm(yes_flag=)` declines
+on end of input and `tests/unit/test_confirm_audit.py` pins every call site
+(039), so `remo ide` has exactly one pinned site; `--json` prints one document
+and warnings go to stderr (039); loopback-only forwards and the SSH argv
+builder (`build_ssh_base_cmd`, `TUNNEL_BIND_ADDRESS`) are shared with `remo
+shell -L` (037); `capabilities` stays protocol 1 and additive (033, 041); the
+support matrix and the docs tests (040) now require an honest row and a link
+check; `projects move` (041) retires a source folder with its own host verbs.
+
+**Drift found, and how it was settled**
+
+- The `ide` key and six `ide.*` operations are added to `capabilities`, only
+  when everything the editor needs is installed on the host. Three additive
+  host verbs beyond the contract (`ide.list`, `ide.status`, `ide.enable`)
+  carry the per-project enablement prompt; protocol stays 1.
+- The Caddyfile is rendered by Ansible (`Caddyfile`, and `Caddyfile.loopback`
+  for local hosts, whose port is substituted by the launcher), not by the
+  launcher as the data model said.
+- Local hosts detect Caddy (`caddy >= 2.11`, recorded as `REMO_CADDY` in
+  `local.env`); remo never installs it (FR-062). Without it the editor is
+  unavailable there and nothing else changes.
+- `remo ide HOST --stop` and `--logout` skip the pre-connect steps that would
+  start a stopped instance.
+- FR-002's upgrade offer reuses `_run_tools_upgrade`; the rest of `remo
+  shell`'s pre-connect block is not literally shared (follow-up #372).
+- `projects delete` calls `remo-ide forget`; `projects move` retire does not
+  yet (follow-up #371).
+
+**Rulings** (questions the spec and contracts left open; each takes the most
+conservative option consistent with the security requirements)
+
+1. **Architectural: macOS local hosts.** The editor listens on the container's
+   own loopback (`127.0.0.1:38517`) and a host-side relay (`remo_ide_bridge.py`,
+   a unix socket in the door's host-only `upstream/` folder that runs the
+   runtime's `exec` against a fixed command) connects the door to it. A
+   published container port, as the open question OQ-2 phrased it, would let
+   anything on the machine reach an editor started with authentication off,
+   bypassing the door. Not verified on a Mac (T064).
+2. **One door mode per host**: unix socket (remote) or loopback TCP (local),
+   never both; a mismatch is refused (open exit status 16).
+3. **Enablement** is the `.remo-ide` marker, created by the host's `enable`
+   only after the person confirms in the CLI (and added to `.git/info/exclude`).
+   Existing containers are recreated only with `--recreate`, with consent.
+4. **State folders** under `~/.local/state/remo` must be mode 0700 owned by the
+   user; a looser parent is refused with the fix in the message, which also
+   blocks creating a terminal for a marked project until fixed.
+5. **Delivery of the terminal extension** is the editor-data folder (offline
+   vsix); the editor is a runtime `exec` session, so it is not a container
+   entrypoint and the engine socket is never mounted.
+6. **No `--json` on `remo ide`**: it is a foreground command; its machine
+   surface is the host protocol.
+7. **Known limitation**: a SIGKILL of the host supervisor leaves the editor
+   running until its idle timeout (#373).
+8. **Pins**: the code-server digests are committed but not yet compared with
+   the publisher's; the owner does that before merge ([evidence](evidence.md)).
+
 ## Open Questions for the Owner
 
 The spec is written with each recommendation in place; `/speckit-clarify`

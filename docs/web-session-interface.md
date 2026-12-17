@@ -4,8 +4,8 @@
 > `remo-web` image and the `frontend/` it serves) is frozen: it gets no new features, only fixes for
 > security problems and breakage. Until it is removed it keeps working as documented below. In the
 > meantime, use `remo shell` over ssh; for remote sessions from a phone, see the Claude remote control
-> recipe in the [README](../README.md#jump-straight-to-a-project). A browser IDE inside each project's
-> Dev Container is planned (a `remo ide` command does not exist yet).
+> recipe in the [README](../README.md#jump-straight-to-a-project). For a browser editor inside each
+> project's Dev Container, use [`remo ide`](../README.md#browser-editor).
 
 **Web console removal policy.** The web console will not be removed before the release after the one that ships a working browser IDE for every kind of host remo supports, and only after a check that nothing else depends on it; at least one release announces the removal in the changelog first.
 

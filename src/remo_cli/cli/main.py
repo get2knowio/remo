@@ -303,6 +303,7 @@ def _register_commands() -> None:
     from remo_cli.cli.inventory import list_command  # noqa: F811
     from remo_cli.cli.doctor import doctor  # noqa: F811
     from remo_cli.cli.jobs import jobs  # noqa: F811
+    from remo_cli.cli.ide import ide  # noqa: F811
     from remo_cli.cli.web import web  # noqa: F811
     from remo_cli.cli.connector import connector  # noqa: F811
     from remo_cli.cli.plugins import providers  # noqa: F811
@@ -319,6 +320,7 @@ def _register_commands() -> None:
     cli.add_command(projects)
     cli.add_command(list_command)
     cli.add_command(jobs)
+    cli.add_command(ide)
     cli.add_command(doctor)
     # Built-ins first, then `remo.providers` entry-point plugins in name
     # order (027) — all_descriptors() already returns them in that order.

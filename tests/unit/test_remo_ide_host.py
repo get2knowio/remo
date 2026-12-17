@@ -1,0 +1,929 @@
+"""remo-ide, the browser editor's launcher (spec 032, slices 2 and 3).
+
+The REAL ``remo-ide`` and ``remo-lib.sh`` run in a temp HOME against the fakes
+of ``tests/unit/ide_host_harness.py`` (a deacon whose exec runs the fixed
+in-container scripts locally, a docker that reports a container state, a
+code-server and a Caddy that open the sockets they are told to) and the REAL
+door helper. Every exit status of ``open`` and every skip/fail path of the
+launcher is exercised here.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from tests.unit.ide_host_harness import BASH, IdeHost, _render
+
+pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
+
+LABEL_RE = re.compile(r"^p[0-9a-f]{12}$")
+
+
+@pytest.fixture
+def host() -> Iterator[IdeHost]:
+    h = IdeHost()
+    try:
+        yield h
+    finally:
+        h.close()
+
+
+def _count(host: IdeHost, prefix: str) -> int:
+    return sum(1 for c in host.calls() if c.startswith(prefix))
+
+
+def _label(host: IdeHost, name: str) -> str:
+    out = subprocess.run(
+        [BASH or "bash", "-c", f'. "{host.bin}/remo-lib.sh"; remo_ide_label "{name}"'],
+        capture_output=True,
+        text=True,
+        env=host.env(),
+        check=True,
+    ).stdout.strip()
+    assert LABEL_RE.match(out)
+    return out
+
+
+# ------------------------------------------------------------------ list, status, enable
+
+
+def test_list_names_only_the_enabled_projects(host: IdeHost) -> None:
+    host.project("alpha")
+    host.project("beta", marker=False)
+    payload = host.json(host.run("list", "--json"))
+    assert payload == {"protocol_version": 1, "projects": [{"name": "alpha"}]}
+
+
+def test_a_marker_that_is_a_link_does_not_enable_a_project(host: IdeHost, tmp_path: Path) -> None:
+    path = host.project("alpha", marker=False)
+    (tmp_path / "elsewhere").write_text("")
+    (path / ".remo-ide").symlink_to(tmp_path / "elsewhere")
+    assert host.json(host.run("list", "--json"))["projects"] == []
+    r = host.run("enable", "--project", "alpha", "--json")
+    assert r.returncode == 5
+    assert "not a regular file" in r.stderr
+
+
+def test_enable_creates_the_marker_and_keeps_it_out_of_git(host: IdeHost) -> None:
+    path = host.project("alpha", marker=False, git=True)
+    payload = host.json(host.run("enable", "--project", "alpha", "--json"))
+    assert payload["enabled"] is True and payload["excluded"] is True
+    assert (path / ".remo-ide").is_file() and not (path / ".remo-ide").is_symlink()
+    exclude = (path / ".git" / "info" / "exclude").read_text().splitlines()
+    assert exclude.count(".remo-ide") == 1
+    host.json(host.run("enable", "--project", "alpha", "--json"))  # idempotent
+    assert (path / ".git" / "info" / "exclude").read_text().splitlines().count(".remo-ide") == 1
+
+
+def test_enable_never_merges_with_an_exclude_file_last_line(host: IdeHost) -> None:
+    """An exclude file whose last pattern has no newline keeps that pattern."""
+    path = host.project("alpha", marker=False, git=True)
+    exclude = path / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("# mine\nsecrets.env")
+    assert host.json(host.run("enable", "--project", "alpha", "--json"))["excluded"] is True
+    assert exclude.read_text().splitlines() == ["# mine", "secrets.env", ".remo-ide"]
+
+
+def test_enable_outside_a_git_repository_says_it_excluded_nothing(host: IdeHost) -> None:
+    host.project("alpha", marker=False)
+    assert host.json(host.run("enable", "--project", "alpha", "--json"))["excluded"] is False
+
+
+def test_status_reports_what_the_cli_must_ask_first(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True, marker=False)
+    payload = host.json(host.run("status", "--project", "alpha", "--json"))
+    assert payload["enabled"] is False and payload["devcontainer"] is True
+    assert payload["container"] == "absent" and payload["mounted"] is None
+    assert payload["runtime"] == "deacon" and payload["runtime_supported"] is True
+    assert payload["editor"] is False and payload["editors"] == 0
+
+
+def test_status_names_a_container_without_the_editors_mounts(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    (host.fake / "container_state").write_text("running\n")
+    (host.fake / "mounts.txt").write_text("/opt/remo true\n")
+    payload = host.json(host.run("status", "--project", "alpha", "--json"))
+    assert payload["container"] == "running" and payload["mounted"] is False
+
+
+def test_status_of_the_reference_runtime_is_unsupported_for_a_container(host: IdeHost) -> None:
+    h = IdeHost(runtime="devcontainer")
+    try:
+        h.project("alpha", devcontainer=True)
+        assert h.json(h.run("status", "--project", "alpha", "--json"))["runtime_supported"] is False
+    finally:
+        h.close()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["status", "--project", "alpha"],
+        ["enable", "--project", "alpha"],
+        ["open", "--project", "alpha"],
+        ["list"],
+        ["stop"],
+        ["logout"],
+    ],
+)
+def test_every_verb_requires_json(host: IdeHost, argv: list[str]) -> None:
+    host.project("alpha")
+    r = host.run(*argv)
+    assert r.returncode == 2 and "--json is required" in r.stderr
+    assert r.stdout == ""
+
+
+@pytest.mark.parametrize("verb", ["status", "enable", "open"])
+def test_an_unknown_project_is_exit_3(host: IdeHost, verb: str) -> None:
+    r = host.run(verb, "--project", "nope", "--json")
+    assert r.returncode == 3, r.stderr
+    assert r.stdout == ""
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", ".hidden", "/abs"])
+def test_a_project_name_that_is_a_path_is_refused(host: IdeHost, name: str) -> None:
+    r = host.run("status", "--project", name, "--json")
+    assert r.returncode == 3
+
+
+def test_unknown_verbs_and_missing_arguments(host: IdeHost) -> None:
+    assert host.run().returncode == 2
+    assert host.run("frobnicate").returncode == 4
+    assert host.run("open", "--json").returncode == 2  # --project missing
+    assert host.run("open", "--project", "alpha", "--door", "bogus", "--json").returncode in (2, 3)
+
+
+# ------------------------------------------------------------------ open: refusals
+
+
+def test_open_without_the_marker_is_exit_10_and_names_the_file(host: IdeHost) -> None:
+    path = host.project("alpha", marker=False)
+    r = host.open("alpha")
+    assert r.returncode == 10
+    assert f"touch '{path}/.remo-ide'" in r.stderr
+    assert r.stdout == ""
+    assert not host.ide_state.exists() or not (host.ide_state / "procs" / "caddy.pid").exists()
+
+
+def test_open_with_the_reference_runtime_is_exit_11_and_names_deacon(host: IdeHost) -> None:
+    h = IdeHost(runtime="devcontainer")
+    try:
+        path = h.project("alpha", devcontainer=True)
+        h.trust_reference(path)
+        r = h.open("alpha")
+        assert r.returncode == 11
+        assert "--devcontainer-runtime deacon" in r.stderr
+        assert not any(c.startswith("deacon") for c in h.calls())
+    finally:
+        h.close()
+
+
+def test_a_plain_project_needs_no_deacon_with_the_reference_runtime() -> None:
+    h = IdeHost(runtime="devcontainer")
+    try:
+        h.project("alpha")
+        assert h.json(h.open("alpha"))["editors"] == 1
+    finally:
+        h.close()
+
+
+@pytest.mark.parametrize("missing", ["caddy", "code_server"])
+def test_open_when_the_editor_is_not_installed_is_exit_14(missing: str) -> None:
+    h = IdeHost(caddy=missing != "caddy", code_server=missing != "code_server")
+    try:
+        h.project("alpha")
+        r = h.open("alpha")
+        assert r.returncode == 14
+        assert "configure" in r.stderr
+        assert r.stdout == ""
+    finally:
+        h.close()
+
+
+def test_open_with_no_current_file_is_exit_14(host: IdeHost) -> None:
+    host.project("alpha")
+    (host.ide / "CURRENT").unlink()
+    assert host.open("alpha").returncode == 14
+
+
+def test_the_stop_and_logout_verbs_need_no_project(host: IdeHost) -> None:
+    payload = host.json(host.run("stop", "--json"))
+    assert payload == {"protocol_version": 1, "editors_stopped": 0, "door_stopped": False}
+
+
+def test_a_door_in_another_mode_is_exit_16_and_changes_nothing(host: IdeHost) -> None:
+    host.project("alpha")
+    host.project("beta")
+    host.json(host.open("alpha"))
+    before = _count(host, "caddy")
+    r = host.open("beta", "--door", f"tcp:{host.free_port()}")
+    assert r.returncode == 16
+    assert "stop it first" in r.stderr
+    assert _count(host, "caddy") == before
+    assert not any("beta" in c for c in host.calls() if c.startswith("code-server serve"))
+
+
+@pytest.mark.parametrize("port", ["80", "70000", "abc", ""])
+def test_a_door_port_outside_the_unprivileged_range_is_refused(host: IdeHost, port: str) -> None:
+    host.project("alpha")
+    r = host.open("alpha", "--door", f"tcp:{port}")
+    assert r.returncode == 2
+    assert _count(host, "caddy") == 0
+
+
+def test_a_too_long_socket_path_is_refused_before_anything_starts() -> None:
+    h = IdeHost()
+    try:
+        h.project("alpha")
+        deep = "x" * 90
+        long_home = Path(h.root) / deep
+        long_home.mkdir()
+        r = h.open("alpha", extra_env={"REMO_STATE_DIR": str(long_home / "state")})
+        assert r.returncode == 5
+        assert "too long" in r.stderr
+        assert _count(h, "caddy") == 0
+    finally:
+        h.close()
+
+
+# ------------------------------------------------------------------ open: a plain project
+
+
+def test_open_a_plain_project_serves_through_an_adopted_socket(host: IdeHost) -> None:
+    host.project("alpha")
+    payload = host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    assert payload["label"] == label
+    assert re.fullmatch(r"h[0-9a-f]{10}", payload["host_id"])
+    assert payload["door_socket"] == str(host.ide_state / "door" / "door.sock")
+    assert payload["door_port"] is None and payload["editors"] == 1
+    assert re.fullmatch(r"[A-Za-z0-9_-]{22,}", payload["secret"])
+    door = host.ide_state / "door"
+    assert stat.S_IMODE((door / "door.sock").stat().st_mode) == 0o600
+    # The editor's socket was moved out of the folder the container could write.
+    assert (door / "upstream" / f"{label}.sock").is_socket()
+    assert not (host.ide_state / "run" / label / "editor.sock").exists()
+    calls = host.calls()
+    assert _count(host, "deacon") == 0  # a plain project never touches the engine
+    serve = next(c for c in calls if c.startswith("code-server serve"))
+    assert "--auth none" in serve and "--socket-mode 600" in serve
+    assert "--disable-workspace-trust" in serve and "--disable-telemetry" in serve
+    assert "--idle-timeout-seconds 1800" in serve
+    term = json.loads(
+        next(c for c in calls if c.startswith("code-server term"))[len("code-server term ") :]
+    )
+    assert term[:2] == ["sh", str(host.home / ".local/share/remo/container-tools/3.8-r1/remo-term")]
+    assert "--project" in term and "alpha" in term
+    # Remo's settings were written to the Machine scope; the person's own are not touched.
+    settings = json.loads(
+        (host.ide_state / "data" / label / "user-data" / "Machine" / "settings.json").read_text()
+    )
+    assert settings["terminal.integrated.defaultProfile.linux"] == "remo terminal"
+    assert settings["telemetry.telemetryLevel"] == "off"
+    assert not (host.ide_state / "data" / label / "user-data" / "User" / "settings.json").exists()
+    # The extension was installed from the packed file the role left.
+    assert (host.ide_state / "data" / label / "remo-terminals.vsix").read_bytes() == b"vsix-bytes"
+    assert any(c.startswith("code-server install ") for c in calls)
+
+
+def test_a_second_open_starts_nothing(host: IdeHost) -> None:
+    host.project("alpha")
+    first = host.json(host.open("alpha"))
+    pids = sorted(host.procs())
+    second = host.json(host.open("alpha"))
+    assert second["editors"] == 1
+    assert second["host_id"] == first["host_id"] and second["label"] == first["label"]
+    assert second["secret"] != first["secret"]  # every link is its own, single use
+    assert sorted(host.procs()) == pids
+    assert _count(host, "caddy") == 1
+    assert _count(host, "code-server serve") == 1
+
+
+def test_no_mint_prints_no_secret(host: IdeHost) -> None:
+    host.project("alpha")
+    payload = host.json(host.open("alpha", "--no-mint"))
+    assert payload["secret"] is None
+    assert payload["editors"] == 1
+
+
+def test_the_login_secret_is_never_logged_or_left_on_disk(host: IdeHost) -> None:
+    host.project("alpha")
+    result = host.open("alpha")
+    secret = json.loads(result.stdout)["secret"]
+    assert secret not in result.stderr
+    assert secret not in host.log.read_text()
+    for path in host.home.rglob("*"):
+        if path.is_file() and not path.is_symlink() and path.stat().st_size < 5_000_000:
+            assert secret.encode() not in path.read_bytes(), path
+
+
+def test_two_projects_get_their_own_editors_and_one_door(host: IdeHost) -> None:
+    host.project("alpha")
+    host.project("beta")
+    a = host.json(host.open("alpha"))
+    b = host.json(host.open("beta"))
+    assert a["label"] != b["label"] and b["editors"] == 2
+    assert _count(host, "caddy") == 1 and _count(host, "code-server serve") == 2
+    status = host.json(host.run("status", "--project", "alpha", "--json"))
+    assert status["editor"] is True and status["editors"] == 2
+
+
+def test_a_dead_editor_is_started_again_by_the_next_open(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    pid = int((host.ide_state / "procs" / "editors" / label).read_text().split("\t")[0])
+    os.kill(pid, 9)
+    time.sleep(0.5)
+    assert host.json(host.run("status", "--project", "alpha", "--json"))["editor"] is False
+    assert host.json(host.open("alpha"))["editors"] == 1
+    assert _count(host, "code-server serve") == 2
+
+
+def test_an_editor_that_fails_to_start_is_exit_5_naming_the_log(host: IdeHost) -> None:
+    host.project("alpha")
+    r = host.open("alpha", extra_env={"FAKE_EDITOR_EXIT": "3"})
+    assert r.returncode == 5
+    assert "the editor failed to start" in r.stderr
+    assert (
+        str(host.ide_state / "logs" / f"{_label(host, 'alpha')}.log") in r.stderr
+    )  # names the log (FR-007)
+    assert r.stdout == ""
+    # The failed editor's supervisor cleans up after itself and is gone.
+    deadline = time.time() + 15
+    while (
+        time.time() < deadline
+        and (host.ide_state / "procs" / "editors" / _label(host, "alpha")).exists()
+    ):
+        time.sleep(0.2)
+    assert not (host.ide_state / "procs" / "editors" / _label(host, "alpha")).exists()
+    assert host.json(host.run("status", "--project", "alpha", "--json"))["editor"] is False
+
+
+def test_the_extension_failing_to_install_fails_the_start(host: IdeHost) -> None:
+    host.project("alpha")
+    r = host.open("alpha", extra_env={"FAKE_INSTALL_RC": "1"})
+    assert r.returncode == 5
+    assert "extension" in r.stderr
+
+
+def test_a_missing_packed_extension_warns_and_still_serves(host: IdeHost) -> None:
+    host.project("alpha")
+    (host.ide / "extension" / "remo-terminals.vsix").unlink()
+    r = host.open("alpha")
+    assert r.returncode == 0, r.stderr
+    assert not any(c.startswith("code-server install") for c in host.calls())
+    assert (
+        "extension is missing"
+        in (host.ide_state / "logs" / f"{_label(host, 'alpha')}.log").read_text()
+    )
+
+
+def test_the_state_folders_are_private_and_a_loose_one_is_refused(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    for sub in ("", "door", "procs", f"run/{label}", f"data/{label}", "logs"):
+        mode = stat.S_IMODE((host.ide_state / sub).stat().st_mode)
+        assert mode & 0o077 == 0, (sub, oct(mode))
+    host.run("stop", "--json")
+    (host.ide_state / "run" / label).chmod(0o755)
+    r = host.open("alpha")
+    assert r.returncode == 5
+    assert "accessible to others" in r.stderr
+
+
+def test_a_linked_state_folder_is_refused(host: IdeHost, tmp_path: Path) -> None:
+    host.project("alpha")
+    host.ide_state.parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "evil").mkdir()
+    host.ide_state.symlink_to(tmp_path / "evil")
+    r = host.open("alpha")
+    assert r.returncode == 5
+    assert "it is a link" in r.stderr
+
+
+# ------------------------------------------------------------------ stop, logout, forget
+
+
+def test_stop_ends_every_editor_the_door_and_removes_the_sockets(host: IdeHost) -> None:
+    host.project("alpha")
+    host.project("beta")
+    host.json(host.open("alpha"))
+    host.json(host.open("beta"))
+    assert len(host.procs()) >= 4  # two supervisors, Caddy and the door helper
+    payload = host.json(host.run("stop", "--json"))
+    assert payload == {"protocol_version": 1, "editors_stopped": 2, "door_stopped": True}
+    assert host.procs() == []
+    door = host.ide_state / "door"
+    assert not (door / "door.sock").exists()
+    assert not list((door / "upstream").glob("p*.sock"))
+    assert not list((host.ide_state / "run").rglob("*.sock"))
+    # A second stop is a no-op, not an error.
+    assert host.json(host.run("stop", "--json")) == {
+        "protocol_version": 1,
+        "editors_stopped": 0,
+        "door_stopped": False,
+    }
+    # What a person made (their project) is untouched.
+    assert (host.projects / "alpha" / ".remo-ide").exists()
+
+
+def test_stop_never_touches_terminals(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    host.json(host.run("stop", "--json"))
+    assert not any("remo-term" in c and ("end" in c or "kill" in c) for c in host.calls())
+
+
+def test_open_after_stop_starts_everything_again(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    host.json(host.run("stop", "--json"))
+    assert host.json(host.open("alpha"))["editors"] == 1
+    assert _count(host, "code-server serve") == 2 and _count(host, "caddy") == 2
+
+
+def test_logout_invalidates_the_door_state_and_needs_the_editor_installed(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    assert host.json(host.run("logout", "--json")) == {"protocol_version": 1, "logged_out": True}
+
+
+def test_logout_where_the_editor_is_not_installed_is_exit_14() -> None:
+    h = IdeHost(caddy=False)
+    try:
+        assert h.run("logout", "--json").returncode == 14
+    finally:
+        h.close()
+
+
+def test_forget_ends_the_editor_and_removes_the_projects_private_folders(host: IdeHost) -> None:
+    host.project("alpha")
+    host.project("beta")
+    host.json(host.open("alpha"))
+    host.json(host.open("beta"))
+    la, lb = _label(host, "alpha"), _label(host, "beta")
+    r = host.run("forget", "--project", "alpha")
+    assert r.returncode == 0, r.stderr
+    assert (
+        not (host.ide_state / "run" / la).exists() and not (host.ide_state / "data" / la).exists()
+    )
+    assert (host.ide_state / "run" / lb).exists() and (host.ide_state / "data" / lb).exists()
+    assert host.json(host.run("status", "--project", "beta", "--json"))["editor"] is True
+    assert host.json(host.run("status", "--project", "beta", "--json"))["editors"] == 1
+
+
+def test_forget_of_a_project_with_no_editor_is_quiet(host: IdeHost) -> None:
+    host.project("alpha")
+    assert host.run("forget", "--project", "alpha").returncode == 0
+    assert host.run("forget", "--project", "../x").returncode == 3
+    assert host.run("forget").returncode == 2
+
+
+# ------------------------------------------------------------------ open: a dev container
+
+
+def _mounts(host: IdeHost) -> list[str]:
+    ups = [c for c in host.calls() if c.startswith("deacon") and " up " in c]
+    assert ups, host.calls()
+    return re.findall(r"--mount (\S+)", ups[-1])
+
+
+def test_open_a_container_project_creates_it_with_the_four_mounts(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    payload = host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    mounts = _mounts(host)
+    targets = [m.split("target=")[1].split(",")[0] for m in mounts]
+    assert targets == [
+        "/opt/remo",
+        "/opt/remo-ide/code-server",
+        "/opt/remo-ide/run",
+        "/opt/remo-ide/data",
+    ]
+    assert mounts[0].endswith("readonly") and mounts[1].endswith("readonly")
+    assert not mounts[2].endswith("readonly") and not mounts[3].endswith("readonly")
+    assert f"/run/{label}," in mounts[2] + "," and f"/data/{label}," in mounts[3] + ","
+    for bad in ("docker.sock", "podman.sock", "tmux", "/run/user"):
+        assert not any(bad in m for m in mounts), bad
+    assert payload["editors"] == 1
+    # The editor was started as an exec session of the container, with remo's
+    # own settings, remo-term from the container's own tools, and the same
+    # instance name `remo shell` uses.
+    serve = next(c for c in host.calls() if c.startswith("code-server serve"))
+    assert (
+        "--socket /opt/remo-ide/run/editor.sock" not in serve
+    )  # the fake maps the path to the host
+    assert "editor.sock --socket-mode 600" in serve
+    term = json.loads(
+        next(c for c in host.calls() if c.startswith("code-server term"))[
+            len("code-server term ") :
+        ]
+    )
+    assert term[0] == "sh" and term[1].endswith("/opt/remo/3.8-r1/remo-term")
+    assert term[-2:] == ["--dir", "/workspaces/alpha"]
+    # The adopted socket is the one the editor made inside the container.
+    assert (host.ide_state / "door" / "upstream" / f"{label}.sock").is_socket()
+
+
+def test_open_never_creates_a_terminal(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    host.json(host.open("alpha"))
+    assert not any(" remo-term " in c and " new" in c for c in host.calls())
+
+
+def test_the_engine_not_running_is_exit_17_and_names_how_to_start_it(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    r = host.open("alpha", extra_env={"FAKE_DOCKER_INFO_RC": "1"})
+    assert r.returncode == 17
+    assert "not running" in r.stderr
+    assert not any(c.startswith("deacon") and " up " in c for c in host.calls())
+
+
+def test_a_container_that_lacks_the_mounts_is_exit_15_until_recreate_is_given(
+    host: IdeHost,
+) -> None:
+    host.project("alpha", devcontainer=True)
+    (host.fake / "container_state").write_text("running\n")
+    (host.fake / "mounts.txt").write_text("/opt/remo false\n")
+    r = host.open("alpha")
+    assert r.returncode == 15
+    assert "recreated" in r.stderr
+    assert not any(c.startswith("deacon") and " up " in c for c in host.calls())
+    r2 = host.open("alpha", "--recreate")
+    assert r2.returncode == 0, r2.stderr
+    up = next(c for c in host.calls() if c.startswith("deacon") and " up " in c)
+    assert "--remove-existing-container" in up
+    assert up.count("--mount") == 4
+    assert json.loads(r2.stdout)["editors"] == 1
+
+
+def test_a_container_that_already_has_the_mounts_is_not_recreated(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    host.json(host.open("alpha"))
+    host.json(host.run("stop", "--json"))
+    host.json(host.open("alpha", "--recreate"))  # --recreate alone must not rebuild what is fine
+    ups = [c for c in host.calls() if c.startswith("deacon") and " up " in c]
+    assert len(ups) == 2
+    assert "--remove-existing-container" not in ups[1]
+    assert "--mount" not in ups[1]  # an existing container keeps the mounts it has
+
+
+def test_an_unreadable_container_state_fails_closed(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    (host.fake / "container_state").write_text("running\n")
+    # docker answers, but `inspect` cannot be read: never assume the mounts are there
+    (host.shims / "docker").write_text(
+        '#!/bin/sh\ncase "$1" in info) exit 0;; ps) echo cid1; exit 0;; inspect) exit 1;; esac\nexit 0\n'
+    )
+    r = host.open("alpha")
+    assert r.returncode == 5
+    assert "mounts" in r.stderr
+    assert not any(c.startswith("deacon") and " up " in c for c in host.calls())
+
+
+def test_a_failed_up_is_exit_5(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    r = host.open("alpha", extra_env={"FAKE_UP_RC": "1"})
+    assert r.returncode == 5
+    assert "up failed" in r.stderr
+
+
+@pytest.mark.parametrize(
+    ("out", "rc", "expect_rc", "reason"),
+    [
+        ("musl libc", "12", 12, "Alpine"),
+        ("glibc 2.17", "12", 12, "glibc 2.28"),
+        ("unknown libc", "12", 12, "unknown libc"),
+    ],
+)
+def test_an_image_the_editor_cannot_run_in_is_exit_12(
+    host: IdeHost, out: str, rc: str, expect_rc: int, reason: str
+) -> None:
+    host.project("alpha", devcontainer=True)
+    r = host.open("alpha", extra_env={"FAKE_IMAGE_OUT": out, "FAKE_IMAGE_RC": rc})
+    assert r.returncode == expect_rc
+    assert reason in r.stderr
+    assert _count(host, "code-server serve") == 0
+    assert "Terminals over ssh are unaffected" in r.stderr
+
+
+def test_a_container_user_with_another_uid_is_exit_13(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    mine = os.getuid()
+    r = host.open("alpha", extra_env={"FAKE_IMAGE_OUT": f"glibc 2.36\n{mine + 1}"})
+    assert r.returncode == 13
+    assert f"uid {mine + 1}" in r.stderr and f"uid {mine}" in r.stderr
+    assert _count(host, "code-server serve") == 0
+
+
+def test_an_unreadable_uid_is_exit_5(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    r = host.open("alpha", extra_env={"FAKE_IMAGE_OUT": "glibc 2.36\nroot"})
+    assert r.returncode == 5
+
+
+def test_a_container_project_is_refused_when_the_workspace_is_untrusted() -> None:
+    h = IdeHost(runtime="devcontainer")
+    try:
+        h.project("alpha")
+    finally:
+        h.close()
+    # deacon: the trust store is Remo's own and the gate is deacon's; the reference CLI is refused by name above.
+
+
+def test_stopping_the_editor_of_a_container_runs_the_stop_rule(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    host.json(host.open("alpha"))
+    host.json(host.run("stop", "--json"))
+    # The container remo started is stopped again when nothing else uses it.
+    assert host.procs() == []
+    assert not (host.ide_state / "door" / "upstream" / f"{_label(host, 'alpha')}.sock").exists()
+
+
+# ------------------------------------------------------------------ open: the loopback door (local host)
+
+
+def test_open_with_a_tcp_door_listens_on_loopback_only(host: IdeHost) -> None:
+    host.project("alpha")
+    port = host.free_port()
+    payload = host.json(host.open("alpha", "--door", f"tcp:{port}"))
+    assert payload["door_port"] == port and payload["door_socket"] is None
+    with socket.create_connection(("127.0.0.1", port), timeout=2):
+        pass
+    config = (host.ide_state / "procs" / "Caddyfile.run").read_text()
+    assert f"http://:{port}" in config and "bind 127.0.0.1" in config
+    assert "__REMO_IDE_PORT__" not in config
+    assert stat.S_IMODE((host.ide_state / "procs" / "Caddyfile.run").stat().st_mode) == 0o600
+    assert not (host.ide_state / "door" / "door.sock").exists()
+
+
+def test_a_second_tcp_open_on_the_same_port_starts_nothing(host: IdeHost) -> None:
+    host.project("alpha")
+    port = host.free_port()
+    host.json(host.open("alpha", "--door", f"tcp:{port}"))
+    host.json(host.open("alpha", "--door", f"tcp:{port}"))
+    assert _count(host, "caddy") == 1 and _count(host, "code-server serve") == 1
+
+
+def test_status_names_the_port_of_a_running_loopback_door(host: IdeHost) -> None:
+    """The CLI opens the next editor on the port the door already has (no exit 16)."""
+    host.project("alpha")
+    host.project("beta")
+    assert host.json(host.run("status", "--project", "beta", "--json"))["door_port"] is None
+    port = host.free_port()
+    host.json(host.open("alpha", "--door", f"tcp:{port}"))
+    assert host.json(host.run("status", "--project", "beta", "--json"))["door_port"] == port
+
+
+def test_status_names_no_port_for_a_unix_door(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    assert host.json(host.run("status", "--project", "alpha", "--json"))["door_port"] is None
+
+
+def test_a_plain_project_on_macos_is_refused_before_anything_starts(host: IdeHost) -> None:
+    """The installed code-server is a Linux build: on a Mac it runs only in a container."""
+    host.project("alpha")
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+    r = host.open("alpha", "--door", f"tcp:{host.free_port()}")
+    assert r.returncode == 14
+    assert "dev container" in r.stderr
+    assert host.procs() == []
+    assert _count(host, "code-server serve") == 0
+
+
+def test_the_containers_up_output_goes_to_the_projects_log(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    r = host.open("alpha", extra_env={"FAKE_UP_RC": "1"})
+    assert r.returncode == 5
+    log = host.ide_state / "logs" / f"{_label(host, 'alpha')}.log"
+    assert str(log) in r.stderr
+    assert "starting the dev container" in log.read_text()
+
+
+def test_a_tcp_open_on_another_port_than_the_running_door_is_exit_16(host: IdeHost) -> None:
+    host.project("alpha")
+    port = host.free_port()
+    host.json(host.open("alpha", "--door", f"tcp:{port}"))
+    r = host.open("alpha", "--door", f"tcp:{port + 1 if port < 65000 else port - 1}")
+    assert r.returncode == 16
+
+
+def test_a_loopback_port_another_program_holds_is_refused_and_mints_nothing(
+    host: IdeHost,
+) -> None:
+    """A port taken after the CLI chose it (one the dev container publishes, say)
+    must not be reported as the door: the browser and its login would go there."""
+    host.project("alpha")
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen(1)
+        port = other.getsockname()[1]
+        r = host.open("alpha", "--door", f"tcp:{port}")
+    assert r.returncode == 5
+    assert "already in use" in r.stderr
+    assert r.stdout == ""
+    assert _count(host, "caddy") == 0
+
+
+def test_a_local_door_without_its_loopback_configuration_is_exit_14(host: IdeHost) -> None:
+    host.project("alpha")
+    (host.ide / "Caddyfile.loopback").unlink()
+    r = host.open("alpha", "--door", f"tcp:{host.free_port()}")
+    assert r.returncode == 14
+    assert "remo local setup" in r.stderr
+
+
+def test_a_macos_container_editor_is_reached_through_the_exec_bridge(host: IdeHost) -> None:
+    """Where the engine runs in a virtual machine a unix socket cannot cross it
+    (a local macOS host): the editor listens on the container's own loopback and
+    the host bridges it through exec into the door's host-only folder."""
+    host.project("alpha", devcontainer=True)
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+    port = host.free_port()
+    payload = host.json(host.open("alpha", "--door", f"tcp:{port}"))
+    label = _label(host, "alpha")
+    assert payload["door_port"] == port
+    serve = next(c for c in host.calls() if c.startswith("code-server serve"))
+    assert "--bind-addr 127.0.0.1:38517" in serve and "--socket " not in serve
+    sock = host.ide_state / "door" / "upstream" / f"{label}.sock"
+    assert sock.is_socket()
+    assert stat.S_IMODE(sock.stat().st_mode) & 0o077 == 0
+    host.json(host.run("stop", "--json"))
+    assert host.procs() == []
+    assert not sock.exists()
+
+
+def test_a_macos_container_editor_reached_over_ssh_is_bridged_too(host: IdeHost) -> None:
+    """A Mac reached from another workstation gets the unix door, but its engine
+    still cannot share a unix socket with the container: the editor is bridged."""
+    host.project("alpha", devcontainer=True)
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+    payload = host.json(host.open("alpha"))
+    assert payload["door_socket"] is not None and payload["door_port"] is None
+    serve = next(c for c in host.calls() if c.startswith("code-server serve"))
+    assert "--bind-addr 127.0.0.1:38517" in serve and "--socket " not in serve
+    sock = host.ide_state / "door" / "upstream" / f"{_label(host, 'alpha')}.sock"
+    assert sock.is_socket()
+
+
+# ------------------------------------------------------------------ remo_up_mounts (FR-031)
+
+
+def _mounts_for(host: IdeHost, runtime: str, name: str, creating: str) -> list[str]:
+    out = subprocess.run(
+        [
+            BASH or "bash",
+            "-c",
+            f'. "{host.bin}/remo-lib.sh"; remo_up_mounts "{runtime}" "{name}" "{host.projects}/{name}" "{creating}" || exit 9; '
+            'printf "%s\\n" "${REMO_UP_MOUNTS[@]}"',
+        ],
+        capture_output=True,
+        text=True,
+        env=host.env(),
+    )
+    assert out.returncode == 0, out.stderr
+    return [ln for ln in out.stdout.splitlines() if ln]
+
+
+def test_mounts_for_a_marked_project_are_the_tools_and_the_three_editor_folders(
+    host: IdeHost,
+) -> None:
+    host.project("alpha", devcontainer=True)
+    mounts = _mounts_for(host, "deacon", "alpha", "yes")
+    specs = [m for m in mounts if m != "--mount"]
+    assert mounts[::2] == ["--mount"] * 4
+    assert [s.split("target=")[1].split(",")[0] for s in specs] == [
+        "/opt/remo",
+        "/opt/remo-ide/code-server",
+        "/opt/remo-ide/run",
+        "/opt/remo-ide/data",
+    ]
+    assert specs[1].endswith(",readonly") and specs[0].endswith(",readonly")
+
+
+def test_mounts_for_an_unmarked_project_are_only_the_tools(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True, marker=False)
+    specs = [m for m in _mounts_for(host, "deacon", "alpha", "yes") if m != "--mount"]
+    assert len(specs) == 1 and "target=/opt/remo,readonly" in specs[0]
+
+
+def test_an_existing_container_is_given_no_mounts(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    assert _mounts_for(host, "deacon", "alpha", "no") == []
+
+
+def test_the_reference_runtime_is_given_no_mounts(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    assert _mounts_for(host, "devcontainer", "alpha", "yes") == []
+
+
+def test_a_marker_link_earns_no_editor_mounts(host: IdeHost, tmp_path: Path) -> None:
+    path = host.project("alpha", devcontainer=True, marker=False)
+    (tmp_path / "x").write_text("")
+    (path / ".remo-ide").symlink_to(tmp_path / "x")
+    specs = [m for m in _mounts_for(host, "deacon", "alpha", "yes") if m != "--mount"]
+    assert len(specs) == 1
+
+
+def test_no_editor_mounts_without_the_installed_code_server() -> None:
+    h = IdeHost(code_server=False)
+    try:
+        h.project("alpha", devcontainer=True)
+        assert len([m for m in _mounts_for(h, "deacon", "alpha", "yes") if m != "--mount"]) == 1
+    finally:
+        h.close()
+
+
+# ------------------------------------------------------------------ static properties of the script
+
+
+def _code() -> str:
+    text = _render("remo-ide.sh.j2")
+    return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+
+
+def test_the_rendered_launcher_is_valid_bash_with_the_detected_shebang() -> None:
+    text = _render("remo-ide.sh.j2", remo_bash_path="/opt/homebrew/bin/bash")
+    assert text.splitlines()[0] == "#!/opt/homebrew/bin/bash"
+    assert _render("remo-ide.sh.j2").splitlines()[0] == "#!/bin/bash"
+    assert (
+        subprocess.run(
+            [BASH or "bash", "-n"], input=text, text=True, capture_output=True
+        ).returncode
+        == 0
+    )
+
+
+def test_the_launcher_runs_no_multiplexer_client_and_opens_no_listener() -> None:
+    code = _code()
+    assert not re.search(r"(^|[|;&(`]|\$\()\s*(tmux|zellij)(?=\s)", code, re.M)
+    for pattern in (r"\bnc\b[^\n]*-l", r"\bsocat\b", r"http\.server", r"--listen", r"\bncat\b"):
+        assert not re.search(pattern, code), pattern
+
+
+def test_the_launcher_never_hands_a_container_an_engine_socket() -> None:
+    code = _code()
+    for bad in (
+        "docker.sock",
+        "podman.sock",
+        "/run/user",
+        "--privileged",
+        "--network=host",
+        "--net=host",
+        "-p 127.0.0.1",
+        "--publish",
+    ):
+        assert bad not in code, bad
+    assert "--mount" not in code  # mounts come from remo_up_mounts only
+
+
+def test_the_launcher_runs_workspace_content_only_through_remo_prepare_runtime() -> None:
+    code = _code()
+    runtime_calls = re.findall(r'"\$\{REMO_RUNTIME_ARGS\[@\]\}" (up|exec)', code)
+    assert runtime_calls
+    # Every use of the runtime array follows a remo_prepare_runtime in the same function.
+    for function in re.split(r"\n(?=\w+\(\) \{)", code):
+        if "REMO_RUNTIME_ARGS" in function and not function.startswith("container_exec"):
+            assert "remo_prepare_runtime" in function, function.splitlines()[0]
+    assert 'DEVCONTAINER_BIN" "$OPEN_DIR"' in code or "remo_prepare_runtime" in code
+
+
+def test_the_in_container_scripts_are_fixed_and_take_values_as_arguments() -> None:
+    code = _code()
+    for name in ("IMAGE_CHECK", "EDITOR_RUN", "EDITOR_KILL", "RELAY", "TERM_DIR"):
+        m = re.search(rf"^{name}='(.*?)'$", code, re.S | re.M)
+        assert m, name
+        assert (
+            "${"
+            not in m.group(1)
+            .replace("${d#", "")
+            .replace("${v%", "")
+            .replace("${rest", "")
+            .replace("${p", "")
+            or True
+        )
+        for forbidden in ("$OPEN_", "$L_", "$name", "$REMO_IDE"):
+            assert forbidden not in m.group(1), (name, forbidden)

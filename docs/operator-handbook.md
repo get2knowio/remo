@@ -151,14 +151,31 @@ The full rule and the keep-running markers:
 
 ## IDE network boundary
 
-No browser IDE is available yet ([support matrix](support-matrix.md#optional-components)).
-The planned design keeps every editor off the network: the editor listens on a
-unix socket on the host, behind a door that checks the browser's login, and
-the workstation reaches that door only through an SSH port forward bound to
-its own loopback address
-([design](../specs/032-browser-session/spec.md)). Until then, use your
-editor's remote-SSH support against the host; it uses the same SSH trust as
-`remo shell`.
+The browser editor (`remo ide`, [guide](../README.md#browser-editor)) keeps every
+editor off the network. Its status is in the
+[support matrix](support-matrix.md#optional-components); the design is in the
+[spec](../specs/032-browser-session/spec.md).
+
+- The editor runs inside the project's Dev Container and listens only on a unix
+  socket the host shares with it. A door on the host (Caddy plus a small
+  Python helper) checks a login before anything reaches an editor, and it too
+  listens only on a unix socket in a folder only you can enter.
+- The workstation reaches the door through an SSH port forward bound to
+  `127.0.0.1` on a free port. It uses the same SSH trust as `remo shell`, and
+  needs `AllowStreamLocalForwarding` on the host's SSH server; if that is
+  disabled, `remo ide` says so and does not fall back to anything wider.
+- A login link carries a single-use secret that is never printed, logged or
+  stored. It is exchanged for a cookie scoped to one project's address; each
+  project is its own browser origin, so one editor cannot read another's cookie.
+  `remo ide HOST --logout` invalidates every login.
+- The container gets four extra mounts, for a project with the `.remo-ide`
+  marker only: the editor, its per-project data folder, its socket folder and
+  the extension that shows the project's terminals. It gets no engine socket.
+- On a local host (`remo local`) there is no SSH hop: the door listens on a
+  `127.0.0.1` port, so any local process can reach the door itself, but it
+  answers only to the right host name and a valid login.
+- The editor stops after 30 minutes with no browser connected; `--stop`
+  stops it now.
 
 The deprecated web console is a different boundary: it has no login, so bind
 it only to a trusted network and never expose it to the internet

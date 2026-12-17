@@ -186,7 +186,18 @@ if $DETACH; then
             exit 1
         fi
         remo_sess_unlock
-        "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$PROJECT_DIR" {{ devcontainer_up_extra_args }} >/dev/null
+        # A marked project's container is created with the editor's mounts
+        # whoever creates it (spec 032 FR-031); an unmarked project's `up` is
+        # exactly what it always was.
+        _up_mount=()
+        if remo_ide_enabled "$PROJECT_DIR"; then
+            remo_container_state "$PROJECT_DIR"
+            if [[ "$REMO_CONTAINER_STATE" == absent ]]; then
+                remo_up_mounts "{{ devcontainer_cli_bin }}" "$PROJECT" "$PROJECT_DIR" yes || exit 1
+                _up_mount=("${REMO_UP_MOUNTS[@]}")
+            fi
+        fi
+        "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$PROJECT_DIR" {{ devcontainer_up_extra_args }} "${_up_mount[@]}" >/dev/null
         if ! remo_sess_lock 60; then
             echo "project-launch: could not register this project's detached command" >&2
             exit 1

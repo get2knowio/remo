@@ -99,7 +99,7 @@ writes.
 | `NAME` | Positional, required. Server name. |
 | `-v` | Verbose output |
 
-Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`
+Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`, `fzf`, `tmux`, `ide`
 
 
 > **Terminals and tmux.** remo's sessions are tmux's now, on every host
@@ -207,6 +207,7 @@ running `remo hetzner tag <name>`.
 |---------|-------------|
 | **Persistent Volume** | `/home/remo` mounted on a separate volume that survives server teardown |
 | **Strict Firewall** | SSH-only access (port 22) |
+| **Browser editor** | `remo ide` ([guide](../README.md#browser-editor)): code-server inside a project's Dev Container, reached through an SSH forward — no extra port is opened. Installed with the host tools (`--skip ide` leaves it out) |
 | **Ubuntu 24.04** | Latest LTS with automatic security updates |
 
 ## Server Types

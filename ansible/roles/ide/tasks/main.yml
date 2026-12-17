@@ -1,6 +1,11 @@
 ---
 # The browser editor's host parts (spec 032, contracts/ide-artifacts.md).
-# Installs; starts nothing. Not included by any play until tasks.md T040.
+# Installs; starts nothing. Included by the configure plays and by
+# `remo local setup` (tasks.md T047).
+#
+# On a local machine (remo_local_install) the proxy is NOT downloaded: Caddy
+# is a detected prerequisite there (FR-062), so only code-server (the Linux
+# build that runs in containers), the helper and the extension are installed.
 #
 # Principle V: every registered variable below is read with | default().
 
@@ -34,9 +39,10 @@
       needs SHA-256 pins for both x86_64 and aarch64
       (see specs/032-browser-session/tasks.md T040).
     quiet: true
-  loop:
-    - { name: code-server, version: "{{ ide_code_server_version }}" }
-    - { name: caddy, version: "{{ ide_caddy_version }}" }
+  loop: >-
+    {{ [{'name': 'code-server', 'version': ide_code_server_version}]
+       + ([] if (remo_local_install | default(false) | bool)
+          else [{'name': 'caddy', 'version': ide_caddy_version}]) }}
   loop_control:
     label: "{{ item.name }} {{ item.version }}"
 
@@ -51,19 +57,18 @@
 
 - name: Install code-server and Caddy
   ansible.builtin.include_tasks: fetch_artifact.yml
-  loop:
-    - name: code-server
-      version: "{{ ide_code_server_version }}"
-      url: >-
-        {{ ide_code_server_download_base }}/v{{ ide_code_server_version }}/code-server-{{
-        ide_code_server_version }}-linux-{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ide_arch] }}.tar.gz
-      strip: 1
-    - name: caddy
-      version: "{{ ide_caddy_version }}"
-      url: >-
-        {{ ide_caddy_download_base }}/v{{ ide_caddy_version }}/caddy_{{
-        ide_caddy_version }}_linux_{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ide_arch] }}.tar.gz
-      strip: 0
+  loop: >-
+    {{ [{'name': 'code-server',
+         'version': ide_code_server_version,
+         'url': ide_code_server_download_base ~ '/v' ~ ide_code_server_version ~ '/code-server-'
+                ~ ide_code_server_version ~ '-linux-' ~ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ide_arch] ~ '.tar.gz',
+         'strip': 1}]
+       + ([] if (remo_local_install | default(false) | bool)
+          else [{'name': 'caddy',
+                 'version': ide_caddy_version,
+                 'url': ide_caddy_download_base ~ '/v' ~ ide_caddy_version ~ '/caddy_'
+                        ~ ide_caddy_version ~ '_linux_' ~ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ide_arch] ~ '.tar.gz',
+                 'strip': 0}]) }}
   loop_control:
     loop_var: ide_artifact
     label: "{{ ide_artifact.name }} {{ ide_artifact.version }}"
@@ -75,6 +80,42 @@
     owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
     group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
     mode: '0755'
+
+# The exec bridge for a local macOS host (slice 3): the editor in the
+# container is reached through the runtime's `exec`, never a published port.
+- name: Install the exec bridge
+  ansible.builtin.copy:
+    src: remo_ide_bridge.py
+    dest: "{{ ide_root }}/door/remo_ide_bridge.py"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0755'
+
+# The door's Caddy configuration. Rendered here (paths are fixed per account)
+# so the launcher never runs a template engine: the unix-socket door for
+# every host reached over ssh, and on a local machine a copy for the loopback
+# door whose port the launcher substitutes when it starts the door.
+- name: Render the door's Caddy configuration
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ ide_root }}/Caddyfile"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0644'
+  vars:
+    ide_door_bind: "unix/{{ ide_door_state }}/door.sock|0600"
+
+- name: Render the loopback door's Caddy configuration (local machine)
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ ide_root }}/Caddyfile.loopback"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0644'
+  vars:
+    ide_door_bind: "127.0.0.1"
+    ide_door_site: "http://:{{ ide_local_port_token }}"
+  when: remo_local_install | default(false) | bool
 
 - name: Install the extension's sources and packer
   ansible.builtin.copy:
@@ -129,7 +170,7 @@
 - name: Record the versions in use
   ansible.builtin.copy:
     dest: "{{ ide_root }}/CURRENT"
-    content: "{{ ide_code_server_version }} {{ ide_caddy_version }}\n"
+    content: "{{ ide_code_server_version }} {{ 'detected' if (remo_local_install | default(false) | bool) else ide_caddy_version }}\n"
     owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
     group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
     mode: '0644'

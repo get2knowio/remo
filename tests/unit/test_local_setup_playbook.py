@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.unit.ide_harness import ide_release_fixture
 from tests.unit.tmux_harness import tmux_release_fixture
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,7 @@ SCRIPTS = (
     "project-launch",
     "devshell",
     "remo-session-shell",
+    "remo-ide",
 )
 
 
@@ -71,7 +73,7 @@ def _run(home: Path, *extra: str, path: str | None = None) -> subprocess.Complet
     # its real digest: the play runs offline with verification on (spec 033).
     fixture_root = home.parent.parent / f"dl-{home.parent.name}"
     fixture_root.mkdir(exist_ok=True)
-    tmux_args = tmux_release_fixture(fixture_root)
+    tmux_args = [*tmux_release_fixture(fixture_root), *ide_release_fixture(fixture_root)]
     env = {
         "PATH": path or os.environ["PATH"],
         "HOME": str(home),
@@ -146,7 +148,7 @@ def test_local_setup_installs_then_second_run_changes_nothing(tmp_path: Path) ->
     assert stat.S_IMODE(state.stat().st_mode) == 0o700
     assert (state / "tabs").is_dir()
     assert (state / "local.env").read_text() == (
-        "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\nREMO_TMUX=\n"
+        "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\nREMO_TMUX=\nREMO_CADDY=\n"
     )
     assert (home / ".remo-version").read_text() == "9.9.9"
     # remo's tools for dev containers (spec 033): downloaded, digest-checked,
@@ -156,6 +158,17 @@ def test_local_setup_installs_then_second_run_changes_nothing(tmp_path: Path) ->
     for name in ("tmux", "tmux.conf", "remo-term", "VERSION"):
         assert (tools / "3.8-r1" / name).exists(), name
     assert not (home / ".local" / "share" / "remo" / "tmux").exists()  # no host build on a local machine
+    # The browser editor (spec 032): code-server, the helpers and the extension;
+    # Caddy is a detected prerequisite on a local machine and is never downloaded.
+    ide = home / ".local" / "share" / "remo" / "ide"
+    assert (ide / "CURRENT").read_text() == "4.150.0 detected\n"
+    assert (ide / "door" / "remo_ide_door.py").is_file()
+    assert (ide / "door" / "remo_ide_bridge.py").is_file()
+    assert (ide / "extension" / "remo-terminals.vsix").is_file()
+    assert not (ide / "caddy" / "2.11.9-x86_64").exists()
+    assert not list((ide / "caddy").glob("*/caddy"))
+    assert (ide / "Caddyfile.loopback").is_file()
+    assert "bind 127.0.0.1" in (ide / "Caddyfile.loopback").read_text()
     allowed = (".local/share/remo", ".local/state/remo", ".local/bin", ".remo-version")
     for p in home.rglob("*"):
         rel = p.relative_to(home).as_posix()
@@ -207,7 +220,7 @@ def test_projects_dir_is_persisted_verbatim_and_idempotent(tmp_path: Path) -> No
     assert first.returncode == 0, first.stdout + first.stderr
     env = home / ".local" / "state" / "remo" / "local.env"
     assert env.read_text() == (
-        f"REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR={folder}\nREMO_PATH=\nREMO_TMUX=\n"
+        f"REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR={folder}\nREMO_PATH=\nREMO_TMUX=\nREMO_CADDY=\n"
     )
     assert f'PROJECTS_DIR="{folder}"' in (home / ".local" / "bin" / "remo-host").read_text()
 
@@ -217,7 +230,7 @@ def test_projects_dir_is_persisted_verbatim_and_idempotent(tmp_path: Path) -> No
 
     cleared = _run(home, "-e", json.dumps({"remo_local_projects_dir": ""}))
     assert cleared.returncode == 0, cleared.stdout + cleared.stderr
-    assert env.read_text() == "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\nREMO_TMUX=\n"
+    assert env.read_text() == "REMO_BASH=/usr/bin/env-bash-for-test\nREMO_PROJECTS_DIR=\nREMO_PATH=\nREMO_TMUX=\nREMO_CADDY=\n"
 
 
 def _render_host_info(**variables: object) -> str:

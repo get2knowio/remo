@@ -309,6 +309,15 @@
     name: tmux
   when: configure_tmux | default(true) | bool
 
+# The browser editor's host parts (spec 032): code-server and Caddy at pinned
+# versions with digest checks. Before the host scripts so remo-host's
+# `capabilities` finds them on the first run; `--only ide` (no user_setup) gets
+# the role from tasks/configure_dev_tools.yml.
+- name: Install the browser editor's host parts
+  ansible.builtin.include_role:
+    name: ide
+  when: configure_ide | default(true) | bool
+
 # Do not change the login files, launchers or host-info independently. A host
 # already using tmux can refresh its scripts with --only user_setup. On a first
 # switch, --skip tmux must leave the existing session tools reachable.

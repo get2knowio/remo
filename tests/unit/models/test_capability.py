@@ -96,3 +96,18 @@ def test_tmux_field_defaults_false_and_reads_true():
     assert RemoteCapability.from_dict({"protocol_version": 1}).tmux is False
     cap = RemoteCapability.from_dict({"protocol_version": 1, "tmux": True, "zellij": False})
     assert cap.tmux is True and cap.zellij is False
+
+
+# ---- spec 032: the browser editor's capability (additive) -------------------
+
+
+def test_ide_defaults_to_false_on_a_host_that_predates_it() -> None:
+    cap = RemoteCapability.from_dict({"protocol_version": 1, "operations": ["capabilities"]})
+    assert cap.ide is False
+
+
+def test_ide_is_true_only_for_the_literal_true() -> None:
+    base = {"protocol_version": 1}
+    assert RemoteCapability.from_dict({**base, "ide": True}).ide is True
+    for value in (False, None, "true", 1, "yes", [], {}):
+        assert RemoteCapability.from_dict({**base, "ide": value}).ide is False, value

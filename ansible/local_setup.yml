@@ -16,6 +16,9 @@
 #                             for `ssh host <cmd>` shells (spec 030); '' = none
 #   remo_local_tmux           the tmux (>= 3.4) this machine runs for projects without a
 #                             dev container, recorded as REMO_TMUX (spec 033); '' = none
+#   remo_local_caddy          the Caddy (>= 2.11) this machine runs the browser editor's
+#                             door with, recorded as REMO_CADDY (spec 032); '' = none
+#                             (the editor is then unavailable here; remo never installs it)
 #   devcontainer_runtime / devcontainer_runtime_effective / devcontainer_cli_bin /
 #   devcontainer_up_extra_args   as on a remote host
 #
@@ -34,6 +37,7 @@
     remo_bash_path: /bin/bash
     remo_version: ""
     remo_local_tmux: ""
+    remo_local_caddy: ""
     devcontainer_runtime: auto
     # Same late binding as the user_setup role's defaults: an unresolved "auto"
     # is the reference CLI, the safe choice.
@@ -74,6 +78,14 @@
       ansible.builtin.include_role:
         name: tmux
 
+    # The browser editor's parts (spec 032): code-server for containers, the
+    # door helper and the terminals extension. Caddy is a detected
+    # prerequisite on a local machine (FR-062) and is never downloaded here.
+    - name: Install the browser editor's parts
+      ansible.builtin.include_role:
+        name: ide
+      when: configure_ide | default(true) | bool
+
     - name: Install the remo host scripts
       ansible.builtin.include_role:
         name: user_setup
@@ -102,6 +114,7 @@
           REMO_PROJECTS_DIR={{ dev_workspace_dir }}
           REMO_PATH={{ remo_local_path | default('') }}
           REMO_TMUX={{ remo_local_tmux | default('') }}
+          REMO_CADDY={{ remo_local_caddy | default('') }}
         mode: "0600"
 
     - name: Write remo version marker

@@ -63,25 +63,34 @@ login link (FR-010 to FR-019); contract [door.md](contracts/door.md).
 - [X] T019 Run quickstart Part A for real (Caddy 2.11.9, the helper, OpenSSH forwarding, tmux, code-server 4.150.0, Chromium); record results in research.md R2, R3, R6, R7, R13.
 - [X] T020 Lint, types, the touched suites, the full core suite and the Tier 2 wheel check; record results and baseline failures in the pull request.
 
-## Phase 6: Slice 2 — `remo ide` (#335; not in this run)
+## Phase 6: Slice 2 — `remo ide` (#335)
 
-- [ ] T040 Commit the SHA-256 pins of code-server 4.150.0 and Caddy 2.11.9 for x86_64 and aarch64, computed from the downloaded assets and compared with upstream's published digests (#334). Blocked here: no github.com egress.
-- [ ] T041 [US1] [US6] `remo-host ide open|stop|logout` and the `ide` capability (contracts/remo-host-protocol.md), through `remo_prepare_runtime`.
-- [ ] T042 [US1] The launcher: start the door and the editor once, adopt the socket, process-group clean-up, the stop rule when the editor ends (FR-050, FR-051).
-- [ ] T043 [US1] The FR-031 mounts on every `up` (incl. rebuild) of a marked project; refuse the reference CLI with a typed error (#337).
-- [ ] T044 [US1] Injected editor settings and data folders (research R8), idle stop at 1800 s (FR-052).
-- [ ] T045 [US1] [US7] `src/remo_cli/cli/ide.py`: `remo ide [HOST] [-p] [--no-open] [--port]`, `--stop`, `--logout` (contracts/cli.md), with the ssh forward built by `build_ssh_base_cmd`.
-- [ ] T046 [US5] Tests for every scenario of User Story 5 against a fake runtime.
-- [ ] T047 Include the `ide` role in the configure plays and `remo local setup`; delete the placeholder guard's allowance only after T040.
-- [ ] T048 [US3] Docs (FR-080): README, docs/local.md, per-provider docs, the terminal-only layout, the keys, memory cost, stop and log out; `docs/web-session-interface.md` pointer.
+- [X] T040 Commit the SHA-256 pins of code-server 4.150.0 and Caddy 2.11.9 for x86_64 and aarch64 (#334). Caddy's match the publisher's checksums file. **Caveat: code-server's two pins have NOT been compared with GitHub's per-asset digests; the owner does that before merge** ([evidence](evidence.md)).
+- [X] T041 [US1] [US6] `remo-host ide ...` and the `ide` capability, through `remo_prepare_runtime`.
+  - [X] T041a `capabilities` gains `ide` and the six `ide.*` operations only when code-server, Caddy, the door helper and python3 are installed (`remo_ide_installed`); `models/capability.py` reads it.
+  - [X] T041b `remo-host ide {list,status,enable,open,stop,logout}` dispatch to `remo-ide`; exit 4 for an unknown verb or a missing `remo-ide`, 2 for none.
+  - [X] T041c Tests: `tests/unit/test_remo_host_ide_surface.py`, `tests/unit/models/test_capability.py`.
+- [X] T042 [US1] The launcher `remo-ide.sh.j2`: door and editor started once, socket adopted, editor-tree clean-up, stop rule on end (FR-050, FR-051).
+  - [X] T042a Door + editor start once and are reused; second open starts nothing.
+  - [X] T042b Clean-up kills only the editor's own process tree (TERM then KILL) and removes sockets.
+  - [X] T042c Tests for every refusal: no marker (10), reference runtime (11), unsupported image (12), uid mismatch (13), not installed (14), recreate needed (15), other door mode (16), no engine (17); loose state folder; zombie supervisor.
+- [X] T043 [US1] FR-031 mounts on every `up` and rebuild of a marked project (`remo_up_mounts`); the reference CLI is refused with a typed error (#337).
+  - [X] T043a Tests: `tests/unit/test_ide_mounts_on_up.py` (session shell, project launch, devshell, rebuild); mount guards in `test_terminals_host_scripts.py` list the four allowed targets.
+- [X] T044 [US1] Injected editor settings and data folders (R8), idle stop at 1800 s (FR-052); tested in `test_remo_ide_host.py`.
+- [X] T045 [US1] [US7] `src/remo_cli/cli/ide.py`, `providers/ide.py`, `core/ide.py`: `remo ide [HOST] [-p] [--no-open] [--port] [--yes] [--stop] [--logout]`; forward argv from `build_ssh_base_cmd`.
+  - [X] T045a Tests for the forward argv, refusal hints, probe, secret never printed (`tests/unit/core/test_ide.py`), the provider mapping, and every CLI path including declining on end of input (`tests/unit/cli/test_ide_cmd.py`); confirm site pinned in `test_confirm_audit.py`.
+- [X] T046 [US5] Tests for every scenario of User Story 5 against a fake runtime (`test_remo_ide_host.py`, `ide_host_harness.py`).
+- [X] T047 Include the `ide` role in the configure plays (`user_setup`, `--only ide`, tool name `ide`) and `remo local setup`; the placeholder guard still refuses placeholders (pins now real).
+  - [X] T047a Role tests: remote unix door and bridge, local loopback door without a Caddy download, missing pin, idempotent Caddyfile (`tests/ansible/test_ide_role.py`).
+- [X] T048 [US3] Docs (FR-080): README, docs/local.md, per-provider docs, docs/getting-started.md, operator handbook boundary, support matrix, `docs/web-session-interface.md` pointer, CLAUDE.md and AGENTS.md; docs tests updated with the text.
 - [ ] T049 [OWNER] Quickstart Part B on a Hetzner or EC2 host and on an Incus or Proxmox container (SC-001 to SC-010, validation items 1–9).
 
-## Phase 7: Slice 3 — local hosts (#336; not in this run)
+## Phase 7: Slice 3 — local hosts (#336)
 
-- [ ] T060 Loopback door on Linux local hosts.
-- [ ] T061 Loopback door on macOS local hosts with the container's published loopback port behind it.
-- [ ] T062 Caddy as a detected prerequisite on local hosts (FR-062).
-- [ ] T063 Tests and docs for both.
+- [X] T060 Loopback door on Linux local hosts (`--door tcp:PORT`, `Caddyfile.loopback`, no forward).
+- [X] T061 Loopback door on macOS local hosts: **ruling** — editor on the container's loopback behind a host-side exec relay (`remo_ide_bridge.py`), not a published port (see the spec's 2026-12-17 reconciliation). Tested offline only.
+- [X] T062 Caddy as a detected prerequisite on local hosts (FR-062): `caddy >= 2.11` optional row, `REMO_CADDY`, warning in setup, tests in `tests/unit/providers/test_local.py`.
+- [X] T063 Tests and docs for both (`test_ide_bridge.py`, `test_remo_ide_host.py` loopback cases, `test_local_setup_playbook.py`, docs/local.md).
 - [ ] T064 [OWNER] Real Linux and macOS local-host runs.
 
 ## Deferred Work
@@ -102,3 +111,8 @@ first; slice 3 needs slice 2.
 - #335 spec 032 slice 2: `remo ide`, the host launcher and wiring the ide role (T041–T049)
 - #336 spec 032 slice 3: the browser editor on local hosts (T060–T064)
 - #337 spec 032: browser editor for projects run with the reference devcontainer CLI (T070)
+- #371 spec 032: remove a project's browser-editor data when `projects move` retires the source
+- #372 spec 032: share the pre-connect steps of `remo shell` with `remo ide`
+- #373 spec 032: an editor outlives its supervisor when the supervisor is killed with SIGKILL
+- #374 spec 032: the macOS bridge reports ready before code-server answers
+- #375 spec 032: lock-break race in `ide_lock` stale-holder detection

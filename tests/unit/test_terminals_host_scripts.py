@@ -429,7 +429,21 @@ def test_no_host_script_runs_a_multiplexer_client_itself(name: str) -> None:
     for bad in ("/tmp/remo-tmux-", "/tmp/remo-tools", "/opt/remo"):
         for line in code.splitlines():
             if bad in line:
-                assert "target=/opt/remo,readonly" in line or (name == "remo-lib.sh.j2" and "$r" in line), (name, line)
+                # The browser editor's own mounts (spec 032, FR-031) are bind specs
+                # for remo's three folders, never a host command.
+                editor_mount = name == "remo-lib.sh.j2" and (
+                    re.search(
+                        r'"type=bind,source=\$(cs|state/(run|data)/\$label),target=/opt/remo-ide/(code-server,readonly|run|data)"',
+                        line,
+                    )
+                    # remo_ide_container_mounted reads what `docker inspect` says is mounted.
+                    or re.search(r"grep -qx '/opt/remo-ide/(code-server false|run true|data true)'", line)
+                )
+                assert (
+                    "target=/opt/remo,readonly" in line
+                    or (name == "remo-lib.sh.j2" and "$r" in line)
+                    or editor_mount
+                ), (name, line)
 
 
 @pytest.mark.parametrize("name", HOST_TEMPLATES)
@@ -449,9 +463,20 @@ def test_only_remo_term_and_remo_lib_name_a_socket_option() -> None:
 def test_no_container_ever_gets_a_socket_or_engine_socket_in_a_mount() -> None:
     for name in ("remo-session-shell.sh.j2", "remo-host.sh.j2", "remo-lib.sh.j2"):
         text = render(name, remo_version="1")
-        mounts = re.findall(r"--mount[^\n]*", text)
+        # Every bind spec any script hands the runtime: remo's tools folder
+        # read-only and, for a project with the editor marker, the editor's three
+        # folders (spec 032 FR-031). Never an engine's or a multiplexer's socket.
+        allowed = (
+            "target=/opt/remo,readonly",
+            "target=/opt/remo-ide/code-server,readonly",
+            "target=/opt/remo-ide/run",
+            "target=/opt/remo-ide/data",
+        )
+        mounts = re.findall(r"--mount[^\n]*|type=bind[^\n]*", text)
         for m in mounts:
-            assert "target=/opt/remo,readonly" in m, (name, m)
+            if m.rstrip('"') == "--mount":  # the flag's own assignment, not a spec
+                continue
+            assert any(a in m for a in allowed), (name, m)
             for bad in (".sock", "docker.sock", "podman.sock", "/run/user", "tmux"):
                 assert bad not in m, (name, m)
 

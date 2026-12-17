@@ -89,7 +89,9 @@ Full capability table: [transports](transports.md).
 | Combination | Status | Evidence | Notes |
 |---|---|---|---|
 | SSM connector (reach an exposed project through AWS Systems Manager) | **Preview** | [what has been verified](ssm-connector.md#what-has-been-verified); #207, #331 | Verified live once, for one deployment shape, before the switch to tmux. Shell only. |
-| Browser IDE in the dev container (`remo ide`) | **Planned** | #335, #336, #337 | Not built. `remo list` reports whether a host advertises IDE support. Use your editor's remote-SSH support meanwhile. |
+| Browser IDE in the dev container (`remo ide`), remote Linux host | **Preview** | [host and CLI tests](../tests/unit/test_remo_ide_host.py); [role tests](../tests/ansible/test_ide_role.py); [evidence](../specs/032-browser-session/evidence.md); #335 | Offline tests against a fake runtime and a real door. NOT RUN on a live host with a real browser and the real code-server (#335). The code-server release digests have not been compared with the publisher's own (evidence record). `deacon` runtime only (#337). |
+| Browser IDE on this machine (`remo local`), Linux | **Preview** | [loopback door tests](../tests/unit/test_remo_ide_host.py); [local setup test](../tests/unit/test_local_setup_playbook.py); #336 | Needs Caddy 2.11 or later on `PATH` (detected, never installed). No live run recorded (#336). |
+| Browser IDE on this machine (`remo local`), macOS | **Unverified** | NOT RUN — #336 | Reaches the editor through a host-side relay rather than a published port; never run on a Mac. |
 | Web console (`web` extra, `remo web`, `remo-web` image) | **Deprecated** | `lane:ci#frontend`, `lane:ci#docker-image`; [console guide](web-session-interface.md) | Frozen: security and breakage fixes only. Removal policy below. |
 
 ## Versions and compatibility

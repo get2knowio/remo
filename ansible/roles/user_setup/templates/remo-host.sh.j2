@@ -29,6 +29,12 @@
 #   remo-host move retire --project NAME --move-id ID --to LABEL --expect-digest D [--include-ignored] [--delete] --json
 #   remo-host backups list --json
 #   remo-host backups delete --id ID --json
+#   remo-host ide list --json
+#   remo-host ide status --project NAME --json
+#   remo-host ide enable --project NAME --json
+#   remo-host ide open --project NAME [--door unix|tcp:PORT] [--no-mint] [--recreate] --json
+#   remo-host ide stop --json
+#   remo-host ide logout --json
 #
 # JSON commands print ONLY the JSON payload to stdout; all diagnostics go
 # to stderr. `sessions attach` is interactive: it validates NAME then
@@ -130,7 +136,7 @@ get_host_tools_version() {
 # capabilities --json
 # ---------------------------------------------------------------------------
 cmd_capabilities() {
-    local version tmux_bool docker_bool rebuild_op host_kind host_kind_json
+    local version tmux_bool docker_bool rebuild_op host_kind host_kind_json ide_ops ide_bool
     version="$(get_host_tools_version)"
     tmux_bool="false"
     docker_bool="false"
@@ -157,13 +163,24 @@ cmd_capabilities() {
         local | remote) host_kind_json=",\"host_kind\":\"$host_kind\"" ;;
     esac
 
-    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status","jobs.list","jobs.cancel","exec.jobs","terminals.count","terminals.list","move.state","move.stop","move.pack","move.manifest","move.receive","move.discard","move.install","move.retire","backups.list","backups.delete"],"zellij":false,"tmux":%s,"docker":%s%s}\n' \
+    # Additive (spec 032): the browser editor's operations, advertised only
+    # when its parts are installed here (code-server, Caddy, the door helper).
+    ide_ops=""
+    ide_bool="false"
+    if remo_ide_installed; then
+        ide_ops=',"ide.list","ide.status","ide.enable","ide.open","ide.stop","ide.logout"'
+        ide_bool="true"
+    fi
+
+    printf '{"protocol_version":%d,"host_tools_version":"%s","projects_root":"%s","operations":["capabilities","sessions.list","sessions.attach","sessions.lookup","host.stats","projects.clone","projects.delete"%s,"projects.add","projects.remove","projects.list","jobs.status","jobs.list","jobs.cancel","exec.jobs","terminals.count","terminals.list","move.state","move.stop","move.pack","move.manifest","move.receive","move.discard","move.install","move.retire","backups.list","backups.delete"%s],"zellij":false,"tmux":%s,"docker":%s,"ide":%s%s}\n' \
         "$PROTOCOL_VERSION" \
         "$(json_escape "$version")" \
         "$(json_escape "$PROJECTS_DIR")" \
         "$rebuild_op" \
+        "$ide_ops" \
         "$tmux_bool" \
         "$docker_bool" \
+        "$ide_bool" \
         "$host_kind_json"
 }
 
@@ -1267,6 +1284,12 @@ cmd_projects_delete() {
         remo_end_host_terminals "$name" "$dir"
     fi
 
+    # The browser editor's per-project leftovers (spec 032): stop the editor,
+    # drop its door registration and its run/data folders. Best effort.
+    if [[ -x "$(dirname "${BASH_SOURCE[0]}")/remo-ide" ]]; then
+        "$(dirname "${BASH_SOURCE[0]}")/remo-ide" forget --project "$name" >/dev/null 2>&1 || true
+    fi
+
     if has_docker; then
         local container_ids
         container_ids="$(docker ps -aq --filter "label=devcontainer.local_folder=$dir" 2>/dev/null || true)"
@@ -1351,9 +1374,13 @@ cmd_projects_rebuild() {
     if $no_cache; then
         up_args+=(--build-no-cache)
     fi
-    if [[ "$DEVCONTAINER_BIN" == deacon ]] && remo_tools_release >/dev/null 2>&1; then
-        up_args+=({{ remo_container_tools_mount_flag | default('--mount') }} "type=bind,source=$REMO_TOOLS_ROOT,target=/opt/remo,readonly")
-    fi
+    # The tools mount and, for a project with the editor's marker, the
+    # editor's three (spec 032 FR-031): a rebuild never drops them.
+    remo_up_mounts "$DEVCONTAINER_BIN" "$name" "$dir" yes || {
+        echo "remo-host: projects rebuild: could not prepare the editor's folders" >&2
+        exit 5
+    }
+    up_args+=("${REMO_UP_MOUNTS[@]}")
 
     start_job rebuild "$name" "${REMO_RUNTIME_ARGS[@]}" "${up_args[@]}"
 }
@@ -2266,6 +2293,30 @@ case "${1:-}" in
                 ;;
         esac
         ;;
+    ide)
+        # The browser editor (spec 032): remo-ide does the work; this script
+        # stays the one protocol surface.
+        shift
+        case "${1:-}" in
+            list | status | enable | open | stop | logout)
+                REMO_IDE_BIN="$(dirname "${BASH_SOURCE[0]}")/remo-ide"
+                [[ -x "$REMO_IDE_BIN" ]] || REMO_IDE_BIN="$HOME/.local/bin/remo-ide"
+                if [[ ! -x "$REMO_IDE_BIN" ]]; then
+                    echo "remo-host: unsupported subcommand: ide $1 (remo-ide is not installed)" >&2
+                    exit 4
+                fi
+                exec "$REMO_IDE_BIN" "$@"
+                ;;
+            "")
+                echo "remo-host: usage: remo-host ide {list|status|enable|open|stop|logout} ... --json" >&2
+                exit 2
+                ;;
+            *)
+                echo "remo-host: unsupported subcommand: ide $1" >&2
+                exit 4
+                ;;
+        esac
+        ;;
     jobs)
         shift
         case "${1:-}" in
@@ -2297,7 +2348,7 @@ case "${1:-}" in
         exit 0
         ;;
     "")
-        echo "remo-host: usage: remo-host {capabilities|sessions|host|projects|jobs|move|backups} ..." >&2
+        echo "remo-host: usage: remo-host {capabilities|sessions|host|projects|jobs|ide|move|backups} ..." >&2
         exit 2
         ;;
     *)

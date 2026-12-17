@@ -1,7 +1,10 @@
-# Contract: `remo ide` (slice 2, design)
+# Contract: `remo ide` (slices 2 and 3)
 
-Implements FR-001 to FR-007. Not built in slice 1; this records the shape
-slice 2 implements and tests.
+Implements FR-001 to FR-007. Built in slice 2 (remote hosts) and slice 3
+(local hosts, `--door tcp:PORT`, no forward). Additions over the first
+design: `--yes/-y` answers the one confirmation (enable, recreate, upgrade;
+end of input declines); `--stop` and `--logout` never start a stopped
+instance; there is no `--json` (foreground command).
 
     remo ide [HOST] [-p PROJECT] [--no-open] [--port N]
     remo ide HOST --stop

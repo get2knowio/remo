@@ -721,7 +721,9 @@ def test_caddyfile_gives_caddys_own_error_answers_the_same_headers() -> None:
 
 
 def test_caddyfile_has_no_listener_but_the_bind() -> None:
-    text = _render_caddyfile("/s", "unix//s/door.sock|0600")
+    rendered = _render_caddyfile("/s", "unix//s/door.sock|0600")
+    # Comments may name the loopback door of a local host; the directives may not.
+    text = "\n".join(ln for ln in rendered.splitlines() if not ln.lstrip().startswith("#"))
     assert "127.0.0.1" not in text and ":80" not in text and ":443" not in text
 
 

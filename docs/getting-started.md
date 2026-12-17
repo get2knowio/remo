@@ -108,9 +108,10 @@ remo resume    # in the same terminal tab: back to the project it was in
 
 `remo list` shows whether each host advertises IDE support (`IDE` column,
 `ide` in `--json`): `available`, `unavailable`, or `unknown` when the host
-did not answer. A browser IDE inside the dev container is planned
-([spec 032](../specs/032-browser-session/spec.md)); until a host advertises it,
-use your editor's own remote-SSH support against the host you registered.
+did not answer. Where a host advertises it, `remo ide HOST -p PROJECT` opens a
+browser editor inside the dev container
+([README](../README.md#browser-editor)); otherwise, or if you prefer your own
+editor, use its remote-SSH support against the host you registered.
 
 ## Keeping hosts current, and recovering
 

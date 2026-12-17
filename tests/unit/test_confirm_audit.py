@@ -28,6 +28,11 @@ REVIEWED: dict[tuple[str, str], tuple[int, bool, str]] = {
         True,
         "wrapper handed to providers/connector",
     ),
+    ("src/remo_cli/cli/ide.py", "_ask"): (
+        1,
+        True,
+        "remo ide --yes; the one place the command asks (enable, upgrade, recreate); EOF declines",
+    ),
     ("src/remo_cli/cli/jobs.py", "cancel"): (1, True, "remo jobs cancel --yes"),
     ("src/remo_cli/cli/projects.py", "move.ask"): (
         1,

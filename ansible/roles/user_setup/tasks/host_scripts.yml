@@ -53,6 +53,17 @@
     group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
     mode: '0755'
 
+# Spec 032: the browser editor's launcher/supervisor (remo-host's `ide` verbs
+# run it). Installed everywhere the other scripts are; it refuses cleanly (exit
+# 14) when code-server/Caddy are not installed.
+- name: Install remo-ide script
+  ansible.builtin.template:
+    src: remo-ide.sh.j2
+    dest: "{{ remo_scripts_home | default('/home/' ~ remo_user) }}/.local/bin/remo-ide"
+    owner: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    group: "{{ omit if (remo_local_install | default(false) | bool) else remo_user }}"
+    mode: '0755'
+
 - name: Install remo-session-shell script
   ansible.builtin.template:
     src: remo-session-shell.sh.j2

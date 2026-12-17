@@ -98,9 +98,9 @@ def test_readme_web_section_is_a_short_notice() -> None:
         assert phrase not in body, f"README web section still pitches the console: {phrase!r}"
 
 
-def test_readme_intro_does_not_present_an_ide_as_available() -> None:
+def test_readme_intro_names_the_browser_editor_command() -> None:
     intro = (REPO_ROOT / "README.md").read_text(encoding="utf-8").split("## Installation", 1)[0]
-    assert "not available" in intro and "IDE" in intro
+    assert "`remo ide`" in intro and "planned" not in intro and "not available" not in intro
 
 
 @pytest.mark.parametrize("page", NEW_PAGES)

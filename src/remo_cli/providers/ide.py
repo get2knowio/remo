@@ -1,0 +1,239 @@
+"""Business logic for ``remo ide`` — the browser editor (spec 032).
+
+The host side is ``remo-host ide ...`` (``remo-ide.sh.j2``); this module reaches
+it through the host's transport (SSH, or this machine for the ``local`` host)
+and turns its exit statuses into the ``core/errors.py`` taxonomy.
+
+No Click, no ``sys.exit``. Questions that need a person (enable a project,
+recreate a container) are the CLI's: this module reports what it found and
+refuses; it never asks.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from remo_cli.core.errors import OperationFailedError, PreconditionError
+from remo_cli.core.host_access import get_host_access
+from remo_cli.core.ide import validate_door_port, validate_host_id, validate_label, validate_secret
+from remo_cli.core.known_hosts import upgrade_command_for
+from remo_cli.core.remo_host_client import (
+    RemoHostClientError,
+    RemoHostCommandError,
+    get_capabilities,
+    run_remo_host_words,
+)
+from remo_cli.models.host import KnownHost
+from remo_cli.providers.projects import _host_tools_too_old, resolve_host
+
+__all__ = [
+    "IdeStatus",
+    "OpenResult",
+    "enable",
+    "ide_unavailable_reason",
+    "list_enabled",
+    "logout",
+    "open_editor",
+    "resolve_host",
+    "status",
+    "stop",
+]
+
+#: The editor's longest wait: a container build and a first start.
+OPEN_TIMEOUT_S = 1800.0
+#: ``stop`` waits up to 150 seconds for the editors' supervisors (all at once),
+#: then ends the door and its helper (remo-ide.sh.j2 ``cmd_stop``).
+STOP_TIMEOUT_S = 240.0
+QUICK_TIMEOUT_S = 30.0
+
+#: ``remo-ide open`` exit statuses (remo-ide.sh.j2 header), with the message
+#: stem the CLI shows; the host's own stderr line follows it.
+_OPEN_REFUSALS: dict[int, str] = {
+    10: "the project is not enabled for the browser editor",
+    11: "this host's devcontainer runtime cannot mount the editor read-only; "
+    "the editor needs deacon (--devcontainer-runtime deacon)",
+    12: "this container's image cannot run the editor",
+    13: "the container's user is not this host's remo user (matching uid), so the editor cannot be run there",
+    14: "the editor is not installed on this host",
+    15: "the dev container must be recreated to carry the editor's mounts",
+    16: "the host's front door is already running in another mode; stop it first",
+    17: "no container engine is available on this host",
+}
+
+
+@dataclass(frozen=True)
+class IdeStatus:
+    project: str
+    enabled: bool
+    devcontainer: bool
+    runtime: str
+    runtime_supported: bool
+    container: str
+    mounted: bool | None
+    terminals: int | None
+    editor: bool
+    editors: int
+    #: The port of a loopback door (local host) that already runs, if any.
+    door_port: int | None = None
+
+
+@dataclass(frozen=True)
+class OpenResult:
+    host_id: str
+    label: str
+    door_socket: str | None
+    door_port: int | None
+    editors: int
+    secret: str | None
+
+
+class NeedsRecreate(PreconditionError):
+    """Exit 15: the container exists without the editor's mounts."""
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _prefix(host: KnownHost) -> list[str]:
+    return get_host_access(host).command_prefix(host, batch=True)
+
+
+def _run(host: KnownHost, words: list[str], *, timeout: float = QUICK_TIMEOUT_S) -> dict[str, Any]:
+    try:
+        return run_remo_host_words(_prefix(host), ["ide", *words], timeout=timeout)
+    except RemoHostCommandError as e:
+        text = e.stderr.strip()
+        if e.returncode == 3:
+            raise PreconditionError(text or str(e)) from e
+        if e.returncode in _OPEN_REFUSALS and words[0] == "open":
+            stem = _OPEN_REFUSALS[e.returncode]
+            if e.returncode == 15:
+                raise NeedsRecreate(f"{stem}. {text}".strip()) from e
+            raise PreconditionError(f"{stem}. {text}".strip()) from e
+        if _host_tools_too_old(e):
+            raise PreconditionError(
+                f"{host.name}'s host tools are too old for the browser editor — "
+                f"run: {upgrade_command_for(host)}"
+            ) from e
+        raise OperationFailedError(text or str(e)) from e
+    except RemoHostClientError as e:
+        raise OperationFailedError(str(e)) from e
+
+
+def ide_unavailable_reason(host: KnownHost) -> str | None:
+    """Why *host* cannot run the editor, or ``None`` when it can (FR-002).
+
+    A host that does not advertise the editor in ``remo-host capabilities``, or
+    has not switched to tmux (spec 033), needs an upgrade."""
+    try:
+        caps = get_capabilities(_prefix(host))
+    except RemoHostCommandError as e:
+        if _host_tools_too_old(e):
+            return "its host tools are too old"
+        raise OperationFailedError(str(e)) from e
+    except RemoHostClientError as e:
+        raise OperationFailedError(str(e)) from e
+    if not caps.tmux:
+        return "it has not switched to tmux terminals yet"
+    if not caps.ide or "ide.open" not in caps.operations:
+        return "the browser editor is not installed on it"
+    return None
+
+
+def list_enabled(host: KnownHost) -> list[str]:
+    """Names of *host*'s projects that carry the editor marker."""
+    payload = _run(host, ["list", "--json"])
+    entries = payload.get("projects")
+    if not isinstance(entries, list):
+        raise OperationFailedError("the host's editor listing has no 'projects' array")
+    names: list[str] = []
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def status(host: KnownHost, project: str) -> IdeStatus:
+    """What the CLI must know before it changes anything for *project*."""
+    p = _run(host, ["status", "--project", project, "--json"])
+    terminals = p.get("terminals")
+    mounted = p.get("mounted")
+    door_port = p.get("door_port")
+    return IdeStatus(
+        project=project,
+        enabled=p.get("enabled") is True,
+        devcontainer=p.get("devcontainer") is True,
+        runtime=str(p.get("runtime", "")),
+        runtime_supported=p.get("runtime_supported") is not False,
+        container=str(p.get("container", "unknown")),
+        mounted=mounted if isinstance(mounted, bool) else None,
+        terminals=terminals
+        if isinstance(terminals, int) and not isinstance(terminals, bool)
+        else None,
+        editor=p.get("editor") is True,
+        editors=_count(p.get("editors")),
+        door_port=door_port
+        if isinstance(door_port, int)
+        and not isinstance(door_port, bool)
+        and 1024 <= door_port <= 65535
+        else None,
+    )
+
+
+def enable(host: KnownHost, project: str) -> bool:
+    """Create the project's marker; returns whether it is now excluded from git."""
+    p = _run(host, ["enable", "--project", project, "--json"])
+    return p.get("excluded") is True
+
+
+def open_editor(
+    host: KnownHost,
+    project: str,
+    *,
+    door: str,
+    mint: bool,
+    recreate: bool,
+) -> OpenResult:
+    """Make the container, the editor and the door ready (FR-003).
+
+    *door* is ``unix`` (remote hosts) or ``tcp:PORT`` (the local host).
+    Starts only what is not running; a second call starts nothing."""
+    words = ["open", "--project", project, "--door", door, "--json"]
+    if not mint:
+        words.append("--no-mint")
+    if recreate:
+        words.append("--recreate")
+    p = _run(host, words, timeout=OPEN_TIMEOUT_S)
+    socket_path = p.get("door_socket")
+    port = p.get("door_port")
+    if (socket_path is None) == (port is None):
+        raise OperationFailedError("the host named neither one door socket nor one door port")
+    if socket_path is not None and not isinstance(socket_path, str):
+        raise OperationFailedError("the host returned an invalid door socket path")
+    secret = p.get("secret")
+    editors = p.get("editors")
+    return OpenResult(
+        host_id=validate_host_id(p.get("host_id")),
+        label=validate_label(p.get("label")),
+        door_socket=socket_path,
+        door_port=None if port is None else validate_door_port(port),
+        editors=editors if isinstance(editors, int) and not isinstance(editors, bool) else 0,
+        secret=None if secret is None else validate_secret(secret),
+    )
+
+
+def stop(host: KnownHost) -> tuple[int, bool]:
+    """Stop every editor and the door on *host*: ``(editors stopped, door stopped)``."""
+    p = _run(host, ["stop", "--json"], timeout=STOP_TIMEOUT_S)
+    n = p.get("editors_stopped")
+    return (n if isinstance(n, int) and not isinstance(n, bool) else 0), p.get(
+        "door_stopped"
+    ) is True
+
+
+def logout(host: KnownHost) -> None:
+    """Invalidate every door cookie and pending login link on *host* (FR-006)."""
+    _run(host, ["logout", "--json"])
