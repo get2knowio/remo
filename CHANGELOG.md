@@ -1,5 +1,52 @@
 # Changelog
 
+## [5.0.0](https://github.com/get2knowio/remo/compare/v4.4.2...v5.0.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sessions:** detach is now Ctrl-] then d. Ctrl-d reaches the program in the terminal (at a shell prompt it ends the shell, and so the terminal). Live Zellij sessions end when a host switches; see docs/upgrading-to-6.md.
+* **sessions:** Remo migrates managed project sessions from Zellij to tmux.
+* **install:** remo-cli is no longer published to PyPI; 4.4.2 is the last PyPI version. Install and upgrade with install.sh / remo self-update.
+* `remo shell -p PROJECT --exec CMD` now exits with CMD's exit status on remote hosts too (previously always 0); an ssh connection failure during `--exec` exits 255. Plain `remo shell` sessions without `--exec` are unchanged.
+* **providers:** AWS support requires `remo-cli[ec2]`; the provider type and CLI group are `ec2` (`remo aws` remains as a deprecated alias).
+
+### Features
+
+* **cli:** `remo resume` puts each terminal tab back in its own session (spec 028) ([#249](https://github.com/get2knowio/remo/issues/249)) ([a90ea9b](https://github.com/get2knowio/remo/commit/a90ea9b2dc430c74b508ed9213620ba040bd60df))
+* **cli:** doctor, list, detached jobs and predictable automation output (spec 039) ([#355](https://github.com/get2knowio/remo/issues/355)) ([2609694](https://github.com/get2knowio/remo/commit/2609694bf429d079248e8b30bc92016ce949193b))
+* **ide:** remo ide on remote and local hosts (spec 032 slices 2-3) ([#376](https://github.com/get2knowio/remo/issues/376)) ([e4ca9a3](https://github.com/get2knowio/remo/commit/e4ca9a3e5a8a1deba6e90fdd326964fae7d8d43c))
+* **ide:** the editor door, terminal-panel extension and pinned-artifact role (spec 032, slice 1) ([#339](https://github.com/get2knowio/remo/issues/339)) ([5945b8f](https://github.com/get2knowio/remo/commit/5945b8f33e4a53fd287db0cdb5a0160ee361e4cd))
+* **install:** one install path for every release — GitHub Releases + install.sh --with; never PyPI (spec 031) ([#291](https://github.com/get2knowio/remo/issues/291)) ([d245472](https://github.com/get2knowio/remo/commit/d245472a3955d310121543c05dd41c58ad6b30b4))
+* **local:** reach a local host over SSH too — same menu, sessions and index (spec 030) ([#284](https://github.com/get2knowio/remo/issues/284)) ([62b16f0](https://github.com/get2knowio/remo/commit/62b16f0dc534f42d73478ea2b490f217a50e4f4c)), refs [#285](https://github.com/get2knowio/remo/issues/285) [#286](https://github.com/get2knowio/remo/issues/286)
+* **local:** the machine remo runs on is a Remo host — no VM, no SSH (spec 029) ([#282](https://github.com/get2knowio/remo/issues/282)) ([ec445bb](https://github.com/get2knowio/remo/commit/ec445bbcabb4e076deea06340461d891ca54a739))
+* **projects:** move a project between hosts without losing uncommitted work (spec 041) ([#370](https://github.com/get2knowio/remo/issues/370)) ([19bddc3](https://github.com/get2knowio/remo/commit/19bddc3a51f2f0627545a8265e3976f0451f021e))
+* **providers:** ship AWS as the remo-provider-ec2 plugin, type renamed aws -&gt; ec2 ([#258](https://github.com/get2knowio/remo/issues/258)) ([#261](https://github.com/get2knowio/remo/issues/261)) ([0267c99](https://github.com/get2knowio/remo/commit/0267c992730a84dbf13e1cf9d3cceb701265eba7))
+* **providers:** ship Hetzner as the remo-provider-hetzner plugin ([#222](https://github.com/get2knowio/remo/issues/222)) ([#259](https://github.com/get2knowio/remo/issues/259)) ([ff15057](https://github.com/get2knowio/remo/commit/ff15057cb7ed74206552b307e8acec2a4ac502da))
+* **sessions:** project sessions run on tmux, with several terminals and a status row (spec 033, slice 1) ([#315](https://github.com/get2knowio/remo/issues/315)) ([20257b0](https://github.com/get2knowio/remo/commit/20257b0963ad3ad8a3cced2a898d212adaed87b0))
+* **sessions:** select and count project terminals (spec 033, slice 2) ([#321](https://github.com/get2knowio/remo/issues/321)) ([66515a9](https://github.com/get2knowio/remo/commit/66515a968bfd19cfd012f03a7233563036b0f99b))
+* **transports:** qualify forwarding, copy and resume; label the SSM connector a preview (spec 037) ([#338](https://github.com/get2knowio/remo/issues/338)) ([1458204](https://github.com/get2knowio/remo/commit/14582047c08f6fe2b3c2c90e87de56671df0449a))
+
+
+### Bug Fixes
+
+* **ansible:** defer a zellij upgrade while sessions are live ([#242](https://github.com/get2knowio/remo/issues/242)) ([46617a3](https://github.com/get2knowio/remo/commit/46617a368598f4efcd42efa4f73f8edaa54c338f))
+* **ansible:** resolve the Hetzner resize volume name; retry plugin upgrades ([#341](https://github.com/get2knowio/remo/issues/341)) ([b6c707f](https://github.com/get2knowio/remo/commit/b6c707f94c66da63c9fc03398b1d986f95648abf))
+* **ci:** cleanup actually matches AWS CI resources; reap Hetzner volumes/firewalls ([#265](https://github.com/get2knowio/remo/issues/265)) ([890e6c1](https://github.com/get2knowio/remo/commit/890e6c16cd1e9937ffce8157e6989de5462f1d78))
+* **ci:** cleanup must never delete the CI's own IAM role ([#272](https://github.com/get2knowio/remo/issues/272)) ([f1e21e8](https://github.com/get2knowio/remo/commit/f1e21e8cc7fc33fab8a52539f4b67b9b666a7305))
+* **ci:** never orphan a smoke-test snapshot; reap stale CI snapshots ([#262](https://github.com/get2knowio/remo/issues/262)) ([9891cb7](https://github.com/get2knowio/remo/commit/9891cb7f7c08c7a87cf1c5ae7febf361aa46c40f))
+* **deacon:** pin deacon v0.5.0 ([#300](https://github.com/get2knowio/remo/issues/300)) ([3f14ffe](https://github.com/get2knowio/remo/commit/3f14ffed2a9551d2636746ff6106098b755363c9)), refs [#218](https://github.com/get2knowio/remo/issues/218)
+* **deps:** bump vite to 8.4.4 for the dev-server RCE advisory ([#353](https://github.com/get2knowio/remo/issues/353)) ([720f11f](https://github.com/get2knowio/remo/commit/720f11f860a6bf2f6b00c633e761fe7cbae1631d))
+* **ec2:** snapshot list, delete and restore skip terminated instances ([#325](https://github.com/get2knowio/remo/issues/325)) ([5023293](https://github.com/get2knowio/remo/commit/5023293cb92957a70f72ccdc3cd266cac16ff97e))
+* **install:** qualify release readiness and stable lookup (spec 034) ([#319](https://github.com/get2knowio/remo/issues/319)) ([94dd3e6](https://github.com/get2knowio/remo/commit/94dd3e64a8f93189980bd298c3058da60f65047b))
+* issue sweep for spec 029 ([#283](https://github.com/get2knowio/remo/issues/283)) ([cb5d865](https://github.com/get2knowio/remo/commit/cb5d8657e5e4122dbcd86339ac16b4ec81d3cc92)), refs [#279](https://github.com/get2knowio/remo/issues/279) [#280](https://github.com/get2knowio/remo/issues/280) [#281](https://github.com/get2knowio/remo/issues/281)
+* **providers:** lifecycle, persistence and registry safety (spec 036) ([#333](https://github.com/get2knowio/remo/issues/333)) ([7ad6eae](https://github.com/get2knowio/remo/commit/7ad6eae2dbb2324e66bdd1716a95e03da268077e))
+* **security:** bootstrap host trust for new EC2 and Hetzner servers ([#324](https://github.com/get2knowio/remo/issues/324)) ([25bf057](https://github.com/get2knowio/remo/commit/25bf057b126d7328f3b98d25798ac2ac21061238))
+* **security:** verify host and workspace trust (spec 035) ([#320](https://github.com/get2knowio/remo/issues/320)) ([55f8233](https://github.com/get2knowio/remo/commit/55f8233abde29b8aa67c14b57dda8d9b93fedfa0))
+* **self-update:** flush before the installer runs; drop the remo-cli executable ([#294](https://github.com/get2knowio/remo/issues/294)) ([acb88d8](https://github.com/get2knowio/remo/commit/acb88d8d61bbeb902c1cd8e654caabb955e3f588))
+* **session-shell:** keep a shared devcontainer running on session exit ([#303](https://github.com/get2knowio/remo/issues/303)) ([fe6762d](https://github.com/get2knowio/remo/commit/fe6762dfd71fd245e1a0fa7141bfc8160c2c8442))
+* **tests:** make the forged-signature check in test_cookie_checks always forge ([#340](https://github.com/get2knowio/remo/issues/340)) ([f872030](https://github.com/get2knowio/remo/commit/f87203054f70f20c9c87e2e0ab2153f83d4f0e25))
+
 ## [4.4.2](https://github.com/get2knowio/remo/compare/v4.4.1...v4.4.2) (2026-10-04)
 
 
