@@ -82,7 +82,7 @@ def test_registry_entry_kept_when_teardown_fails(tmp_config_dir, entry, mocker, 
     assert calls == ["list_snapshots", "teardown"]
     # A failed teardown is not evidence the resource is gone (FR-002).
     assert [h.name for h in get_known_hosts(type_filter="incus")] == [entry.name]
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err  # a warning: stderr (#220)
     assert "'box1' is still registered" in out
     assert "remo incus destroy" in out
     assert "remo remove box1 --forget" in out
@@ -147,7 +147,7 @@ def test_registry_removal_failure_warns_but_does_not_mask_success(tmp_config_dir
     _run(entry, calls=calls, auto_confirm=True, mocker=mocker)
 
     assert calls == ["list_snapshots", "teardown"]
-    assert "disk full" in capsys.readouterr().out
+    assert "disk full" in capsys.readouterr().err
 
 
 def test_ssh_guard_raises_precondition_error(tmp_config_dir, mocker):

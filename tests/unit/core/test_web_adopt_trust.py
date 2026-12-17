@@ -506,11 +506,12 @@ class TestConfirmPersistsTrust:
         assert result.decision == "trusted"
         assert result.lines == [f"{HOST} {ED25519_KEY}"]
         assert result.detail == "fingerprint confirmed interactively"
-        out = capsys.readouterr().out
+        captured = capsys.readouterr()
         # The path reaches the operator through the OSError rather than being
         # interpolated a second time into the warning body — it still has to be
-        # there, whichever way it arrives.
-        assert str(store) in out
+        # there, whichever way it arrives. Warnings go to stderr (#220).
+        assert str(store) in captured.err
+        assert str(store) not in captured.out
         assert not store.exists()
 
 

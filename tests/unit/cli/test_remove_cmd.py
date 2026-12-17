@@ -44,3 +44,15 @@ def test_forget_help_says_local_registry_only(runner) -> None:
     result = runner.invoke(remove, ["--help"])
     assert "--forget" in result.output
     assert "never contacts the provider" in " ".join(result.output.split())
+
+
+def test_end_of_input_declines_with_exit_3_and_keeps_the_host(runner, tmp_config_dir) -> None:
+    """FR-005/FR-006: a closed stdin is "no"; declined exits 3, nothing changes."""
+    from remo_cli.core.known_hosts import get_known_hosts, save_known_host
+    from remo_cli.models.host import KnownHost
+
+    save_known_host(KnownHost(type="ssh", name="box", host="192.0.2.10", user="dev"))
+    result = runner.invoke(remove, ["box"], input="")
+    assert result.exit_code == 3
+    assert "No answer received" in result.stderr and "--yes" in result.stderr
+    assert [h.name for h in get_known_hosts(type_filter="ssh")] == ["box"]

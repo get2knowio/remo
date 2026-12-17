@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import click
 
-from remo_cli.cli.providers.factory import provider_command
+from remo_cli.cli._json import json_command
 
 
 @click.command("add")
@@ -145,13 +145,29 @@ def remove(name: str, assume_yes: bool, forget: bool) -> None:
     default=False,
     help="Stream raw ansible-playbook output.",
 )
-@provider_command
+@click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    default=False,
+    help="Show the upgrade plan (versions, tools, command) and change nothing.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="With --dry-run: print the plan as one JSON document on stdout.",
+)
+@json_command
 def configure(
     name: str,
     tools_only: tuple[str, ...],
     tools_skip: tuple[str, ...],
     assume_yes: bool,
     verbose: bool,
+    dry_run: bool = False,
+    as_json: bool = False,
 ) -> None:
     """Install or refresh remo's dev tools on a host added with 'remo add'.
 
@@ -166,12 +182,32 @@ def configure(
     Examples:
       remo configure mybox
       remo configure mybox --skip docker --yes
+      remo configure mybox --dry-run
     """
     from remo_cli.core.validation import validate_name  # noqa: PLC0415
     from remo_cli.core.web_drift import emit_out_of_date_notice  # noqa: PLC0415
     from remo_cli.providers.added import configure as provider_configure  # noqa: PLC0415
 
     validate_name(name)
+    if as_json and not dry_run:
+        raise click.UsageError("--json is only available with --dry-run")
+    if dry_run:
+        # Never the configure play, never a prompt (spec 039 FR-040).
+        from remo_cli.core.known_hosts import guard_added_ssh_host_only  # noqa: PLC0415
+        from remo_cli.core.output import emit_json  # noqa: PLC0415
+        from remo_cli.core.upgrade_plan import build_upgrade_plan, render_plan  # noqa: PLC0415
+
+        plan = build_upgrade_plan(
+            guard_added_ssh_host_only(name),
+            base_command=f"remo configure {name}",
+            only=tools_only,
+            skip=tools_skip,
+        )
+        if as_json:
+            emit_json({"plan": plan.to_dict()})
+        else:
+            click.echo(render_plan(plan))
+        return
     provider_configure(
         name=name,
         tools_only=tools_only,

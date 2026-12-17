@@ -74,7 +74,7 @@ remo shell local -p api                 # straight into api's tmux session / dev
 remo shell local -p api --new            # open another terminal in that project
 remo shell local -p api --terminal 2     # attach to the existing terminal by number or name
 remo shell local -p api --exec 'git status'   # run a command in its devcontainer; its exit status is yours
-remo shell local -p api --detach --exec 'make long-job'
+remo shell local -p api --detach --exec 'make long-job'   # a job: follow it with `remo jobs list local`
 remo resume                             # put this terminal tab back where it was
 ```
 

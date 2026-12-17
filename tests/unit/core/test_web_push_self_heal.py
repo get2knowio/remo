@@ -550,7 +550,7 @@ class TestRepairFailuresStillWriteTheCache:
         # instance would re-arm the very `unchanged` fast path #122 fixed.
         assert cache.instances == {}
         assert result.outcomes[0].outcome == OUTCOME_REPAIRED
-        assert "re-push the mirror after repair" in capsys.readouterr().out
+        assert "re-push the mirror after repair" in capsys.readouterr().err
 
     def test_repair_put_failure_skips_the_re_verify(
         self, tmp_config_dir, api_client, registry, mocker, _failing_first_verify
@@ -600,4 +600,4 @@ class TestRepairFailuresStillWriteTheCache:
         # an instance we cannot confirm is never cached.
         assert cache.instances == {}
         assert result.verify["all_passed"] is False
-        assert "report below predates the repair" in capsys.readouterr().out
+        assert "report below predates the repair" in capsys.readouterr().err

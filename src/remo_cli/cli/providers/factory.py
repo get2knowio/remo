@@ -19,6 +19,7 @@ from typing import Any
 
 import click
 
+from remo_cli.cli._json import json_command
 from remo_cli.core.errors import PreconditionError, ProviderError, UserAbortedError
 from remo_cli.core.known_hosts import get_known_hosts
 from remo_cli.core.lifecycle import run_destroy
@@ -175,6 +176,10 @@ def _build_create(descriptor: ProviderDescriptor) -> click.Command:
 
     def run(**kwargs: Any) -> int | None:
         module = get_provider(descriptor.type_name)
+        if descriptor.cost_notice:
+            # stderr, before anything is provisioned; never a prompt, so an
+            # existing script keeps working (spec 039 FR-031).
+            print_warning(descriptor.cost_notice)
         rc: int | None = module.create(**kwargs)
         # create() always returns None now (raises OperationFailedError on
         # failure); rc is checked for backward compatibility with any future
@@ -268,12 +273,30 @@ def _build_destroy(descriptor: ProviderDescriptor) -> click.Command:
     )
 
 
+#: `upgrade --dry-run` (spec 039 FR-040): the catalog DRY_RUN's help is about
+#: the registry (sync); this one is about the host.
+UPGRADE_DRY_RUN = dataclasses.replace(
+    DRY_RUN, help="Show the upgrade plan (versions, tools, command) and change nothing."
+)
+JSON_FLAG = OptionSpec(
+    name="--json", param="as_json", is_flag=True, default=False,
+    help="With --dry-run: print the plan as one JSON document on stdout.",
+)
+
+
 def _build_upgrade(descriptor: ProviderDescriptor) -> click.Command:
-    options = [*descriptor.upgrade_options, ONLY, SKIP, VERBOSE]
+    options = [*descriptor.upgrade_options, ONLY, SKIP, VERBOSE, UPGRADE_DRY_RUN, JSON_FLAG]
     params: list[click.Parameter] = [_instance_argument(descriptor, param="name")]
     params.extend(_click_option(o, descriptor) for o in options)
 
     def run(**kwargs: Any) -> None:
+        dry_run = kwargs.pop("dry_run", False)
+        as_json = kwargs.pop("as_json", False)
+        if as_json and not dry_run:
+            raise click.UsageError("--json is only available with --dry-run")
+        if dry_run:
+            _print_upgrade_plan(descriptor, kwargs, as_json=as_json)
+            return
         module = get_provider(descriptor.type_name)
         module.upgrade(**kwargs)
 
@@ -281,8 +304,29 @@ def _build_upgrade(descriptor: ProviderDescriptor) -> click.Command:
         "upgrade",
         help=f"Refresh dev tools on {_a_or_an(descriptor.display_name)} {descriptor.display_name} instance.",
         params=params,
-        callback=provider_command(run),
+        callback=json_command(run),
     )
+
+
+def _print_upgrade_plan(descriptor: ProviderDescriptor, kwargs: dict[str, Any], *, as_json: bool) -> None:
+    """Never touches the provider module: no Ansible, no pre-connect hook (FR-040)."""
+    from remo_cli.core.known_hosts import upgrade_command_for
+    from remo_cli.core.output import emit_json
+    from remo_cli.core.upgrade_plan import build_upgrade_plan, render_plan
+
+    entry = _resolve_entry(descriptor, kwargs["name"])
+    plan = build_upgrade_plan(
+        entry,
+        # The exact spelling remo prints everywhere else (host-scoped
+        # providers need --host and the host-user flag, #243).
+        base_command=upgrade_command_for(entry),
+        only=tuple(kwargs.get("tools_only") or ()),
+        skip=tuple(kwargs.get("tools_skip") or ()),
+    )
+    if as_json:
+        emit_json({"plan": plan.to_dict()})
+    else:
+        click.echo(render_plan(plan))
 
 
 def _build_resize(descriptor: ProviderDescriptor) -> click.Command:
@@ -488,7 +532,9 @@ def _build_snapshot_group(descriptor: ProviderDescriptor) -> click.Group:
                 # Before the question, so the answer is given knowing it.
                 _note_snapshot_excludes(descriptor, entry.name)
             if not auto_confirm and not confirm(
-                f"{verb.capitalize()} snapshot '{snap_name}' of '{instance}'?", default=False
+                f"{verb.capitalize()} snapshot '{snap_name}' of '{instance}'?",
+                default=False,
+                yes_flag="--yes",
             ):
                 raise UserAbortedError("Aborted.")
             module = get_provider(descriptor.type_name)

@@ -79,7 +79,7 @@ def run_destroy(
 
     if not auto_confirm:
         prompt = f"Destroy {provider_label} instance '{display_name}'{location_suffix}? This cannot be undone."
-        if not confirm(prompt):
+        if not confirm(prompt, yes_flag="--yes"):
             raise UserAbortedError("Aborted.")
 
     print_info(f"Destroying {provider_label} instance '{display_name}'...")

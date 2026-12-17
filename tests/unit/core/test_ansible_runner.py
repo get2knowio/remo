@@ -321,6 +321,22 @@ class TestFilterLine:
         assert result is not None
         assert "Setup server" in result
 
+    def test_play_line_has_no_color_when_stdout_is_not_a_terminal(self, monkeypatch):
+        """Spec 039 FR-003: piped configure output carries no ANSI sequences."""
+        from remo_cli.core import ansible_runner
+
+        monkeypatch.setattr(ansible_runner, "use_color", lambda stream: False)
+        result = ansible_runner._filter_line("PLAY [Setup server] **********", [""])
+        assert result is not None and "\033[" not in result
+        assert "Setup server" in result
+
+    def test_play_line_is_colored_on_a_terminal(self, monkeypatch):
+        from remo_cli.core import ansible_runner
+
+        monkeypatch.setattr(ansible_runner, "use_color", lambda stream: True)
+        result = ansible_runner._filter_line("PLAY [Setup server] **********", [""])
+        assert result is not None and ansible_runner.BLUE in result
+
     def test_task_line_is_buffered(self):
         """TASK [...] **** lines are buffered in pending, not printed."""
         from remo_cli.core.ansible_runner import _filter_line

@@ -436,8 +436,10 @@ class TestTeardown:
 
         providers_aws.teardown(entry, remove_storage=True)
 
-        out = capsys.readouterr().out
-        assert "remove-storage will destroy all data" in out
+        # Warnings go to stderr from core 039 on, stdout before; the plugin
+        # supports both cores, so either stream counts.
+        captured = capsys.readouterr()
+        assert "remove-storage will destroy all data" in captured.out + captured.err
 
     def test_region_falls_back_to_get_aws_region_when_blank(
         self, mocker, tmp_config_dir, monkeypatch

@@ -325,8 +325,8 @@ class TestSetup:
             ],
         )
         local.setup()
-        out = capsys.readouterr().out
-        assert "container engine: stopped" in out and "gh not found" in out
+        err = capsys.readouterr().err  # warnings are diagnostics (stderr, #220)
+        assert "container engine: stopped" in err and "gh not found" in err
 
 
 class TestProjectVerbs:
@@ -609,7 +609,8 @@ class TestSwitchNote:
         self._host_info(home, "multiplexer=tmux\n")
         monkeypatch.setattr(local.shutil, "which", lambda *a, **k: None)
         local.setup()
-        out = capsys.readouterr().out
+        captured = capsys.readouterr()
+        out = captured.out + captured.err
         assert "Zellij" not in out and "pending" not in out
 
     @pytest.mark.parametrize("text", [None, "host_kind=local\nmenu_command=1\n", "multiplexer=zellij\n"])
@@ -617,13 +618,14 @@ class TestSwitchNote:
         if text is not None:
             self._host_info(home, text)
         local.setup()
-        out = capsys.readouterr().out + capsys.readouterr().err
-        assert "switch to tmux is pending" in out and "zellij kill-session NAME" in out
+        err = capsys.readouterr().err
+        assert "switch to tmux is pending" in err and "zellij kill-session NAME" in err
 
     def test_the_old_pinned_directory_note_is_gone(self, ready, home, monkeypatch, capsys):
         monkeypatch.setattr(local.platform, "system", lambda: "Darwin")
         local.setup()
-        assert "started before this upgrade" not in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "started before this upgrade" not in captured.out + captured.err
         assert not hasattr(local, "_note_sessions_outside_session_dir")
 
 

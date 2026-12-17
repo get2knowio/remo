@@ -108,6 +108,10 @@ def test_descriptor_signature_conformance(type_name: str, registered: None) -> N
         if verb == "create":
             # --yes is accepted (deprecated) but never forwarded to impl.
             click_params.discard("auto_confirm")
+        if verb == "upgrade":
+            # --dry-run/--json are answered by the generated command itself,
+            # which never calls the provider module (spec 039 FR-040).
+            click_params -= {"dry_run", "as_json"}
         assert click_params <= sig_params, (
             f"{type_name} {verb}: CLI declares params impl doesn't accept: {click_params - sig_params}"
         )

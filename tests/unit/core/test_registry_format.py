@@ -173,7 +173,7 @@ class TestUnknownTypeSerializationFallback:
 
         assert entry["type"] == "digitalocean"
         assert entry["digitalocean"] == {"instance_id": "do-123", "region": "nyc1"}
-        assert "Unknown host type" in capsys.readouterr().out
+        assert "Unknown host type" in capsys.readouterr().err
 
     def test_known_host_to_entry_unknown_type_no_nested_fields_is_silent_and_clean(self, capsys):
         from remo_cli.core.registry import known_host_to_entry
@@ -183,7 +183,7 @@ class TestUnknownTypeSerializationFallback:
         entry = known_host_to_entry(host)
 
         assert "digitalocean" not in entry
-        assert "Unknown host type" in capsys.readouterr().out
+        assert "Unknown host type" in capsys.readouterr().err
 
 
 class TestNewerVersionRejection:

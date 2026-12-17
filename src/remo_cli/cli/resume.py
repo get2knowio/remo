@@ -51,9 +51,9 @@ def resume(
     Every `remo shell` from a tab remembers its host (and `-p` project) under a
     one-way key; after a dropped connection, `remo resume` in the same tab asks
     that host which project the tab was attached to and reattaches it, with no
-    picker. Tabs are told apart by the first of TMUX_PANE, WEZTERM_PANE,
-    KITTY_WINDOW_ID, ITERM_SESSION_ID, TERM_SESSION_ID or WT_SESSION that the
-    terminal sets.
+    picker. Tabs are told apart by the first of TMUX_PANE, ZELLIJ_PANE_ID,
+    WINDOW (screen), WEZTERM_PANE, KITTY_WINDOW_ID, ITERM_SESSION_ID,
+    TERM_SESSION_ID or WT_SESSION that the terminal sets.
 
     It is never worse than `remo shell`: with no tab identity, no record, a
     different NAME, a removed host, or a session that is no longer running, it

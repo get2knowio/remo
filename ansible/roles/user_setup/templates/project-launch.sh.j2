@@ -20,9 +20,11 @@
 #   Detached (--detach):
 #       Requires --exec. Brings up the devcontainer (or runs on the
 #       host project dir if no .devcontainer), launches the command in
-#       the background via remo_detach (nohup, +setsid where present) + `bash -lc`, captures
-#       stdout/stderr to ~/.local/state/remo/<project>.log, and
-#       returns immediately.
+#       the background via remo_detach (nohup, +setsid where present) + `bash -lc`
+#       as a job (spec 039): stdout/stderr go to the job's own log under
+#       ~/.local/state/remo/jobs/, its exit code is recorded when it ends, and
+#       `remo-host jobs list|status|cancel` (the `remo jobs` commands) see it.
+#       Prints the job id and returns immediately.
 #
 # Environment passed to SHELL_COMMAND (both modes):
 #   REMO_INSTANCE  - hostname of the remo instance
@@ -136,11 +138,41 @@ if $DETACH; then
         exit 2
     fi
 
-    LOG_DIR="$HOME/.local/state/remo"
-    mkdir -p "$LOG_DIR"
-    LOG_FILE="$LOG_DIR/$PROJECT.log"
+    # Every detached launch is a job (spec 039): its own log, an exit code
+    # written atomically when it ends, and a record `remo jobs` lists, shows
+    # and cancels. The shared per-project log keeps a pointer line so anyone
+    # following it finds the job's own log.
+    JOBS_DIR="$(remo_jobs_dir)"
+    mkdir -p "$JOBS_DIR"
+    remo_jobs_prune
+    JOB_ID="$(remo_new_job_id exec)"
+    LOG_FILE="$JOBS_DIR/$JOB_ID.log"
+    EXIT_FILE="$JOBS_DIR/$JOB_ID.exit"
+    : >"$LOG_FILE"
+    # The command line, capped, in its own file: never parsed back out of JSON.
+    printf '%s' "$EXEC_CMD" | head -c 200 >"$JOBS_DIR/$JOB_ID.cmd"
+    LEGACY_LOG_DIR="$HOME/.local/state/remo"
+    mkdir -p "$LEGACY_LOG_DIR"
+    printf -- '----- %s detached launch (job %s, log: %s) -----\n' \
+        "$(remo_iso_now)" "$JOB_ID" "$LOG_FILE" >>"$LEGACY_LOG_DIR/$PROJECT.log"
+    printf -- '----- %s detached launch: %s -----\n' "$(remo_iso_now)" "$EXEC_CMD" >>"$LOG_FILE"
+
+    # The worker writes the exit code tmp-then-rename so a status poll never
+    # reads a half-written exit file.
+    JOB_WRAPPER='"$@"; rc=$?; printf "%s\n" "$rc" >"$REMO_JOB_EXIT_FILE.tmp" && mv -f "$REMO_JOB_EXIT_FILE.tmp" "$REMO_JOB_EXIT_FILE"; exit "$rc"'
+    # Inside the container the command records its pid so `jobs cancel` can
+    # signal it there (signalling the host-side exec client alone would leave
+    # it running).
+    JOB_INNER='printf "%s\n" "$$" >"/tmp/remo-job-$REMO_JOB_ID.pid" 2>/dev/null || true; exec bash -lc "$1"'
 
     cd "$PROJECT_DIR"
+
+    write_job_meta() {
+        printf '{"job_id":"%s","kind":"exec","project":"%s","started_at":"%s","pid":%d,"pid_start":"%s","container":%s,"project_dir":"%s"}\n' \
+            "$(remo_json_escape "$JOB_ID")" "$(remo_json_escape "$PROJECT")" \
+            "$(remo_json_escape "$JOB_STARTED")" "$1" "$(remo_pid_start "$1")" "$2" \
+            "$(remo_json_escape "$PROJECT_DIR")" >"$JOBS_DIR/$JOB_ID.json"
+    }
 
     if $HAS_DC; then
         echo "Bringing up devcontainer for $PROJECT..."
@@ -155,15 +187,17 @@ if $DETACH; then
         fi
         remo_sess_unlock
         "${REMO_RUNTIME_ARGS[@]}" up --workspace-folder "$PROJECT_DIR" {{ devcontainer_up_extra_args }} >/dev/null
-        printf -- '----- %s detached launch: %s -----\n' "$(remo_iso_now)" "$EXEC_CMD" >>"$LOG_FILE"
         if ! remo_sess_lock 60; then
             echo "project-launch: could not register this project's detached command" >&2
             exit 1
         fi
-        remo_detach "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$PROJECT_DIR" \
-            env REMO_INSTANCE="$REMO_INSTANCE" REMO_PROJECT="$PROJECT" \
-            bash -lc "$EXEC_CMD" >>"$LOG_FILE" 2>&1 </dev/null &
+        JOB_STARTED="$(remo_iso_now)"
+        REMO_JOB_EXIT_FILE="$EXIT_FILE" remo_detach bash -c "$JOB_WRAPPER" remo-job \
+            "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$PROJECT_DIR" \
+            env REMO_INSTANCE="$REMO_INSTANCE" REMO_PROJECT="$PROJECT" REMO_JOB_ID="$JOB_ID" \
+            bash -c "$JOB_INNER" remo-job "$EXEC_CMD" >>"$LOG_FILE" 2>&1 </dev/null &
         worker_pid=$!
+        write_job_meta "$worker_pid" true
         if ! remo_sess_register "$worker_pid"; then
             kill "$worker_pid" 2>/dev/null || true
             echo "project-launch: could not register this project's detached command" >&2
@@ -172,12 +206,14 @@ if $DETACH; then
         remo_sess_cleanup
         trap - EXIT
     else
-        printf -- '----- %s detached launch: %s -----\n' "$(remo_iso_now)" "$EXEC_CMD" >>"$LOG_FILE"
-        remo_detach env REMO_INSTANCE="$REMO_INSTANCE" REMO_PROJECT="$PROJECT" \
+        JOB_STARTED="$(remo_iso_now)"
+        REMO_JOB_EXIT_FILE="$EXIT_FILE" remo_detach bash -c "$JOB_WRAPPER" remo-job \
+            env REMO_INSTANCE="$REMO_INSTANCE" REMO_PROJECT="$PROJECT" REMO_JOB_ID="$JOB_ID" \
             bash -lc "$EXEC_CMD" >>"$LOG_FILE" 2>&1 </dev/null &
+        write_job_meta "$!" false
     fi
 
-    echo "Launched detached in $PROJECT (log: $LOG_FILE)"
+    echo "Launched detached in $PROJECT (job: $JOB_ID, log: $LOG_FILE)"
     exit 0
 fi
 

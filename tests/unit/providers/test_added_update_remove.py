@@ -67,7 +67,7 @@ class TestUpdateInPlace:
         mocker.patch("remo_cli.providers.added.print_info")
 
         rc = added.add(name="box", target="dev@9.9.9.9")
-        assert rc == 1
+        assert rc == 3  # declined (docs/automation.md exit codes)
         save.assert_not_called()
 
 
@@ -100,7 +100,7 @@ class TestRemove:
         mocker.patch("remo_cli.providers.added.print_info")
 
         rc = added.remove(name="box", assume_yes=False)
-        assert rc == 1
+        assert rc == 3  # declined (docs/automation.md exit codes)
         rm.assert_not_called()
 
     def test_remove_refuses_provider_host(self, mocker) -> None:
@@ -169,7 +169,7 @@ class TestRemoveForget:
 
         rc = added.remove(name="nuc/dev1", forget=True)
 
-        assert rc == 1
+        assert rc == 3  # declined (docs/automation.md exit codes)
         assert len(get_known_hosts(type_filter="incus")) == 1
         prompt = confirm.call_args.args[0]
         assert "local registry only" in prompt
@@ -266,5 +266,5 @@ class TestRemoveLocalHost:
         mocker.patch("remo_cli.providers.added.get_known_hosts", return_value=[self._local()])
         mocker.patch("remo_cli.providers.added.confirm", return_value=False)
         drop = mocker.patch("remo_cli.providers.added.remove_known_host")
-        assert added.remove(name="local") == 1
+        assert added.remove(name="local") == 3  # declined
         drop.assert_not_called()

@@ -61,6 +61,15 @@ Rules the built-ins follow and plugins must too:
   [Connection hooks](#connection-hooks).
 - `sync_scope_description` (optional) is a `str.format` template with `{host}`
   / `{region}` used by `remo <type> sync`'s plan header.
+- `cost_notice` (optional) is one or two sentences saying what keeps billing
+  (running compute, disks, snapshots) and which command ends it. Declare it
+  when your instances cost money while they exist; `remo <type> create` prints
+  it on stderr before calling your `create`, without asking anything, and
+  `remo list` marks your hosts `billable`. Leave it `None` for hosts on the
+  user's own hardware. To keep loading on a remo-cli that predates the field,
+  set it with `dataclasses.replace` only when
+  `"cost_notice" in ProviderDescriptor.__dataclass_fields__` (the first-party
+  plugins do this).
 - Shared options (`NAME`, `HOST`, `REGION`, `VOLUME_SIZE`, …) come from the
   catalog in `core/provider_registry.py`; reuse them so flags stay identical
   across providers (`dataclasses.replace` for a different default).

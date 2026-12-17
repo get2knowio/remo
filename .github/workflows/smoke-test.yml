@@ -680,6 +680,72 @@ jobs:
           verify_tools
           echo "Post-upgrade dev tools verification: PASS"
 
+      # remo stores the Incus container's NAME, not its IP, so every remo
+      # command that reaches the host needs the name to resolve. Spec 039's
+      # steps below are the first to connect through remo, so the alias is set
+      # up here; "Prepare for remo cp tests" refreshes it after the container
+      # is rebuilt with a new address.
+      - name: Make the container name resolvable
+        run: |
+          sudo sed -i "/ $CONTAINER_NAME\$/d" /etc/hosts
+          echo "$HOST $CONTAINER_NAME" | sudo tee -a /etc/hosts
+          mkdir -p ~/.ssh
+          touch ~/.ssh/config
+          sed -i "/^# begin $CONTAINER_NAME alias\$/,/^# end $CONTAINER_NAME alias\$/d" ~/.ssh/config
+          cat >> ~/.ssh/config <<SSHEOF
+          # begin $CONTAINER_NAME alias
+          Host $CONTAINER_NAME
+            HostKeyAlias $HOST
+            StrictHostKeyChecking yes
+          # end $CONTAINER_NAME alias
+          SSHEOF
+          chmod 600 ~/.ssh/config
+
+      # Spec 039: doctor and the inventory against a live host, a detached
+      # job, and the interactive shell driven through a real PTY (#15).
+      - name: Doctor and list (JSON)
+        run: |
+          uv run remo doctor "$CONTAINER_NAME" --json > doctor.json || true
+          python3 - <<'PY'
+          import json
+          checks = {c["id"].rsplit(".", 1)[1]: c for c in json.load(open("doctor.json"))["checks"] if c["scope"] != "workstation"}
+          print({k: c["status"] for k, c in checks.items()})
+          assert checks["reachable"]["status"] == "ok", checks["reachable"]
+          assert checks["tools"]["status"] == "ok", checks["tools"]
+          assert checks["protocol"]["status"] == "ok", checks["protocol"]
+          PY
+          uv run remo list --json > list.json
+          python3 - <<'PY'
+          import json
+          hosts = json.load(open("list.json"))["hosts"]
+          print([(h["name"], h["state"]) for h in hosts])
+          assert any(h["state"] == "reachable" for h in hosts), hosts
+          PY
+          echo "doctor/list: PASS"
+
+      - name: Project and detached job
+        run: |
+          ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -i ~/.ssh/id_rsa "remo@$HOST" "mkdir -p ~/smoke"
+          uv run remo projects add "$CONTAINER_NAME" '~/smoke'
+          uv run remo shell "$CONTAINER_NAME" -p smoke --no-update-check --detach \
+            --exec 'python3 -m http.server 8765 --bind 127.0.0.1'
+          JOB_ID=$(uv run remo jobs list "$CONTAINER_NAME" -p smoke --json | python3 -c \
+            "import sys,json; j=json.load(sys.stdin)['jobs'][0]; assert j['status']=='running', j; print(j['job_id'])")
+          echo "JOB_ID=$JOB_ID" >> "$GITHUB_ENV"
+          echo "detached job $JOB_ID: PASS"
+
+      - name: Interactive shell through a PTY
+        run: |
+          uv run python tests/smoke/pty_shell.py --remo "uv run remo" \
+            --name "$CONTAINER_NAME" --project smoke --forward 18765:8765
+
+      - name: Cancel the detached job
+        run: |
+          uv run remo jobs cancel "$CONTAINER_NAME" "$JOB_ID" --yes
+          uv run remo jobs show "$CONTAINER_NAME" "$JOB_ID" --json | python3 -c \
+            "import sys,json; j=json.load(sys.stdin)['job']; assert j['status']=='cancelled', j"
+          echo "job cancel: PASS"
+
       - name: Snapshot — create
         run: |
           SNAP=ci-smoke-incus
@@ -783,15 +849,23 @@ jobs:
 
       - name: Prepare for remo cp tests
         run: |
-          # Make container name resolvable (remo stores name, not IP, for Incus)
-          echo "$HOST ci-test" | sudo tee -a /etc/hosts
+          # Make container name resolvable (remo stores name, not IP, for Incus).
+          # The container was rebuilt with a new address: REPLACE the alias set
+          # up before the spec 039 steps (a second line or Host block would
+          # lose to the first, stale one).
+          sudo sed -i "/ $CONTAINER_NAME\$/d" /etc/hosts
+          echo "$HOST $CONTAINER_NAME" | sudo tee -a /etc/hosts
 
           # Reuse the provider-verified IP pin for this test alias.
           mkdir -p ~/.ssh
+          touch ~/.ssh/config
+          sed -i "/^# begin $CONTAINER_NAME alias\$/,/^# end $CONTAINER_NAME alias\$/d" ~/.ssh/config
           cat >> ~/.ssh/config <<SSHEOF
-          Host ci-test
+          # begin $CONTAINER_NAME alias
+          Host $CONTAINER_NAME
             HostKeyAlias $HOST
             StrictHostKeyChecking yes
+          # end $CONTAINER_NAME alias
           SSHEOF
           chmod 600 ~/.ssh/config
 
@@ -1089,18 +1163,21 @@ jobs:
             echo "FAIL: --exec did not cd into project dir"; exit 1; }
           echo "remo shell -p --exec (foreground): PASS"
 
-          # --- Detached --exec writes log file and returns immediately ---
+          # --- Detached --exec is a job with its own log; returns immediately ---
           DETACH_OUT=$(uv run remo shell -p smoke-proj --detach \
             --exec 'sleep 1 && echo detached-marker-$REMO_PROJECT' 2>&1)
           echo "$DETACH_OUT"
-          echo "$DETACH_OUT" | grep -q "Launched detached" || {
-            echo "FAIL: detach didn't print launched message"; exit 1; }
+          echo "$DETACH_OUT" | grep -q "Launched detached in smoke-proj (job: exec-" || {
+            echo "FAIL: detach didn't print the job id"; exit 1; }
+          JOB=$(echo "$DETACH_OUT" | sed -n 's/.*(job: \(exec-[^,]*\),.*/\1/p')
           # Give the background command a moment to finish
           sleep 3
-          LOG=$($SSH_CMD "cat ~/.local/state/remo/smoke-proj.log")
+          LOG=$($SSH_CMD "cat ~/.local/state/remo/jobs/$JOB.log")
           echo "log contents:"; echo "$LOG"
           echo "$LOG" | grep -q "detached-marker-smoke-proj" || {
             echo "FAIL: detached command did not run / log missing marker"; exit 1; }
+          $SSH_CMD "grep -q '$JOB' ~/.local/state/remo/smoke-proj.log" || {
+            echo "FAIL: the per-project log does not point at the job"; exit 1; }
           echo "remo shell -p --detach --exec: PASS"
 
           # --- Validation: --exec without -p exits 2 ---
@@ -1129,7 +1206,7 @@ jobs:
             -o ConnectTimeout=30 -o BatchMode=yes -i ~/.ssh/id_rsa remo@$HOST"
           diag() {
             echo "--- diagnostics ---"
-            $SSH_CMD "ls -la ~/projects/dc-proj; cat ~/.local/state/remo/dc-proj.log 2>/dev/null | tail -50; docker ps -a" || true
+            $SSH_CMD "ls -la ~/projects/dc-proj; cat ~/.local/state/remo/dc-proj.log 2>/dev/null | tail -50; tail -n 50 ~/.local/state/remo/jobs/exec-*.log 2>/dev/null; docker ps -a" || true
           }
 
           $SSH_CMD "mkdir -p ~/projects/dc-proj/.devcontainer && \

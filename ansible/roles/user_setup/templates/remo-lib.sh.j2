@@ -957,3 +957,89 @@ remo_stop_rule_check() {
     return 0
 }
 
+
+# ---------------------------------------------------------------------------
+# Detached job files (spec 039; shared by remo-host and project-launch)
+#
+# A job is <id>.json (meta), <id>.log, <id>.exit (written atomically when the
+# command ends) and <id>.cancelled (written by `remo-host jobs cancel`) in the
+# jobs folder. Ids are generated here and never taken from a caller.
+# ---------------------------------------------------------------------------
+
+remo_jobs_dir() {
+    printf '%s' "${REMO_HOST_JOBS_DIR:-$HOME/.local/state/remo/jobs}"
+}
+
+# JSON string escaping; other control characters are dropped.
+remo_json_escape() {
+    local s
+    s="$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037\177')"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+}
+
+# Unique, shell-safe job id: <kind>-<timestamp>-<random hex>.
+remo_new_job_id() {
+    printf '%s-%s-%04x%04x' "$1" "$(date +%Y%m%d%H%M%S)" "$RANDOM" "$RANDOM"
+}
+
+# The kernel's start time of PID (/proc/PID/stat field 22), or nothing where
+# /proc is not available. Recorded with a job's worker pid, it tells that
+# worker from an unrelated process that later got the same pid (after a
+# reboot, say), which a job must neither count as running nor signal.
+remo_pid_start() {
+    [[ -n "$1" && -r "/proc/$1/stat" ]] || return 0
+    sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20
+}
+
+# Succeeds while PID runs and, when START is known, is still the process that
+# started then.
+remo_pid_is() {
+    local pid="$1" start="${2:-}" now
+    if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
+        return 1
+    fi
+    [[ -n "$start" ]] || return 0
+    now="$(remo_pid_start "$pid")"
+    [[ -z "$now" || "$now" == "$start" ]]
+}
+
+# A job's recorded worker pid and its start time (see remo_pid_start).
+remo_job_pid() {
+    sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null
+}
+remo_job_pid_start() {
+    sed -n 's/.*"pid_start":[[:space:]]*"\([0-9]*\)".*/\1/p' "$1" 2>/dev/null
+}
+
+# Succeeds while job ID's worker runs: no exit file and its own live pid.
+remo_job_running() {
+    local dir="$1" id="$2"
+    [[ -f "$dir/$id.exit" ]] && return 1
+    remo_pid_is "$(remo_job_pid "$dir/$id.json")" "$(remo_job_pid_start "$dir/$id.json")"
+}
+
+# Remove the files of FINISHED jobs older than the retention window (7 days).
+# A running job is never removed, however old (spec 039 FR-054).
+remo_jobs_prune() {
+    local dir meta id
+    dir="$(remo_jobs_dir)"
+    [[ -d "$dir" ]] || return 0
+    while IFS= read -r meta; do
+        [[ -n "$meta" ]] || continue
+        id="$(basename "$meta" .json)"
+        remo_job_running "$dir" "$id" && continue
+        rm -f "$dir/$id.json" "$dir/$id.log" "$dir/$id.exit" "$dir/$id.exit.tmp" "$dir/$id.cancelled" "$dir/$id.cmd"
+    done < <(find "$dir" -maxdepth 1 -type f -name '*.json' -mmin +10080 2>/dev/null)
+    # Logs or exit files whose meta is gone (left by an older remo).
+    find "$dir" -maxdepth 1 -type f \( -name '*.log' -o -name '*.exit' \) -mmin +10080 2>/dev/null |
+        while IFS= read -r f; do
+            id="$(basename "$f")"; id="${id%.*}"
+            [[ -f "$dir/$id.json" ]] || rm -f "$f"
+        done
+    return 0
+}

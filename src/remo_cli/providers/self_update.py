@@ -132,7 +132,7 @@ def run_self_update(
     url = f"https://raw.githubusercontent.com/{record.repo}/{tag}/install.sh"
     args = _installer_args(record, newest)
     shown = "bash install.sh " + " ".join(shlex.quote(a) for a in args)
-    if not assume_yes and not confirm(f"Run `{shown}` (from {url})?", default=True):
+    if not assume_yes and not confirm(f"Run `{shown}` (from {url})?", default=True, yes_flag="--yes"):
         raise UserAbortedError("Self-update cancelled.")
 
     script = fetch(url)

@@ -739,7 +739,7 @@ def configure_ssh_resume(
         + (" containing `AcceptEnv TZ REMO_TAB_KEY`" if enable else "")
         + ". It needs sudo because the SSH server's configuration is system-wide."
     )
-    if not assume_yes and not confirm(f"{verb.capitalize()} it now?", default=False):
+    if not assume_yes and not confirm(f"{verb.capitalize()} it now?", default=False, yes_flag="--yes"):
         print_info("Left SSH configuration unchanged.")
         return
 

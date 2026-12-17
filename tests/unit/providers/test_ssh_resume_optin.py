@@ -112,8 +112,10 @@ def test_no_sshd_changes_nothing_and_prints_manual_text(etc, capsys, enable):
     runner = FakeRunner()
     _call(etc, runner, enable=enable, locate_sshd=lambda: None)
     assert runner.calls == []
-    out = capsys.readouterr().out
-    assert "no sshd found" in out
+    captured = capsys.readouterr()
+    out = captured.out
+    # The warning is a diagnostic (stderr); the manual steps are the result.
+    assert "no sshd found" in captured.err
     expected = local._manual_ssh_resume_text(_dropin(etc), enable)
     assert all(line in out for line in expected.splitlines())
     assert (_dropin(etc).exists()) is (not enable)
@@ -158,7 +160,7 @@ def test_reload_falls_back_to_sshd_unit(etc):
 
 def test_reload_failure_only_warns(etc, capsys):
     _call(etc, FakeRunner(reload_rcs=(1, 1)))
-    assert "Could not reload" in capsys.readouterr().out
+    assert "Could not reload" in capsys.readouterr().err
     assert _dropin(etc).read_text() == CONTENT
 
 
@@ -214,8 +216,8 @@ def test_non_interactive_without_yes_prints_manual_steps(etc, capsys):
     runner = FakeRunner()
     _call(etc, runner, interactive=False, assume_yes=False)
     assert runner.calls == []
-    out = capsys.readouterr().out
-    assert "needs your consent" in out and "AcceptEnv TZ REMO_TAB_KEY" in out
+    captured = capsys.readouterr()
+    assert "needs your consent" in captured.err and "AcceptEnv TZ REMO_TAB_KEY" in captured.out
 
 
 def test_non_interactive_with_yes_proceeds(etc):

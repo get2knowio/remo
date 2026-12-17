@@ -72,7 +72,7 @@ def test_flock_oserror_degrades_to_unlocked_proceed_with_one_time_warning(
         entered = True
     assert entered
 
-    first_output = capsys.readouterr().out
+    first_output = capsys.readouterr().err  # a warning: stderr (#220)
     assert "registry locking unavailable" in first_output
 
     # Second call in the same process: warning is one-time, must not repeat.
@@ -81,7 +81,7 @@ def test_flock_oserror_degrades_to_unlocked_proceed_with_one_time_warning(
         entered_again = True
     assert entered_again
 
-    second_output = capsys.readouterr().out
+    second_output = capsys.readouterr().err
     assert "registry locking unavailable" not in second_output
 
 

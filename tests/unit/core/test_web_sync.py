@@ -312,7 +312,7 @@ class TestConsent:
         mocker.patch("remo_cli.core.web_sync.confirm", return_value=True)
         consented = set()
         assert gate_deletion_consent(plan, assume_yes=False, interactive=True, consented=consented)
-        out = capsys.readouterr().out
+        out = capsys.readouterr().err  # the deletion warning: stderr (#220)
         assert "a-gone" in out and "DEPLOYMENT" in out
         assert "b-gone" in out and "WORKSTATION" in out
         assert consented == {"a-gone", "b-gone"}

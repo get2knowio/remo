@@ -178,7 +178,7 @@ def test_concurrent_bump_between_get_and_put_retries_via_409(
         service.url, service.mint(), assume_yes=True, interactive=False
     )
     assert rc == 0
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err  # a warning: stderr (#220)
     assert "re-merging and retrying" in out
 
     # Converged despite the race: push landed, generations agree.
