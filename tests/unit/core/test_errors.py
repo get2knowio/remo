@@ -42,3 +42,14 @@ def test_message_preserved_and_str() -> None:
 def test_carries_underlying_detail() -> None:
     err = OperationFailedError("playbook failed (rc=4)")
     assert "rc=4" in str(err)
+
+
+def test_move_errors_carry_their_stage_and_exit_1() -> None:
+    from remo_cli.core.errors import MoveInterruptedError, MoveVerificationError
+
+    err = MoveInterruptedError("copied", "stopped after the copy")
+    assert err.stage == "copied" and str(err) == "stopped after the copy"
+    assert err.exit_code == 1
+    assert isinstance(err, OperationFailedError)
+    verify = MoveVerificationError("verified", "differs")
+    assert isinstance(verify, MoveInterruptedError) and verify.exit_code == 1

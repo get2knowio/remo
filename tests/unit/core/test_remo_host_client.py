@@ -1478,3 +1478,39 @@ class TestTerminalsField:
             ],
         )
         assert [e.terminals for e in entries] == [None, None, 3, None, None]
+
+
+# ---------------------------------------------------------------------------
+# remo_host_command_words / run_remo_host_words (spec 041)
+# ---------------------------------------------------------------------------
+
+
+def test_command_words_quote_every_word():
+    from remo_cli.core.remo_host_client import REMOTE_PATH_PREFIX, remo_host_command_words
+
+    words = remo_host_command_words(["move", "state", "--path", "~/my code/app", "--json"])
+    assert words == [REMOTE_PATH_PREFIX, "remo-host", "move", "state", "--path", "'~/my code/app'", "--json"]
+
+
+def test_run_words_returns_the_checked_payload():
+    from remo_cli.core.remo_host_client import run_remo_host_words
+
+    prefix = ["sh", "-c", 'echo "{\\"protocol_version\\":1,\\"ok\\":true}"', "x"]
+    assert run_remo_host_words(prefix, ["move", "state", "--json"], timeout=None) == {"protocol_version": 1, "ok": True}
+
+
+def test_run_words_classifies_failures():
+    from remo_cli.core.remo_host_client import (
+        IncompatibleProtocolError,
+        RemoHostCommandError,
+        SshTransportError,
+        run_remo_host_words,
+    )
+
+    with pytest.raises(RemoHostCommandError) as e:
+        run_remo_host_words(["sh", "-c", "echo 'remo-host: move stop: busy' >&2; exit 3", "x"], ["move", "stop"])
+    assert e.value.returncode == 3 and e.value.verb == "move stop"
+    with pytest.raises(SshTransportError):
+        run_remo_host_words(["sh", "-c", "exit 255", "x"], ["move", "state"])
+    with pytest.raises(IncompatibleProtocolError):
+        run_remo_host_words(["sh", "-c", "echo '{\"protocol_version\":2}'", "x"], ["move", "state"])

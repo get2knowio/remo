@@ -532,6 +532,12 @@ Uses colon notation — a bare `:path` targets your default environment, or `nam
 A directory needs `-r` in both directions; file modes are kept, ownership is
 not. See [docs/transports.md](docs/transports.md#copy-rules).
 
+To move a whole project to another host — this machine to a server, back, or
+server to server — with its uncommitted changes, untracked files, branches and
+stashes, use `remo projects move NAME --to HOST`. It verifies the copy before
+retiring the original, which it keeps as a backup. See
+[docs/moving-projects.md](docs/moving-projects.md).
+
 ### Version Checking
 
 Remo checks that your local CLI and remote environment are running compatible versions before connecting. If the remote is behind, you'll be prompted to update it. Use `--no-update-check` to skip.
@@ -832,6 +838,11 @@ remo local setup [--name N] [--projects-dir DIR]   # Install scripts under ~/.lo
 remo local add PATH [--name N]      # Add an existing checkout in place
 remo local remove NAME              # Drop it from the list (files untouched)
 remo local list                     # Projects on this machine
+
+# Projects on any host (docs/local.md, docs/moving-projects.md)
+remo projects list|add|remove HOST …          # A host's project list
+remo projects move NAME --to HOST [--yes]     # Move a project with its uncommitted work; keeps a backup
+remo projects backups list|remove HOST …      # Backups a move kept on its source
 
 # SSM connector (preview: verified for one shape — see docs/ssm-connector.md)
 remo connector enroll NAME --activation-id ID --region REGION --expose HOST/PROJECT

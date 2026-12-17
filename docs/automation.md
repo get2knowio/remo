@@ -27,8 +27,8 @@ contains escape sequences.
 ## JSON output
 
 Commands with `--json`: `remo list`, `remo doctor`, `remo jobs list`,
-`remo jobs show`, and `--dry-run` on `remo configure` and every provider's
-`upgrade`.
+`remo jobs show`, `remo projects move`, `remo projects backups list`, and
+`--dry-run` on `remo configure` and every provider's `upgrade`.
 
 Every document is one object with `"schema": 1` at the top. Fields are only
 ever added within a schema version; a removal or change of meaning raises it.
@@ -49,6 +49,8 @@ unknown option) happen before the command runs and print no document.
 | `remo doctor --json` | `{"schema", "remo_version", "summary": {"ok", "warn", "fail", "skip"}, "checks": [{"id", "scope", "status", "summary", "remedy", "details"}]}` |
 | `remo jobs list HOST --json` | `{"schema", "host", "jobs": [{"job_id", "kind", "project", "state", "status", "cancelled", "exit_code", "started_at", "finished_at", "command"}]}` |
 | `remo jobs show HOST ID --json` | `{"schema", "host", "job": {… as above, plus "log_tail"}}` |
+| `remo projects move NAME --to HOST --json` | `{"schema", "move": {"project", "from", "to", "move_id", "outcome", "path", "backup": {"host", "path"} \| null, "source_deleted", "verified": {"files", "bytes", "digest"} \| null, "tab_records_repointed", "trust_revoked", "next"}}` — `outcome` is `moved` or `already-moved` |
+| `remo projects backups list HOST --json` | `{"schema", "host", "backups": [{"id", "project", "path", "moved_to", "created_at", "status"}]}` |
 | `… --dry-run --json` | `{"schema", "plan": {"host", "type", "reachable", "current_version", "target_version", "tools_only", "tools_skip", "command", "error", "recovery"}}` |
 
 `remo list` host `state` is one of `reachable`, `unreachable`,
@@ -72,9 +74,11 @@ observation shown) or `cached` (`--offline`).
 ## No one at the keyboard
 
 - **Confirmations decline on end of input.** A command that would ask
-  (`destroy`, `remove`, `configure`, `jobs cancel`, …) treats a closed stdin as
-  "no", says so on stderr (naming `--yes` where the command has it) and exits 3.
-  Pass `--yes` to proceed without asking.
+  (`destroy`, `remove`, `configure`, `jobs cancel`, `projects move`,
+  `projects backups remove`, …) treats a closed stdin as "no", says so on
+  stderr (naming `--yes` where the command has it) and exits 3.
+  Pass `--yes` to proceed without asking. `remo projects move --json` never
+  prompts: a move that needs a confirmation declines unless `--yes` is given.
 - **No password or host-key prompts on background checks.** `remo list`,
   `remo doctor` and `--dry-run` use non-interactive SSH: a host that would need
   a password or an unknown-host-key answer is reported, not prompted for.

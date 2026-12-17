@@ -69,7 +69,9 @@ __all__ = [
     "list_sessions",
     "lookup_tab",
     "parse_terminal_count",
+    "remo_host_command_words",
     "run_remo_host_json",
+    "run_remo_host_words",
     "start_project_clone",
     "start_project_rebuild",
 ]
@@ -416,7 +418,7 @@ def build_remo_host_shell_cmd(
 # ---------------------------------------------------------------------------
 
 
-def _invoke(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess[bytes]:
+def _invoke(argv: list[str], *, timeout: float | None) -> subprocess.CompletedProcess[bytes]:
     """Run *argv* via `subprocess.run`, mapping spawn failures to typed errors.
 
     Captures stdout/stderr as raw bytes (not decoded) so payload-size
@@ -541,6 +543,39 @@ def run_remo_host_json(
     argv = [*ssh_argv_prefix, REMOTE_PATH_PREFIX, *(shlex.quote(word) for word in command)]
     result = _invoke(argv, timeout=timeout)
     _classify_exit(result, verb=verb)
+    payload = _decode_json_payload(result.stdout, payload_cap=payload_cap)
+    _check_protocol_version(payload, supported_range=supported_range)
+    return payload
+
+
+def remo_host_command_words(words: list[str]) -> list[str]:
+    """The words that follow a transport prefix to run ``remo-host WORDS``.
+
+    For verbs whose flags :func:`build_remo_host_argv` does not model (the
+    project-move verbs, spec 041). Every word is shell-quoted at this
+    boundary, exactly as :func:`run_remo_host_json` does, because both
+    transports rejoin the words for a shell.
+    """
+    return [REMOTE_PATH_PREFIX, *(shlex.quote(word) for word in ["remo-host", *words])]
+
+
+def run_remo_host_words(
+    ssh_argv_prefix: list[str],
+    words: list[str],
+    *,
+    timeout: float | None = DEFAULT_TIMEOUT,
+    payload_cap: int = DEFAULT_PAYLOAD_CAP,
+    supported_range: tuple[int, int] = SUPPORTED_PROTOCOL_RANGE,
+) -> dict:
+    """Run ``remo-host WORDS`` (a JSON verb) and return the checked payload.
+
+    Same transport, exit-code, size and protocol checks as
+    :func:`run_remo_host_json`; *timeout* ``None`` waits as long as the verb
+    takes (hashing a large checkout).
+    """
+    argv = [*ssh_argv_prefix, *remo_host_command_words(words)]
+    result = _invoke(argv, timeout=timeout)
+    _classify_exit(result, verb=" ".join(words[:2]))
     payload = _decode_json_payload(result.stdout, payload_cap=payload_cap)
     _check_protocol_version(payload, supported_range=supported_range)
     return payload

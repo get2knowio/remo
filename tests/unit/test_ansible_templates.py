@@ -179,6 +179,17 @@ def test_remo_host_capabilities_json_stdout_only(rendered_script: Path, tmp_path
         "exec.jobs",
         "terminals.count",
         "terminals.list",
+        # Spec 041: moving a project between hosts, and its kept backups.
+        "move.state",
+        "move.stop",
+        "move.pack",
+        "move.manifest",
+        "move.receive",
+        "move.discard",
+        "move.install",
+        "move.retire",
+        "backups.list",
+        "backups.delete",
     ]
     # Spec 033: a switched host never reports Zellij; tmux needs remo's tools
     # (none in this bare HOME).

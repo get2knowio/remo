@@ -43,3 +43,22 @@ class UserAbortedError(ProviderError):
     """The user declined a confirmation prompt."""
 
     exit_code = 3
+
+
+class MoveInterruptedError(OperationFailedError):
+    """A project move stopped part-way (spec 041).
+
+    ``stage`` is where it stopped; the message says what is on which host
+    and how to finish (re-run the same command) or roll back.
+    """
+
+    def __init__(self, stage: str, message: str) -> None:
+        super().__init__(message)
+        self.stage = stage
+
+
+class MoveVerificationError(MoveInterruptedError):
+    """The destination copy of a moved project did not match the source.
+
+    The staging copy is discarded and the source is left in place.
+    """

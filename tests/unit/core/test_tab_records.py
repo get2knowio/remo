@@ -189,3 +189,31 @@ def test_flock_unsupported_warns_once_and_still_writes(monkeypatch, capsys):
     tab_records.record(K2, "h", "p")
     assert tab_records.load(K2) is not None
     assert capsys.readouterr().err.count("locking unavailable") == 1
+
+
+def test_repoint_moves_only_the_moved_projects_tabs():
+    K3 = "c" * 32
+    tab_records.record(K1, "laptop", "app")
+    tab_records.record(K2, "laptop", "other")
+    tab_records.record(K3, "box", "app")
+    before = tab_records.load(K1)
+    assert tab_records.repoint("laptop", "app", "box") == 1
+    moved = tab_records.load(K1)
+    assert moved is not None and before is not None
+    assert (moved.host, moved.project) == ("box", "app")
+    assert moved.recorded_at == before.recorded_at
+    assert (tab_records.load(K2).host, tab_records.load(K3).host) == ("laptop", "box")  # type: ignore[union-attr]
+    assert tab_records.repoint("laptop", "app", "box") == 0
+
+
+def test_repoint_with_no_records_is_a_no_op(remo_home):
+    assert tab_records.repoint("laptop", "app", "box") == 0
+    assert not (remo_home / "tab-records.json").exists()
+
+
+def test_repoint_write_failure_is_a_tab_record_error(tmp_path, monkeypatch):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory")
+    monkeypatch.setenv("REMO_HOME", str(blocker / "remo"))
+    with pytest.raises(TabRecordError):
+        tab_records.repoint("laptop", "app", "box")

@@ -1,0 +1,27 @@
+# Contract: `remo-host move …` and `remo-host backups …` (protocol v1, additive)
+
+All verbs except `move pack` and `move receive`'s input print exactly one JSON object
+with `protocol_version` on stdout; diagnostics on stderr. Exit codes as every other
+verb: 0 ok, 2 usage, 3 rejected (bad name/id, not found, refused by a safety check),
+4 unsupported, 5 failure. NAME follows `validate_project_name`; ID follows the move-id
+shape `^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$`.
+
+Advertised in `capabilities.operations`: `move.state`, `move.stop`, `move.pack`,
+`move.manifest`, `move.receive`, `move.install`, `move.discard`, `move.retire`,
+`backups.list`, `backups.delete`.
+
+| Verb | Mutates | Result |
+|---|---|---|
+| `move state --name NAME [--path DEST] [--include-ignored] [--estimate] --json` | no | the `HostMoveState` fields (data-model.md) |
+| `move stop --project NAME [--if-idle] --json` | ends terminals, stops containers | `{stopped: true, containers: [ids]}`; `--if-idle` + live → exit 3 |
+| `move pack --project NAME [--include-ignored]` | no | a tar stream on stdout (no JSON) |
+| `move manifest (--project NAME [--include-ignored] \| --staging ID --name NAME [--path DEST]) --json` | no | `{files, bytes, digest, git}`; `--project` hashes what a move of NAME copies (the source, or the installed copy on a rerun, with the incoming record's `--include-ignored`); `--staging` hashes every file in the staging tree. Refuses (5) when Git cannot read a folder of a checkout, rather than leave its files out of both the copy and the manifest |
+| `move receive --name NAME --move-id ID [--path DEST] --json` | creates/replaces `<parent>/.remo-move.<NAME>.<ID>` from stdin | `{staging}`; refuses (3) when DEST exists; a failed extraction removes the staging folder (5) |
+| `move discard --name NAME [--move-id ID] [--path DEST] --json` | removes staging folders for NAME (one ID, or all) | `{discarded: [ids]}` |
+| `move install --name NAME --move-id ID --from LABEL [--include-ignored] [--path DEST] --json` | renames staging → DEST, registers NAME, writes the incoming record | `{name, path, already: bool}`; DEST/NAME taken by something else → 3; already installed by this ID → `already: true` |
+| `move retire --project NAME --move-id ID --to LABEL --expect-digest D [--include-ignored] [--delete] --json` | renames the checkout in one step to `<parent>/.remo-backup.NAME.ID` (with `--delete`: to `<parent>/.remo-delete.NAME.ID`, deleted after the cleanup), records the backup, drops the index record, clears tab records and the incoming record for NAME, revokes the reference-runtime approval line | `{retired: true, backup: path \| null, already: bool, trust_revoked: bool}`; live or digest mismatch → 3 with nothing changed; NAME already retired by this ID (its marker, or — after a kill between the rename and the marker — this move's own `.remo-backup`/`.remo-delete` folder beside a missing checkout) → `already: true`, finishing any cleanup the earlier run did not reach (index, tab and incoming records, an unrecorded backup, the approval line, a `.remo-delete` folder); a checkout back at the old path after this ID retired it → 3, nothing changed; a `.remo-delete` folder that cannot be removed → 5 naming it |
+| `backups list --json` | no | `{backups: [{id, project, path, moved_to, created_at, status ("ok"\|"missing")}]}` |
+| `backups delete --id ID --json` | removes the backup folder and its record | `{deleted: ID}`; unknown id → 3; a recorded path whose basename is not `.remo-backup.<project>.<ID>` → 3 (never deleted) |
+
+Environment overrides for tests (never set in production): `REMO_HOST_TABS_DIR`,
+`REMO_HOST_JOBS_DIR` (existing); `REMO_PROJECT_INDEX` (existing).

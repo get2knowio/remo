@@ -230,3 +230,25 @@ def forget_all() -> None:
             _write_new_secret()
     except OSError as e:
         raise TabRecordError(f"cannot write tab records: {e}") from e
+
+
+def repoint(old_host: str, project: str, new_host: str) -> int:
+    """Point every tab last in *project* on *old_host* at *new_host* (spec 041).
+
+    A moved project keeps its name, so ``remo resume`` in such a tab follows
+    it. Each record keeps its own time; records for other projects or hosts
+    are untouched. Returns how many records changed.
+    """
+    try:
+        with _lock():
+            records = _read_all()
+            changed = 0
+            for key, rec in list(records.items()):
+                if rec.host == old_host and rec.project == project:
+                    records[key] = TabRecord(host=new_host, project=project, recorded_at=rec.recorded_at)
+                    changed += 1
+            if changed:
+                _write_all(records)
+            return changed
+    except OSError as e:
+        raise TabRecordError(f"cannot write tab records: {e}") from e
