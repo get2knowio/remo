@@ -29,6 +29,9 @@ unpacking and refuses a placeholder.
 | `projects move` retire clean-up (`remo-ide forget` on the source, marker kept in the backup; #371) | `tests/unit/test_host_move_verbs.py` |
 | FR-031 mounts on every `up`, rebuild and launch | `tests/unit/test_ide_mounts_on_up.py`, `tests/unit/test_terminals_host_scripts.py` |
 | macOS relay | `tests/unit/test_ide_bridge.py` |
+| macOS readiness: `open` succeeds only once code-server answers HTTP through the bridge and relay; a crashed, mute or hanging-up editor, or a bridge that dies, fails `open` with status 5 and mints nothing (#374). Emulated: the harness's fake code-server answers (or not) on a local port and the fake runtime's `exec` relays to it | `tests/unit/test_ide_bridge.py` (`--probe`), `tests/unit/test_remo_ide_host.py` (macOS readiness section) |
+| The launcher's locks are the kernel's (`flock`), released when a holder ends however it ends, so a live lock is never broken and none is inherited by the door, Caddy or a supervisor (#375) | `tests/unit/test_remo_ide_host.py` (`ide_lock` section) |
+| A supervisor killed with SIGKILL: its watchdog ends the host editor, the in-container editor and the macOS bridge within seconds; the next `open` or `stop` reaps an orphan whose watchdog died too; `forget` reaps a supervisor it had to kill (#373) | `tests/unit/test_remo_ide_host.py` (SIGKILL section) |
 | Workstation client (forward argv, probe, secret never printed) | `tests/unit/core/test_ide.py`, `tests/unit/providers/test_ide.py`, `tests/unit/cli/test_ide_cmd.py` |
 | Local prerequisite (`caddy >= 2.11`) | `tests/unit/providers/test_local.py` |
 
@@ -37,6 +40,10 @@ unpacking and refuses a placeholder.
 - A real code-server 4.150.0 serving a real workbench, through the door, in a
   real browser, on a Hetzner, EC2, Incus or Proxmox host (T049).
 - A local host on Linux and on macOS (T064). The macOS path (host-side relay
-  into the container's loopback) has never executed on a Mac.
+  into the container's loopback) has never executed on a Mac. Still owed
+  there: the HTTP readiness probe through the bridge against a real
+  code-server in a real container, including a code-server that crashes at
+  start (#374), and a supervisor killed with SIGKILL ending the bridged
+  editor (#373).
 - A sshd with `AllowStreamLocalForwarding` disabled: the refusal path is tested
   against a stub, not a real server.

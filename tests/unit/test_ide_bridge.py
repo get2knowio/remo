@@ -181,3 +181,68 @@ def test_the_bridge_never_calls_the_container_engine_itself() -> None:
     }
     for engine in ("docker", "podman", "deacon", "devcontainer"):
         assert not any(s.strip() == engine for s in strings), engine
+
+
+# ------------------------------------------------------------------ --probe (#374)
+
+HTTP_ANSWER = [
+    sys.executable,
+    "-c",
+    "import sys\nsys.stdin.buffer.read1(4096)\n"
+    "sys.stdout.buffer.write(b'HTTP/1.1 302 Found\\r\\nContent-Length: 0\\r\\n\\r\\n')",
+]
+
+
+def probe(sock: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(BRIDGE), "--probe", "--socket", str(sock), *extra],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_probe_succeeds_when_the_editor_answers_http_through_the_relay(folder: Path) -> None:
+    sock = folder / "u.sock"
+    proc = start(sock, *HTTP_ANSWER)
+    try:
+        r = probe(sock)
+        assert r.returncode == 0
+        assert r.stdout == "" and r.stderr == ""  # nothing of the answer is printed
+    finally:
+        stop(proc)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["sh", "-c", "exit 1"],  # the relay could not reach the editor
+        ["sh", "-c", "cat >/dev/null"],  # reaches something that never answers
+        ["sh", "-c", "head -c 1 >/dev/null; printf 'SSH-2.0-x\\r\\n'"],  # not HTTP
+        ["sh", "-c", "head -c 1 >/dev/null; printf 'HTTP/1.1 '"],  # cut short
+    ],
+    ids=["relay-fails", "mute", "not-http", "truncated"],
+)
+def test_probe_fails_when_nothing_answers_http(folder: Path, command: list[str]) -> None:
+    sock = folder / "u.sock"
+    proc = start(sock, *command)
+    try:
+        started = time.monotonic()
+        r = probe(sock, "--timeout", "1")
+        assert r.returncode == 1
+        assert time.monotonic() - started < 10  # bounded by the timeout
+        assert proc.poll() is None  # a failed probe never ends the bridge
+    finally:
+        stop(proc)
+
+
+def test_probe_of_a_missing_socket_fails(folder: Path) -> None:
+    assert probe(folder / "nope.sock", "--timeout", "1").returncode == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--timeout", "0"], ["--timeout", "61"], ["--timeout", "nan"], ["--", "cat"]],
+)
+def test_probe_usage_errors_are_exit_2(folder: Path, extra: list[str]) -> None:
+    assert probe(folder / "u.sock", *extra).returncode == 2

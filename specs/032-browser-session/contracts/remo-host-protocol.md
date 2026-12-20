@@ -29,7 +29,10 @@ Requires the marker. Through `remo_prepare_runtime` (workspace trust,
 spec 035): brings the container up with the FR-031 mounts, starts the door
 (`remo-ide-door serve`, then Caddy) when `ping` fails, registers the
 project, starts the editor through the launcher when no adopted socket
-answers, adopts its socket, mints a login secret, and prints
+answers, adopts its socket (on a macOS host, whose editor is reached through
+the exec bridge: waits until the editor answers HTTP through the bridge, and
+fails with status 5, minting nothing, when it crashes or does not answer
+within the start limit), mints a login secret, and prints
 
     {"host_id": "h…", "label": "p…", "door_socket": "/home/…/door.sock",
      "door_port": null, "editors": N, "secret": "…"}
@@ -45,7 +48,11 @@ secret. A second call starts nothing new (SC-008).
 
 Stops every editor (by the launcher's process group), the door and the
 helper; removes their sockets; runs the stop rule per project (FR-050).
-Terminals are untouched.
+Terminals are untouched. An editor whose launcher was killed with SIGKILL, and
+not yet ended by the launcher's watchdog, is ended too, from what the launcher
+recorded (#373); the next `open` of its project does the same before it starts
+a new editor. `watch --label LABEL --pid PID --start START` is internal (the
+launcher's watchdog) and is never advertised.
 
 ## `ide logout`
 

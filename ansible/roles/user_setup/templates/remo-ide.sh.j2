@@ -14,6 +14,7 @@
 #   remo-ide logout --json
 #   remo-ide forget --project NAME          (internal: `projects delete`, `move retire`)
 #   remo-ide launch --project NAME ...      (internal: one editor's supervisor)
+#   remo-ide watch --label LABEL ...        (internal: a supervisor's watchdog)
 #
 # Exit statuses: 0 ok; 2 usage; 3 no such project; 5 a failure (the message
 # names the log file); and, for `open`:
@@ -47,6 +48,10 @@ CONTAINER_ROOT=/opt/remo-ide
 CONTAINER_PORT=38517
 IDLE_SECONDS="${REMO_IDE_IDLE_SECONDS:-1800}"
 [[ "$IDLE_SECONDS" =~ ^[0-9]+$ && "$IDLE_SECONDS" -gt 60 ]] || IDLE_SECONDS=1800
+# How long a starting editor has to serve (its socket, or an HTTP answer through
+# the macOS exec bridge) before `open` fails with status 5.
+START_SECONDS="${REMO_IDE_START_SECONDS:-60}"
+[[ "$START_SECONDS" =~ ^[1-9][0-9]{0,2}$ && "$START_SECONDS" -le 600 ]] || START_SECONDS=60
 
 IDE_STATE="$(remo_ide_state_dir)"
 DOOR_DIR="$IDE_STATE/door"
@@ -83,11 +88,10 @@ record_pid() {
     printf '%s\t%s\n' "$1" "$(pid_start "$1")" >"$2.tmp.$$" && mv -f "$2.tmp.$$" "$2"
 }
 
-# Succeeds while the process recorded in FILE is the one that was recorded.
-recorded_alive() {
-    local pid start now
-    [[ -f "$1" ]] || return 1
-    IFS=$'\t' read -r pid start <"$1" || true
+# Succeeds while PID runs and, when START is given, is the process that
+# started then.
+pid_is() {
+    local pid="$1" start="${2:-}" now
     [[ "$pid" =~ ^[0-9]+$ ]] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
     # A process that ended and has not been reaped is not running.
@@ -95,6 +99,14 @@ recorded_alive() {
     [[ -z "$start" ]] && return 0
     now="$(pid_start "$pid")"
     [[ -z "$now" || "$now" == "$start" ]]
+}
+
+# Succeeds while the process recorded in FILE is the one that was recorded.
+recorded_alive() {
+    local pid start
+    [[ -f "$1" ]] || return 1
+    IFS=$'\t' read -r pid start <"$1" || true
+    pid_is "$pid" "$start"
 }
 
 recorded_pid() {
@@ -114,38 +126,51 @@ wait_for() {
     done
 }
 
-# Take the lock folder $1, waiting up to $2 seconds. A lock whose holder has
-# ended (its recorded pid and start time), or whose holder never wrote its pid
-# within a minute, is broken. Held locks are released by open_cleanup.
-OPEN_LOCKS=()
+# Take the lock FILE on file descriptor FD, waiting up to SECS seconds:
+#   ide_lock FILE SECS FD      FD is 8 for the door's lock, 9 for an editor's
+# The lock is the kernel's (flock on the open file), so it is released the
+# moment its holder ends, however it ends, SIGKILL included: there is no stale
+# holder to judge and so no lock to break. (A lock folder with a pid in it,
+# broken when its holder looked gone, let two waiters both judge it stale and
+# the second break the lock the first had just taken: #375.) Only the fds 8
+# and 9 are used, so every detached start can close both and no long-lived
+# child ever holds a lock its parent took. The file itself stays: removing it
+# would let a waiter that opened the old file and a newcomer that created a new
+# one both hold "the" lock.
 ide_lock() {
-    local dir="$1" n=0 tries=$(($2 * 10)) stale
-    while ! mkdir "$dir" 2>/dev/null; do
-        stale=false
-        if [[ -f "$dir/pid" ]]; then
-            recorded_alive "$dir/pid" || stale=true
-        elif [[ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
-            stale=true
-        fi
-        if $stale; then
-            mv "$dir" "$dir.stale.$$" 2>/dev/null && rm -rf "$dir.stale.$$"
-            continue
-        fi
-        n=$((n + 1))
-        [[ "$n" -lt "$tries" ]] || return 1
-        sleep 0.1
-    done
-    record_pid "$$" "$dir/pid"
-    OPEN_LOCKS+=("$dir")
+    local file="$1" secs="$2" fd="$3"
+    case "$fd" in
+        8) exec 8>>"$file" ;;
+        9) exec 9>>"$file" ;;
+        *) return 1 ;;
+    esac || return 1
+    if python3 - "$fd" "$secs" <<'PY'
+import fcntl, sys, time
+fd, deadline = int(sys.argv[1]), time.monotonic() + float(sys.argv[2])
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        pass
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.1)
+PY
+    then
+        return 0
+    fi
+    ide_unlock "$fd"
+    return 1
 }
 
-# Release a lock this process took (and forget it, so open_cleanup never
-# removes a lock another process has taken since).
+# Release a lock this process took: closing the only fd on the open file
+# releases it.
 ide_unlock() {
-    local kept=() lock
-    for lock in "${OPEN_LOCKS[@]}"; do [[ "$lock" == "$1" ]] || kept+=("$lock"); done
-    OPEN_LOCKS=("${kept[@]}")
-    rm -rf "$1"
+    case "$1" in
+        8) exec 8>&- ;;
+        9) exec 9>&- ;;
+    esac
 }
 
 has_devcontainer() {
@@ -340,7 +365,7 @@ stored_mode() {
 
 start_helper() {
     door_up && return 0
-    remo_detach python3 "$IDE_DOOR" --state "$DOOR_DIR" serve >>"$LOG_DIR/door.log" 2>&1 </dev/null &
+    remo_detach python3 "$IDE_DOOR" --state "$DOOR_DIR" serve >>"$LOG_DIR/door.log" 2>&1 </dev/null 8>&- 9>&- &
     record_pid "$!" "$PROCS_DIR/door.pid"
     wait_for 15 door_up || fail 5 "the editor's door helper did not start (see $LOG_DIR/door.log)"
 }
@@ -373,7 +398,7 @@ start_caddy() {
     fi
     remo_ide_private_dir "$IDE_STATE/caddy" || exit 5
     remo_detach env XDG_DATA_HOME="$IDE_STATE/caddy" XDG_CONFIG_HOME="$IDE_STATE/caddy" \
-        "$caddy" run --config "$config" --adapter caddyfile >>"$LOG_DIR/caddy.log" 2>&1 </dev/null &
+        "$caddy" run --config "$config" --adapter caddyfile >>"$LOG_DIR/caddy.log" 2>&1 </dev/null 8>&- 9>&- &
     record_pid "$!" "$PROCS_DIR/caddy.pid"
     printf '%s\n' "$mode${port:+:$port}" >"$PROCS_DIR/door.mode"
     wait_for 15 caddy_serving "$mode" "$port" || fail 5 "Caddy did not start the editor's door (see $LOG_DIR/caddy.log)"
@@ -484,10 +509,9 @@ OPEN_STARTED=false
 # when it fails after bringing the container up, run the stop rule, so a
 # container remo started only for an editor that never served does not run on.
 open_cleanup() {
-    local rc=$? lock
+    local rc=$?
     trap - EXIT
-    for lock in "${OPEN_LOCKS[@]}"; do rm -rf "$lock"; done
-    OPEN_LOCKS=()
+    # Its locks are released with its fds when it exits.
     [[ -n "${REMO_SESS_DIR:-}" ]] && remo_sess_cleanup
     if [[ "$rc" -ne 0 && "$OPEN_STARTED" == true ]]; then
         remo_stop_rule_check "$OPEN_DIR" "$DEVCONTAINER_BIN" "$OPEN_NAME" >/dev/null 2>&1 || true
@@ -626,27 +650,29 @@ cmd_open() {
     # editor: two at once would start two Caddies (the second removing the
     # first's socket, leaving it running where --stop never finds it) or two
     # supervisors for one editor.
-    ide_lock "$PROCS_DIR/door.lock" 60 || fail 5 "another remo ide is starting the editor's door; try again"
+    ide_lock "$PROCS_DIR/door.flock" 60 8 || fail 5 "another remo ide is starting the editor's door; try again"
     start_helper
     start_caddy "$DOOR_MODE" "$DOOR_PORT"
-    ide_unlock "$PROCS_DIR/door.lock"
+    ide_unlock 8
     door_cmd register --project "$name" --dir "$OPEN_DIR" >/dev/null || fail 5 "could not register the project with the door"
 
     local epid="$PROCS_DIR/editors/$OPEN_LABEL"
-    ide_lock "$epid.lock" 120 || fail 5 "another remo ide is starting this project's editor; try again"
+    ide_lock "$epid.flock" 120 9 || fail 5 "another remo ide is starting this project's editor; try again"
     if ! recorded_alive "$epid"; then
-        rm -f "$epid" "$epid.ready" "$epid.failed"
+        reap_orphan "$epid" no >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1
+        rm -f "$epid" "$epid.ready" "$epid.failed" "$epid.tree"
         remo_detach "$SELF" launch --project "$name" --dir "$OPEN_DIR" --label "$OPEN_LABEL" \
-            --container "$OPEN_DC" --door "$DOOR_MODE" >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1 </dev/null &
+            --container "$OPEN_DC" --door "$DOOR_MODE" >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1 </dev/null 8>&- 9>&- &
         local spawned=$!
         # Wait for the supervisor to say the editor is serving or has failed.
-        local waited=0
+        # The supervisor's own preparation and its START_SECONDS, with room.
+        local waited=0 limit=$((START_SECONDS + 30))
         while [[ ! -f "$epid.ready" && ! -f "$epid.failed" ]]; do
             kill -0 "$spawned" 2>/dev/null || [[ -f "$epid.ready" || -f "$epid.failed" ]] ||
                 fail 5 "the editor's launcher ended before the editor was serving (see $LOG_DIR/$OPEN_LABEL.log)"
             sleep 0.2
             waited=$((waited + 1))
-            [[ "$waited" -lt 450 ]] || fail 5 "the editor did not start within 90 seconds (see $LOG_DIR/$OPEN_LABEL.log)"
+            [[ "$waited" -lt $((limit * 5)) ]] || fail 5 "the editor did not start within $limit seconds (see $LOG_DIR/$OPEN_LABEL.log)"
         done
         if [[ -f "$epid.failed" ]]; then
             local why
@@ -655,7 +681,7 @@ cmd_open() {
             fail 5 "the editor failed to start: ${why:-unknown reason} (see $LOG_DIR/$OPEN_LABEL.log)"
         fi
     fi
-    ide_unlock "$epid.lock"
+    ide_unlock 9
 
     local host_id secret="" reply
     host_id="$(door_cmd host-id 2>/dev/null)" || fail 5 "the door has no host id"
@@ -728,6 +754,16 @@ write_settings() {
 launch_cleanup() {
     trap - EXIT TERM INT HUP
     local rc="${1:-0}"
+    editor_teardown yes
+    exit "$rc"
+}
+
+# End what a supervisor started, from the L_* values: its bridge, its editor's
+# whole tree (in the container through a fixed script, on the host through the
+# process table), its sockets and its records; then, when $1 is "yes" and the
+# editor ran in a container, spec 033's stop rule.
+editor_teardown() {
+    local stop_rule="$1"
     if [[ -n "$L_BRIDGE" ]]; then
         kill -TERM "$L_BRIDGE" 2>/dev/null || true
     fi
@@ -741,12 +777,86 @@ launch_cleanup() {
     fi
     [[ -n "$L_CHILD" ]] && kill -TERM "$L_CHILD" 2>/dev/null || true
     rm -f "$DOOR_DIR/upstream/$L_LABEL.sock" "$IDE_STATE/run/$L_LABEL/editor.sock" \
-        "$L_PID_FILE" "$L_PID_FILE.ready" 2>/dev/null || true
-    if [[ "$L_DC" == true ]]; then
+        "$L_PID_FILE" "$L_PID_FILE.ready" "$L_PID_FILE.tree" 2>/dev/null || true
+    if [[ "$L_DC" == true && "$stop_rule" == yes ]]; then
         remo_stop_rule_check "$L_DIR" "$DEVCONTAINER_BIN" "$L_NAME" || true
         [[ -z "${REMO_STOP_MESSAGE:-}" ]] || echo "$REMO_STOP_MESSAGE"
     fi
-    exit "$rc"
+    return 0
+}
+
+# What a supervisor started, for whoever must end it when the supervisor
+# cannot (#373): its project, whether the editor runs in a container, and the
+# pid and start time of the editor (or of the runtime's exec of it) and of the
+# bridge. Host-private (the supervisor's own procs folder); rewritten whole.
+write_tree() {
+    local f="$L_PID_FILE.tree"
+    {
+        printf 'name\t%s\n' "$L_NAME"
+        printf 'container\t%s\n' "$L_DC"
+        [[ -z "$L_CHILD" ]] || printf 'editor\t%s\t%s\n' "$L_CHILD" "$(pid_start "$L_CHILD")"
+        [[ -z "$L_BRIDGE" ]] || printf 'bridge\t%s\t%s\n' "$L_BRIDGE" "$(pid_start "$L_BRIDGE")"
+        printf 'dir\t%s\n' "$L_DIR"
+    } >"$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
+}
+
+# A supervisor that ended without its clean-up (killed with SIGKILL, say)
+# leaves its pid file, naming a process that no longer runs, and its tree file.
+# End what it started, as its own clean-up would have: the editor never
+# outlives its supervisor until the idle timeout (#373). Called with the
+# editor's lock held, by the supervisor's watchdog, by the next `open` of the
+# project ($2 "no": no stop rule, the container is about to be used) and by
+# `stop`. Quiet when FILE names a running supervisor or nothing.
+reap_orphan() {
+    local file="$1" stop_rule="$2" key a b
+    [[ -f "$file" ]] || return 0
+    recorded_alive "$file" && return 0
+    L_NAME="" L_DIR="" L_DC=false L_CHILD="" L_BRIDGE=""
+    L_LABEL="${file##*/}"
+    L_PID_FILE="$file"
+    if [[ -f "$file.tree" ]]; then
+        while IFS=$'\t' read -r key a b; do
+            case "$key" in
+                name) L_NAME="$a" ;;
+                container) [[ "$a" == true ]] && L_DC=true ;;
+                editor) pid_is "$a" "$b" && L_CHILD="$a" ;;
+                bridge) pid_is "$a" "$b" && L_BRIDGE="$a" ;;
+                dir) L_DIR="$a${b:+$'\t'$b}" ;;
+            esac
+        done <"$file.tree"
+    fi
+    # A record that does not name this label's project, or a folder that is
+    # gone, cannot be acted on in a container.
+    if [[ "$L_DC" == true ]] && { [[ -z "$L_NAME" || ! -d "$L_DIR" ]] || [[ "$(remo_ide_label "$L_NAME")" != "$L_LABEL" ]]; }; then
+        L_DC=false
+    fi
+    echo "$(remo_iso_now) the supervisor of the editor for $L_LABEL ended without its clean-up; ending what it started"
+    editor_teardown "$stop_rule"
+}
+
+# watch --label LABEL --pid PID --start START: the supervisor's watchdog. Runs
+# detached in its own session, so neither a SIGKILL of the supervisor nor of
+# its process group ends it; polls the supervisor every second and, when it
+# has ended with its pid file still in place (its clean-up never ran), reaps
+# what it started.
+cmd_watch() {
+    local label="" sup="" start="" file
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --label) need_value watch --label "${2:-}"; label="$2"; shift 2 ;;
+            --pid) need_value watch --pid "${2:-}"; sup="$2"; shift 2 ;;
+            --start) start="${2:-}"; shift 2 ;;
+            *) fail 2 "ide watch: unknown argument: $1" ;;
+        esac
+    done
+    [[ "$label" =~ ^p[0-9a-f]{12}$ && "$sup" =~ ^[0-9]+$ ]] || fail 2 "ide watch: bad arguments"
+    file="$PROCS_DIR/editors/$label"
+    while pid_is "$sup" "$start"; do sleep 1; done
+    # Its own clean-up removed the file, or another supervisor has taken over.
+    [[ "$(recorded_pid "$file")" == "$sup" ]] || exit 0
+    ide_lock "$file.flock" 120 9 || fail 5 "ide watch: could not lock the editor of $label"
+    [[ "$(recorded_pid "$file")" == "$sup" ]] || exit 0
+    reap_orphan "$file" yes
 }
 
 # Every descendant of PID (deepest first), through the process table: the
@@ -798,6 +908,8 @@ cmd_launch() {
     record_pid "$$" "$L_PID_FILE"
     trap 'launch_cleanup 0' TERM INT HUP
     trap 'launch_cleanup $?' EXIT
+    write_tree
+    remo_detach "$SELF" watch --label "$L_LABEL" --pid "$$" --start "$(pid_start "$$")" </dev/null 8>&- 9>&- &
 
     local run="$IDE_STATE/run/$L_LABEL" data="$IDE_STATE/data/$L_LABEL" sock
     sock="$run/editor.sock"
@@ -839,6 +951,7 @@ cmd_launch() {
             env REMO_IDE_TERM="$term_json" REMO_INSTANCE="$instance" REMO_PROJECT="$L_NAME" \
             sh -c "$EDITOR_RUN" remo-ide "$listen" "$IDLE_SECONDS" </dev/null &
         L_CHILD=$!
+        write_tree
     else
         local cs argv_prefix
         write_settings "$data" "$vsix" || { echo "could not write the editor's settings" >"$L_PID_FILE.failed"; exit 5; }
@@ -864,6 +977,7 @@ cmd_launch() {
                 --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" "$L_DIR"
         ) </dev/null &
         L_CHILD=$!
+        write_tree
     fi
 
     if $bridge; then
@@ -874,7 +988,28 @@ cmd_launch() {
             "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$L_DIR" \
             "$CONTAINER_ROOT/code-server/lib/node" -e "$RELAY" "$CONTAINER_PORT" &
         L_BRIDGE=$!
+        write_tree
         wait_for 20 test -S "$DOOR_DIR/upstream/$L_LABEL.sock" || { echo "the exec bridge did not start" >"$L_PID_FILE.failed"; exit 5; }
+        # The bridge listening says nothing of the editor behind it: "ready"
+        # only once code-server answers HTTP through the relay, so a crashed or
+        # mute editor fails `open` instead of minting a login for an error
+        # page (#374).
+        local deadline=$((SECONDS + START_SECONDS))
+        until python3 "$IDE_BRIDGE" --probe --socket "$DOOR_DIR/upstream/$L_LABEL.sock" --timeout 2 >/dev/null 2>&1; do
+            if ! kill -0 "$L_CHILD" 2>/dev/null; then
+                echo "the editor exited before it was serving" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+            if ! kill -0 "$L_BRIDGE" 2>/dev/null; then
+                echo "the exec bridge ended" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+            if [[ "$SECONDS" -ge "$deadline" ]]; then
+                echo "the editor did not answer through the exec bridge within $START_SECONDS seconds" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+            sleep 0.5
+        done
     else
         # Wait for the editor's socket, then adopt it: renamed into the door's
         # host-only folder after an lstat check (FR-019, research R3).
@@ -886,8 +1021,8 @@ cmd_launch() {
             fi
             sleep 0.2
             waited=$((waited + 1))
-            if [[ "$waited" -ge 300 ]]; then
-                echo "the editor did not open its socket within 60 seconds" >"$L_PID_FILE.failed"
+            if [[ "$waited" -ge $((START_SECONDS * 5)) ]]; then
+                echo "the editor did not open its socket within $START_SECONDS seconds" >"$L_PID_FILE.failed"
                 exit 5
             fi
         done
@@ -906,11 +1041,26 @@ cmd_launch() {
 # stop / logout / forget
 # ---------------------------------------------------------------------------
 
+# Reap what the ended supervisor recorded in FILE left running (reap_orphan),
+# under its editor's lock, logging to its project's log. Waits a moment for a
+# supervisor that was just sent SIGKILL to be gone.
+reap_locked() {
+    local file="$1" n=0
+    [[ -f "$file" ]] || return 0
+    while recorded_alive "$file" && [[ "$n" -lt 30 ]]; do
+        sleep 0.1
+        n=$((n + 1))
+    done
+    ide_lock "$file.flock" 30 9 || return 0
+    reap_orphan "$file" yes >>"$LOG_DIR/${file##*/}.log" 2>&1
+    ide_unlock 9
+}
+
 # End the supervisor recorded in FILE (it ends its editor's tree, removes the
 # sockets and runs the stop rule) and wait for it. Succeeds when one ran.
 stop_recorded() {
     local file="$1" pid waited=0
-    recorded_alive "$file" || { rm -f "$file" "$file.ready" "$file.failed"; return 1; }
+    recorded_alive "$file" || { reap_locked "$file"; rm -f "$file" "$file.ready" "$file.failed" "$file.tree"; return 1; }
     pid="$(recorded_pid "$file")"
     kill -TERM "$pid" 2>/dev/null || true
     while recorded_alive "$file" && [[ "$waited" -lt 150 ]]; do
@@ -919,8 +1069,9 @@ stop_recorded() {
     done
     if recorded_alive "$file"; then
         kill -KILL "$pid" 2>/dev/null || true
+        reap_locked "$file"
     fi
-    rm -f "$file" "$file.ready" "$file.failed"
+    rm -f "$file" "$file.ready" "$file.failed" "$file.tree"
     return 0
 }
 
@@ -951,7 +1102,8 @@ cmd_stop() {
             pending+=("$f")
             editors=$((editors + 1))
         else
-            rm -f "$f" "$f.ready" "$f.failed"
+            reap_locked "$f"
+            rm -f "$f" "$f.ready" "$f.failed" "$f.tree"
         fi
     done
     while :; do
@@ -962,8 +1114,11 @@ cmd_stop() {
         waited=$((waited + 1))
     done
     for f in "${pending[@]}"; do
-        recorded_alive "$f" && kill -KILL "$(recorded_pid "$f")" 2>/dev/null
-        rm -f "$f" "$f.ready" "$f.failed"
+        if recorded_alive "$f"; then
+            kill -KILL "$(recorded_pid "$f")" 2>/dev/null
+            reap_locked "$f"
+        fi
+        rm -f "$f" "$f.ready" "$f.failed" "$f.tree"
     done
     stop_process "$PROCS_DIR/caddy.pid" && door=true
     rm -f "$PROCS_DIR/door.mode" "$PROCS_DIR/Caddyfile.run" "$DOOR_DIR/door.sock"
@@ -1011,6 +1166,7 @@ case "${1:-}" in
     logout) shift; cmd_logout "$@" ;;
     forget) shift; cmd_forget "$@" ;;
     launch) shift; prepare_state || exit 5; cmd_launch "$@" ;;
+    watch) shift; prepare_state || exit 5; cmd_watch "$@" ;;
     "")
         echo "remo-ide: usage: remo-ide {list|status|enable|open|stop|logout} ..." >&2
         exit 2
