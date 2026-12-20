@@ -48,6 +48,10 @@ CONTAINER_ROOT=/opt/remo-ide
 CONTAINER_PORT=38517
 IDLE_SECONDS="${REMO_IDE_IDLE_SECONDS:-1800}"
 [[ "$IDLE_SECONDS" =~ ^[0-9]+$ && "$IDLE_SECONDS" -gt 60 ]] || IDLE_SECONDS=1800
+# How long a starting editor has to serve (its socket, or an HTTP answer through
+# the macOS exec bridge) before `open` fails with status 5.
+START_SECONDS="${REMO_IDE_START_SECONDS:-60}"
+[[ "$START_SECONDS" =~ ^[1-9][0-9]{0,2}$ && "$START_SECONDS" -le 600 ]] || START_SECONDS=60
 
 IDE_STATE="$(remo_ide_state_dir)"
 DOOR_DIR="$IDE_STATE/door"
@@ -661,13 +665,14 @@ cmd_open() {
             --container "$OPEN_DC" --door "$DOOR_MODE" >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1 </dev/null 8>&- 9>&- &
         local spawned=$!
         # Wait for the supervisor to say the editor is serving or has failed.
-        local waited=0
+        # The supervisor's own preparation and its START_SECONDS, with room.
+        local waited=0 limit=$((START_SECONDS + 30))
         while [[ ! -f "$epid.ready" && ! -f "$epid.failed" ]]; do
             kill -0 "$spawned" 2>/dev/null || [[ -f "$epid.ready" || -f "$epid.failed" ]] ||
                 fail 5 "the editor's launcher ended before the editor was serving (see $LOG_DIR/$OPEN_LABEL.log)"
             sleep 0.2
             waited=$((waited + 1))
-            [[ "$waited" -lt 450 ]] || fail 5 "the editor did not start within 90 seconds (see $LOG_DIR/$OPEN_LABEL.log)"
+            [[ "$waited" -lt $((limit * 5)) ]] || fail 5 "the editor did not start within $limit seconds (see $LOG_DIR/$OPEN_LABEL.log)"
         done
         if [[ -f "$epid.failed" ]]; then
             local why
@@ -985,6 +990,26 @@ cmd_launch() {
         L_BRIDGE=$!
         write_tree
         wait_for 20 test -S "$DOOR_DIR/upstream/$L_LABEL.sock" || { echo "the exec bridge did not start" >"$L_PID_FILE.failed"; exit 5; }
+        # The bridge listening says nothing of the editor behind it: "ready"
+        # only once code-server answers HTTP through the relay, so a crashed or
+        # mute editor fails `open` instead of minting a login for an error
+        # page (#374).
+        local deadline=$((SECONDS + START_SECONDS))
+        until python3 "$IDE_BRIDGE" --probe --socket "$DOOR_DIR/upstream/$L_LABEL.sock" --timeout 2 >/dev/null 2>&1; do
+            if ! kill -0 "$L_CHILD" 2>/dev/null; then
+                echo "the editor exited before it was serving" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+            if ! kill -0 "$L_BRIDGE" 2>/dev/null; then
+                echo "the exec bridge ended" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+            if [[ "$SECONDS" -ge "$deadline" ]]; then
+                echo "the editor did not answer through the exec bridge within $START_SECONDS seconds" >"$L_PID_FILE.failed"
+                exit 5
+            fi
+            sleep 0.5
+        done
     else
         # Wait for the editor's socket, then adopt it: renamed into the door's
         # host-only folder after an lstat check (FR-019, research R3).
@@ -996,8 +1021,8 @@ cmd_launch() {
             fi
             sleep 0.2
             waited=$((waited + 1))
-            if [[ "$waited" -ge 300 ]]; then
-                echo "the editor did not open its socket within 60 seconds" >"$L_PID_FILE.failed"
+            if [[ "$waited" -ge $((START_SECONDS * 5)) ]]; then
+                echo "the editor did not open its socket within $START_SECONDS seconds" >"$L_PID_FILE.failed"
                 exit 5
             fi
         done

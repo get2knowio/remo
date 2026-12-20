@@ -457,7 +457,10 @@ conservative option consistent with the security requirements)
    runtime's `exec` against a fixed command) connects the door to it. A
    published container port, as the open question OQ-2 phrased it, would let
    anything on the machine reach an editor started with authentication off,
-   bypassing the door. Not verified on a Mac (T064).
+   bypassing the door. The editor counts as started only once it answers an
+   HTTP request through that relay (`remo_ide_bridge.py --probe`), within the
+   start limit (60 s); a crashed or mute editor fails `open` with status 5 and
+   mints no login (#374). Not verified on a Mac (T064).
 2. **One door mode per host**: unix socket (remote) or loopback TCP (local),
    never both; a mismatch is refused (open exit status 16).
 3. **Enablement** is the `.remo-ide` marker, created by the host's `enable`

@@ -1259,3 +1259,109 @@ def test_a_macos_bridge_ends_when_its_supervisor_is_killed_with_sigkill(host: Id
     assert _alive(bridge) and sock.is_socket()
     os.kill(_supervisor(host, label), 9)
     assert _gone_within(15, lambda: _alive(bridge), sock.exists)
+
+
+# ------------------------------------------------------------------ macOS: ready only once the editor answers (#374)
+
+
+def _as_mac(host: IdeHost) -> None:
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+
+
+def test_a_macos_editor_is_ready_once_it_answers_http_through_the_bridge(host: IdeHost) -> None:
+    """A slow start is waited for: `open` returns only after code-server has
+    answered an HTTP request through the bridge and the relay."""
+    host.project("alpha", devcontainer=True)
+    _as_mac(host)
+    payload = host.json(
+        host.open(
+            "alpha", "--door", f"tcp:{host.free_port()}", extra_env={"FAKE_EDITOR_HTTP_DELAY": "2"}
+        )
+    )
+    assert payload["secret"]
+    label = _label(host, "alpha")
+    assert (host.ide_state / "procs" / "editors" / f"{label}.ready").exists()
+    # The probe went through the bridge's socket: it answers HTTP now.
+    probe = subprocess.run(
+        [
+            "python3",
+            str(host.ide / "door" / "remo_ide_bridge.py"),
+            "--probe",
+            "--socket",
+            str(host.ide_state / "door" / "upstream" / f"{label}.sock"),
+        ],
+        env=host.env(),
+        timeout=30,
+    )
+    assert probe.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "why"),
+    [
+        ({"FAKE_EDITOR_EXIT": "3"}, "the editor exited before it was serving"),
+        ({"FAKE_EDITOR_HTTP": "silent"}, "did not answer through the exec bridge within 3 seconds"),
+        ({"FAKE_EDITOR_HTTP": "closed"}, "did not answer through the exec bridge within 3 seconds"),
+    ],
+    ids=["crashed", "mute", "hangs-up"],
+)
+def test_a_macos_editor_that_does_not_answer_fails_open_and_mints_nothing(
+    host: IdeHost, extra: dict[str, str], why: str
+) -> None:
+    host.project("alpha", devcontainer=True)
+    _as_mac(host)
+    started = time.monotonic()
+    r = host.open(
+        "alpha",
+        "--door",
+        f"tcp:{host.free_port()}",
+        extra_env={**extra, "REMO_IDE_START_SECONDS": "3"},
+    )
+    assert r.returncode == 5, r.stdout + r.stderr
+    assert "the editor failed to start" in r.stderr and why in r.stderr
+    assert r.stdout == ""  # no login minted for an editor that does not answer
+    assert time.monotonic() - started < 40
+    label = _label(host, "alpha")
+    editors = host.ide_state / "procs" / "editors"
+    assert not (editors / f"{label}.ready").exists()
+    # The supervisor ended what it started: no bridge socket is left for the door.
+    assert _gone_within(15, (host.ide_state / "door" / "upstream" / f"{label}.sock").exists)
+    assert _gone_within(15, (editors / label).exists)
+
+
+def test_the_bridge_ending_before_the_editor_answers_fails_open(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    _as_mac(host)
+    # A bridge that listens and then dies at once, as one that crashed would.
+    bridge = host.ide / "door" / "remo_ide_bridge.py"
+    real = bridge.read_text()
+    bridge.write_text(
+        real.replace(
+            "    signal.signal(signal.SIGTERM, _stop)\n",
+            "    if os.environ.get('FAKE_BRIDGE_DIES'):\n"
+            "        time.sleep(1)\n"
+            "        os._exit(1)\n"
+            "    signal.signal(signal.SIGTERM, _stop)\n",
+            1,
+        )
+    )
+    r = host.open(
+        "alpha",
+        "--door",
+        f"tcp:{host.free_port()}",
+        extra_env={"FAKE_BRIDGE_DIES": "1", "FAKE_EDITOR_HTTP_DELAY": "3"},
+    )
+    assert "FAKE_BRIDGE_DIES" in bridge.read_text()
+    assert r.returncode == 5
+    assert "the exec bridge ended" in r.stderr
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "08", "601", "-5"])
+def test_an_unusable_start_time_limit_falls_back_to_the_default(host: IdeHost, value: str) -> None:
+    host.project("alpha")
+    assert (
+        host.json(host.open("alpha", extra_env={"REMO_IDE_START_SECONDS": value}))["editors"] == 1
+    )

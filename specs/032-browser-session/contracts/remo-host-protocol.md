@@ -29,7 +29,10 @@ Requires the marker. Through `remo_prepare_runtime` (workspace trust,
 spec 035): brings the container up with the FR-031 mounts, starts the door
 (`remo-ide-door serve`, then Caddy) when `ping` fails, registers the
 project, starts the editor through the launcher when no adopted socket
-answers, adopts its socket, mints a login secret, and prints
+answers, adopts its socket (on a macOS host, whose editor is reached through
+the exec bridge: waits until the editor answers HTTP through the bridge, and
+fails with status 5, minting nothing, when it crashes or does not answer
+within the start limit), mints a login secret, and prints
 
     {"host_id": "h…", "label": "p…", "door_socket": "/home/…/door.sock",
      "door_port": null, "editors": N, "secret": "…"}
