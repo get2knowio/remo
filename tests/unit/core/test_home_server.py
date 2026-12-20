@@ -335,10 +335,11 @@ def test_the_page_reads_what_it_displays() -> None:
 @pytest.mark.parametrize("name", ["index.html", "home.js", "home.css"])
 def test_the_page_has_no_inline_handlers_scripts_or_external_urls(name: str) -> None:
     text = ASSET_DIR.joinpath(name).read_text(encoding="utf-8")
-    assert not re.search(r"\son[a-z]+\s*=", text), "inline event handler"
-    assert not re.search(r"<script(?![^>]*\ssrc=)[^>]*>", text), "inline script body"
-    assert not re.search(r"<style", text), "inline style block"
-    assert not re.search(r"\sstyle\s*=", text), "inline style attribute"
+    ci = re.IGNORECASE
+    assert not re.search(r"\son[a-z]+\s*=", text, ci), "inline event handler"
+    assert not re.search(r"<script(?![^>]*\ssrc=)[^>]*>", text, ci), "inline script body"
+    assert not re.search(r"<style", text, ci), "inline style block"
+    assert not re.search(r"\sstyle\s*=", text, ci), "inline style attribute"
     assert not re.search(
         r"(?:https?:)?//(?!127\.0\.0\.1)[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
         text.replace("http://www.w3.org", ""),
