@@ -147,15 +147,25 @@ decision. Since #379 both surfaces take that decision from one helper,
   minutes. `GET /login?c=CODE` consumes the code, sets
   `remo_home_<port>=<session id>; HttpOnly; SameSite=Strict; Path=/` (no
   `Domain`, no `Max-Age`: a browser-session cookie) and redirects to `/`.
-  The anti-forgery token (256-bit, per run) is rendered into the page's
-  `<meta>` and required in `X-Remo-Home-Token` on every `/api/*` request.
+  The anti-forgery token (256-bit, per run) is required in
+  `X-Remo-Home-Token` on every `/api/*` request. It is handed to the browser
+  only in the fragment of the sign-in redirect (`303` to `/#t=TOKEN`) and the
+  page keeps it in that tab's `sessionStorage`; the page itself carries no
+  token (#383, which replaced rendering it into a `<meta>` tag).
   Codes and sessions live only in memory. The link goes to
   `webbrowser.open`; with `--no-open` or no browser it is printed to stderr,
   and Enter on an interactive stdin prints a fresh one.
 - **Rationale**: FR-004/FR-004a/FR-033/FR-041; the same shape as spec 032's
   door login (single-use secret → `HttpOnly` `SameSite=Strict` cookie).
-  Cookies are not port-scoped, so the cookie name carries the port and the
-  token requirement means a cookie alone authorizes nothing.
+  Cookies are not port-scoped, so the cookie name carries the port. For the
+  same reason any other server on `127.0.0.1` the person visits receives the
+  cookie; with the token in the page it could fetch `/`, read the token and
+  call the API. Since #383 no response a cookie can fetch contains the token,
+  so a cookie alone authorizes nothing. The cost: each sign-in link signs in
+  one tab; a new tab or a page reopened from history needs a fresh link
+  (Enter in Home's terminal); a reload keeps working. The server handles at
+  most 32 requests at once and answers a connection beyond that `503` from
+  the accept loop (#383).
 - **Threat model note**: other processes of the same OS user are trusted (they
   can already read `~/.ssh`); other OS users on the workstation can reach
   loopback but hold neither a code, a session nor the token.

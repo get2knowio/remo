@@ -1,11 +1,36 @@
 // remo home (spec 042): the page. No inline script, no third-party resource; every API
-// call carries the per-run token read from the <meta> tag. Server text is only ever
-// inserted with textContent, and the editor's login URL is never shown or stored.
+// call carries the per-run token. Server text is only ever inserted with textContent,
+// and the editor's login URL is never shown or stored.
+//
+// The token is never in the page itself (#383): any server on another 127.0.0.1 port
+// receives Home's cookie and could fetch the page. Sign-in redirects to "/#t=TOKEN";
+// the token is kept in this tab's sessionStorage (Home's exact origin only) so a reload
+// keeps working, and removed from the address bar and history at once.
 (() => {
   "use strict";
 
-  const token = document.querySelector('meta[name="remo-home-token"]').content;
+  const TOKEN_KEY = "remo-home-token";
   const $ = (id) => document.getElementById(id);
+
+  function takeToken() {
+    const found = /^#t=([A-Za-z0-9_-]+)$/.exec(window.location.hash);
+    if (found) {
+      try {
+        window.sessionStorage.setItem(TOKEN_KEY, found[1]);
+      } catch (_) {
+        /* storage refused: the token still works until this page is left */
+      }
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      return found[1];
+    }
+    try {
+      return window.sessionStorage.getItem(TOKEN_KEY);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const token = takeToken();
   const view = { inv: null, filter: "", jobs: new Map(), notice: null, last: "" };
 
   async function api(method, path, payload) {
@@ -270,6 +295,14 @@
     }
   }
 
+  if (!token) {
+    // Signed in by cookie but not in this tab: say how to get a fresh link, start nothing.
+    $("signin").hidden = false;
+    $("search").hidden = true;
+    $("refresh").hidden = true;
+    document.querySelector("main").hidden = true;
+    return;
+  }
   $("search").addEventListener("input", (event) => {
     view.filter = event.target.value;
     render();

@@ -26,9 +26,11 @@ remo home --verbose          # one stderr line per request, without query string
 ```
 
 Home prints its address on stdout and the sign-in link on stderr (or hands it to
-your browser). The link works once and for five minutes. With a terminal on
-stdin, press Enter in Home's window for a fresh link; a second browser needs one.
-Stop Home with Ctrl-C.
+your browser). The link works once and for five minutes, and signs in the one
+tab that opens it. Reloading that tab keeps working. A second tab, a second
+browser, or Home's page reopened from history or a bookmark shows how to sign
+in instead: with a terminal on stdin, press Enter in Home's window for a fresh
+link (otherwise start `remo home` again). Stop Home with Ctrl-C.
 
 ## The list
 
@@ -90,6 +92,9 @@ Editors, terminals and jobs on the hosts keep running; a forward started by
   tab" button.
 - One forward per host. A second `remo home` is independent and does not share
   forwards or sign-in links with the first.
+- One sign-in per tab (see [Start it](#start-it)).
+- Home handles at most 32 requests at once; a request beyond that is answered
+  "busy" and the page tries again on its next update.
 - Home is only as current as its last Refresh; it does not watch hosts.
 
 ## Security model
@@ -99,15 +104,29 @@ Editors, terminals and jobs on the hosts keep running; a forward started by
 - **Sign-in.** A 256-bit single-use link, valid for five minutes, handed to your
   browser, or printed only on Home's own terminal (`--no-open`, no browser, or
   Enter for a fresh one). Redeeming it sets an HttpOnly, SameSite=Strict cookie.
-- **Per-run token.** Every API call also carries a token that exists only in the
-  served page; the cookie alone is not enough.
+- **Per-run token, handed over only at sign-in.** Every API call also carries a
+  per-run token. Cookies are not scoped by port, so any other server on
+  `127.0.0.1` that your browser visits — for example a project's dev server
+  forwarded to a local port — is sent Home's cookie too. That is why the token
+  is in no page or response the cookie can fetch: Home hands it to your browser
+  once, in the address fragment of the sign-in redirect (which browsers never
+  send to a server or put in a `Referer`), and the page keeps it in that tab's
+  session storage, which only Home's exact origin (port included) can read, and
+  removes it from the address bar. A server that holds the cookie alone can load
+  Home's empty page but cannot call its API.
 - **Host and Origin.** Requests must name `127.0.0.1:PORT` exactly, and any
-  request that changes something must come from Home's own origin.
+  request that changes something must come from Home's own origin — scheme,
+  address and port; a page on another `127.0.0.1` port is refused.
 - **Launch by POST, by opaque id.** The browser sends an id Home issued, never a
   command, path, URL or SSH option. Home re-checks the id against the registry
   and the host immediately before acting, and refuses if either changed.
 - **No secrets at rest.** Sign-in codes, sessions, the token and the editor's
   login secret are never written to a log, the inventory cache or any file. The
   editor's login link reaches the browser once.
+- **Bounded.** At most 32 requests are handled at once, so a local program that
+  floods Home's port can make it busy but cannot make it exhaust threads.
+- **Out of scope.** A program running as you that can read your files, your
+  browser's profile or Home's terminal can read the sign-in link or the token;
+  Home does not defend against it (it can already read your SSH keys).
 
 See also the [IDE network boundary](operator-handbook.md#ide-network-boundary).

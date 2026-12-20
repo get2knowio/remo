@@ -101,12 +101,15 @@ class Client:
     def __init__(self, server: HomeServer) -> None:
         self.server = server
         self.cookie: str | None = None
+        #: The token as a browser receives it: only from the sign-in redirect (#383).
+        self.token: str | None = None
 
     def sign_in(self) -> None:
         code = self.server.session.issue_code()
         res = self.request("GET", f"/login?c={code}", cookie=False)
         assert res.status == 303, res.text
         self.cookie = res.headers["set-cookie"].split(";")[0]
+        self.token = res.headers["location"].removeprefix("/#t=")
 
     def request(
         self,
@@ -133,7 +136,7 @@ class Client:
             if isinstance(token, str):
                 conn.putheader("X-Remo-Home-Token", token)
             elif token:
-                conn.putheader("X-Remo-Home-Token", self.server.session.csrf_token)
+                conn.putheader("X-Remo-Home-Token", self.token or self.server.session.csrf_token)
             if isinstance(origin, str):
                 conn.putheader("Origin", origin)
             elif origin is True and method != "GET":
