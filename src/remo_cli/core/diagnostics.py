@@ -90,7 +90,9 @@ class DoctorReport:
 
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # A private key block, whole.
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S),
+    re.compile(
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S
+    ),
     # Cloud and forge access keys / tokens by shape.
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
@@ -190,14 +192,26 @@ def check_tools(which: Which = shutil.which, run: Run = _default_run) -> list[Do
         if which(tool.name) is None:
             status = CheckStatus.FAIL if tool.required else CheckStatus.WARN
             checks.append(
-                _check(cid, "workstation", status, f"{tool.name} not found (needed for {tool.why})", tool.install)
+                _check(
+                    cid,
+                    "workstation",
+                    status,
+                    f"{tool.name} not found (needed for {tool.why})",
+                    tool.install,
+                )
             )
             continue
         rc, out = run(tool.version_argv)
         version = _first_line(out) or "version unknown"
         if rc != 0:
             checks.append(
-                _check(cid, "workstation", CheckStatus.WARN, f"{tool.name} did not report a version", tool.install)
+                _check(
+                    cid,
+                    "workstation",
+                    CheckStatus.WARN,
+                    f"{tool.name} did not report a version",
+                    tool.install,
+                )
             )
             continue
         checks.append(_check(cid, "workstation", CheckStatus.OK, f"{tool.name}: {version}"))
@@ -223,7 +237,13 @@ def check_platform() -> list[DoctorCheck]:
     py_text = f"Python {py.major}.{py.minor}.{py.micro}"
     if py < (3, 11):
         checks.append(
-            _check("workstation.python", "workstation", CheckStatus.FAIL, f"{py_text} is too old", "install Python 3.11 or newer")
+            _check(
+                "workstation.python",
+                "workstation",
+                CheckStatus.FAIL,
+                f"{py_text} is too old",
+                "install Python 3.11 or newer",
+            )
         )
     else:
         checks.append(_check("workstation.python", "workstation", CheckStatus.OK, py_text))
@@ -236,7 +256,14 @@ def check_install(version: str) -> list[DoctorCheck]:
     try:
         origin = detect_origin()
     except Exception as e:  # noqa: BLE001 — diagnostics never crash
-        return [_check("workstation.install", "workstation", CheckStatus.WARN, f"remo {version}; origin unknown ({e})")]
+        return [
+            _check(
+                "workstation.install",
+                "workstation",
+                CheckStatus.WARN,
+                f"remo {version}; origin unknown ({e})",
+            )
+        ]
     if origin is InstallOrigin.PYPI:
         return [
             _check(
@@ -247,7 +274,14 @@ def check_install(version: str) -> list[DoctorCheck]:
                 "reinstall with install.sh: see docs/install.md",
             )
         ]
-    return [_check("workstation.install", "workstation", CheckStatus.OK, f"remo {version} ({origin.value} install)")]
+    return [
+        _check(
+            "workstation.install",
+            "workstation",
+            CheckStatus.OK,
+            f"remo {version} ({origin.value} install)",
+        )
+    ]
 
 
 def check_collections(remo_home: Path, ansible_dir: Path) -> list[DoctorCheck]:
@@ -255,7 +289,14 @@ def check_collections(remo_home: Path, ansible_dir: Path) -> list[DoctorCheck]:
 
     requirements = ansible_dir / "requirements.yml"
     if not requirements.is_file():
-        return [_check("workstation.collections", "workstation", CheckStatus.SKIP, "no collection requirements shipped")]
+        return [
+            _check(
+                "workstation.collections",
+                "workstation",
+                CheckStatus.SKIP,
+                "no collection requirements shipped",
+            )
+        ]
     marker = remo_home / "collections.lock"
     current = hashlib.sha256(requirements.read_bytes()).hexdigest()
     try:
@@ -263,7 +304,14 @@ def check_collections(remo_home: Path, ansible_dir: Path) -> list[DoctorCheck]:
     except OSError:
         recorded = ""
     if recorded == current:
-        return [_check("workstation.collections", "workstation", CheckStatus.OK, "Ansible collections installed")]
+        return [
+            _check(
+                "workstation.collections",
+                "workstation",
+                CheckStatus.OK,
+                "Ansible collections installed",
+            )
+        ]
     return [
         _check(
             "workstation.collections",
@@ -283,7 +331,14 @@ def check_plugins() -> list[DoctorCheck]:
     skipped = [r for r in plugin_load_records() if r.status != "loaded"]
     if not skipped:
         loaded = sum(1 for r in plugin_load_records() if r.status == "loaded")
-        return [_check("workstation.plugins", "workstation", CheckStatus.OK, f"{loaded} provider plugin(s) loaded")]
+        return [
+            _check(
+                "workstation.plugins",
+                "workstation",
+                CheckStatus.OK,
+                f"{loaded} provider plugin(s) loaded",
+            )
+        ]
     return [
         _check(
             "workstation.plugins",
@@ -317,7 +372,14 @@ def check_registry() -> tuple[list[DoctorCheck], list[KnownHost]]:
         )
     checks = []
     if view.hosts:
-        checks.append(_check("workstation.registry", "workstation", CheckStatus.OK, f"{len(view.hosts)} host(s) registered"))
+        checks.append(
+            _check(
+                "workstation.registry",
+                "workstation",
+                CheckStatus.OK,
+                f"{len(view.hosts)} host(s) registered",
+            )
+        )
     else:
         checks.append(
             _check(
@@ -339,7 +401,9 @@ def check_registry() -> tuple[list[DoctorCheck], list[KnownHost]]:
             )
         )
     for warning in view.warnings:
-        checks.append(_check("workstation.registry.warning", "workstation", CheckStatus.WARN, warning))
+        checks.append(
+            _check("workstation.registry.warning", "workstation", CheckStatus.WARN, warning)
+        )
     return checks, list(view.hosts)
 
 
@@ -357,7 +421,14 @@ def _mode_problem(path: Path, *, private: bool) -> str | None:
 
 def check_state_dir(remo_home: Path) -> list[DoctorCheck]:
     if not remo_home.exists():
-        return [_check("workstation.state_dir", "workstation", CheckStatus.OK, "state directory not created yet")]
+        return [
+            _check(
+                "workstation.state_dir",
+                "workstation",
+                CheckStatus.OK,
+                "state directory not created yet",
+            )
+        ]
     problems = [p for p in (_mode_problem(remo_home, private=False),) if p]
     for name in ("tab-secret",):
         candidate = remo_home / name
@@ -375,7 +446,14 @@ def check_state_dir(remo_home: Path) -> list[DoctorCheck]:
                 f"chmod go-w {remo_home}; chmod 600 {remo_home}/tab-secret",
             )
         ]
-    return [_check("workstation.state_dir", "workstation", CheckStatus.OK, "state directory permissions look right")]
+    return [
+        _check(
+            "workstation.state_dir",
+            "workstation",
+            CheckStatus.OK,
+            "state directory permissions look right",
+        )
+    ]
 
 
 def check_completion(version: str) -> list[DoctorCheck]:
@@ -386,7 +464,14 @@ def check_completion(version: str) -> list[DoctorCheck]:
     except OSError:
         stale = []
     if not stale:
-        return [_check("workstation.completion", "workstation", CheckStatus.OK, "shell completion current or not installed")]
+        return [
+            _check(
+                "workstation.completion",
+                "workstation",
+                CheckStatus.OK,
+                "shell completion current or not installed",
+            )
+        ]
     return [
         _check(
             "workstation.completion",
@@ -435,11 +520,31 @@ _SSH_FAILURES: tuple[tuple[str, str, str], ...] = (
         "the host's SSH key is not trusted on this workstation",
         f"enroll the host key: see {HOST_TRUST_DOC}",
     ),
-    ("Permission denied", "SSH authentication failed", "check the registered user and your SSH key or agent"),
-    ("Could not resolve hostname", "the host name does not resolve", "check the registered address (remo list)"),
-    ("Connection refused", "SSH connection refused", "check that sshd runs and the registered port is right"),
-    ("timed out", "the host did not answer in time", "check that the host is running and reachable"),
-    ("No route to host", "no network route to the host", "check the network path and that the host is running"),
+    (
+        "Permission denied",
+        "SSH authentication failed",
+        "check the registered user and your SSH key or agent",
+    ),
+    (
+        "Could not resolve hostname",
+        "the host name does not resolve",
+        "check the registered address (remo list)",
+    ),
+    (
+        "Connection refused",
+        "SSH connection refused",
+        "check that sshd runs and the registered port is right",
+    ),
+    (
+        "timed out",
+        "the host did not answer in time",
+        "check that the host is running and reachable",
+    ),
+    (
+        "No route to host",
+        "no network route to the host",
+        "check the network path and that the host is running",
+    ),
 )
 
 
@@ -528,7 +633,13 @@ def run_host_checks(
         # before `remo local setup` has finished, say): its message is the
         # remedy.
         checks.append(
-            _check(f"{prefix}.reachable", scope, CheckStatus.FAIL, "this host cannot be reached yet", str(e))
+            _check(
+                f"{prefix}.reachable",
+                scope,
+                CheckStatus.FAIL,
+                "this host cannot be reached yet",
+                str(e),
+            )
         )
         skip_rest("host not reachable")
         return checks
@@ -552,14 +663,28 @@ def run_host_checks(
     if probe.version is None:
         if host.type == LOCAL_HOST_TYPE:
             checks.append(
-                _check(f"{prefix}.tools", scope, CheckStatus.FAIL, "remo local setup has not completed", "remo local setup")
+                _check(
+                    f"{prefix}.tools",
+                    scope,
+                    CheckStatus.FAIL,
+                    "remo local setup has not completed",
+                    "remo local setup",
+                )
             )
         else:
             checks.append(
-                _check(f"{prefix}.tools", scope, CheckStatus.FAIL, "remo's host tools are not installed", upgrade)
+                _check(
+                    f"{prefix}.tools",
+                    scope,
+                    CheckStatus.FAIL,
+                    "remo's host tools are not installed",
+                    upgrade,
+                )
             )
         for suffix in ("protocol", "terminals", "runtime", "ide", "disk"):
-            checks.append(_check(f"{prefix}.{suffix}", scope, CheckStatus.SKIP, "host tools not installed"))
+            checks.append(
+                _check(f"{prefix}.{suffix}", scope, CheckStatus.SKIP, "host tools not installed")
+            )
         return checks
 
     host_version = probe.version
@@ -587,26 +712,58 @@ def run_host_checks(
             )
         )
     else:
-        checks.append(_check(f"{prefix}.tools", scope, CheckStatus.OK, f"host tools v{host_version}", details=details))
+        checks.append(
+            _check(
+                f"{prefix}.tools",
+                scope,
+                CheckStatus.OK,
+                f"host tools v{host_version}",
+                details=details,
+            )
+        )
 
     try:
         caps = caps_fn(host, timeout)
     except IncompatibleProtocolError as e:
-        checks.append(_check(f"{prefix}.protocol", scope, CheckStatus.FAIL, f"unsupported host protocol: {e}", upgrade))
+        checks.append(
+            _check(
+                f"{prefix}.protocol",
+                scope,
+                CheckStatus.FAIL,
+                f"unsupported host protocol: {e}",
+                upgrade,
+            )
+        )
         for suffix in ("terminals", "runtime", "ide", "disk"):
-            checks.append(_check(f"{prefix}.{suffix}", scope, CheckStatus.SKIP, "host protocol unsupported"))
+            checks.append(
+                _check(f"{prefix}.{suffix}", scope, CheckStatus.SKIP, "host protocol unsupported")
+            )
         return checks
     except (RemoHostClientError, ProviderError) as e:
         checks.append(
-            _check(f"{prefix}.protocol", scope, CheckStatus.FAIL, f"host tools did not answer: {_first_line(str(e))}", upgrade)
+            _check(
+                f"{prefix}.protocol",
+                scope,
+                CheckStatus.FAIL,
+                f"host tools did not answer: {_first_line(str(e))}",
+                upgrade,
+            )
         )
         for suffix in ("terminals", "runtime", "ide", "disk"):
-            checks.append(_check(f"{prefix}.{suffix}", scope, CheckStatus.SKIP, "host tools did not answer"))
+            checks.append(
+                _check(f"{prefix}.{suffix}", scope, CheckStatus.SKIP, "host tools did not answer")
+            )
         return checks
-    checks.append(_check(f"{prefix}.protocol", scope, CheckStatus.OK, f"host protocol v{caps.protocol_version}"))
+    checks.append(
+        _check(
+            f"{prefix}.protocol", scope, CheckStatus.OK, f"host protocol v{caps.protocol_version}"
+        )
+    )
 
     if caps.tmux:
-        checks.append(_check(f"{prefix}.terminals", scope, CheckStatus.OK, "tmux terminals available"))
+        checks.append(
+            _check(f"{prefix}.terminals", scope, CheckStatus.OK, "tmux terminals available")
+        )
     else:
         checks.append(
             _check(
@@ -619,7 +776,9 @@ def run_host_checks(
         )
 
     if caps.docker:
-        checks.append(_check(f"{prefix}.runtime", scope, CheckStatus.OK, "container engine available"))
+        checks.append(
+            _check(f"{prefix}.runtime", scope, CheckStatus.OK, "container engine available")
+        )
     else:
         checks.append(
             _check(
@@ -627,27 +786,43 @@ def run_host_checks(
                 scope,
                 CheckStatus.WARN,
                 "no container engine: projects with a dev container cannot start here",
-                upgrade if host.type != LOCAL_HOST_TYPE else "install Docker or Podman, then: remo local setup",
+                upgrade
+                if host.type != LOCAL_HOST_TYPE
+                else "install Docker or Podman, then: remo local setup",
             )
         )
 
     if any(op.startswith("ide.") for op in caps.operations):
         checks.append(_check(f"{prefix}.ide", scope, CheckStatus.OK, "browser IDE available"))
     else:
-        checks.append(_check(f"{prefix}.ide", scope, CheckStatus.SKIP, "browser IDE not available on this host"))
+        checks.append(
+            _check(
+                f"{prefix}.ide", scope, CheckStatus.SKIP, "browser IDE not available on this host"
+            )
+        )
 
     if "host.stats" not in caps.operations:
-        checks.append(_check(f"{prefix}.disk", scope, CheckStatus.SKIP, "host does not report disk usage"))
+        checks.append(
+            _check(f"{prefix}.disk", scope, CheckStatus.SKIP, "host does not report disk usage")
+        )
         return checks
     try:
         stats = stats_fn(host, timeout)
     except (RemoHostClientError, ProviderError) as e:
-        checks.append(_check(f"{prefix}.disk", scope, CheckStatus.WARN, f"disk usage unavailable: {_first_line(str(e))}"))
+        checks.append(
+            _check(
+                f"{prefix}.disk",
+                scope,
+                CheckStatus.WARN,
+                f"disk usage unavailable: {_first_line(str(e))}",
+            )
+        )
         return checks
     low = [
         d
         for d in stats.disks
-        if d.size_bytes > 0 and (d.avail_bytes < LOW_DISK_BYTES or d.avail_bytes / d.size_bytes < LOW_DISK_FRACTION)
+        if d.size_bytes > 0
+        and (d.avail_bytes < LOW_DISK_BYTES or d.avail_bytes / d.size_bytes < LOW_DISK_FRACTION)
     ]
     if low:
         checks.append(
@@ -710,7 +885,12 @@ def run_hosts_checks(
 
 
 def render_text(report: DoctorReport) -> str:
-    marks = {CheckStatus.OK: "ok  ", CheckStatus.WARN: "warn", CheckStatus.FAIL: "FAIL", CheckStatus.SKIP: "skip"}
+    marks = {
+        CheckStatus.OK: "ok  ",
+        CheckStatus.WARN: "warn",
+        CheckStatus.FAIL: "FAIL",
+        CheckStatus.SKIP: "skip",
+    }
     lines: list[str] = []
     scope = None
     for check in report.checks:

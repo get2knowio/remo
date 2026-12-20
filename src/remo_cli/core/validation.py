@@ -53,9 +53,7 @@ def parse_volume_size(value: str) -> str:
             " optionally with a G/GB/GiB suffix."
         ) from exc
     if as_int <= 0:
-        raise click.BadParameter(
-            f"Volume size must be a positive integer, got '{value}'."
-        )
+        raise click.BadParameter(f"Volume size must be a positive integer, got '{value}'.")
     return str(as_int)
 
 

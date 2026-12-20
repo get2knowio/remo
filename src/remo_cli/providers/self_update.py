@@ -55,7 +55,7 @@ def detect_with_names() -> list[str]:
     for dist in metadata.distributions():
         name = str(dist.metadata["Name"] or "").lower().replace("_", "-")
         if name.startswith(_PLUGIN_PREFIX):
-            names.append(name[len(_PLUGIN_PREFIX):])
+            names.append(name[len(_PLUGIN_PREFIX) :])
     names = sorted(set(names))
     if importlib.util.find_spec("fastapi") is not None:
         names.append("web")
@@ -132,7 +132,9 @@ def run_self_update(
     url = f"https://raw.githubusercontent.com/{record.repo}/{tag}/install.sh"
     args = _installer_args(record, newest)
     shown = "bash install.sh " + " ".join(shlex.quote(a) for a in args)
-    if not assume_yes and not confirm(f"Run `{shown}` (from {url})?", default=True, yes_flag="--yes"):
+    if not assume_yes and not confirm(
+        f"Run `{shown}` (from {url})?", default=True, yes_flag="--yes"
+    ):
         raise UserAbortedError("Self-update cancelled.")
 
     script = fetch(url)

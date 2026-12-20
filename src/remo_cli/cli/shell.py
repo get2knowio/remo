@@ -55,7 +55,9 @@ if TYPE_CHECKING:
     help="Run --exec COMMAND detached on the remote and return immediately",
 )
 @click.option("--new", is_flag=True, help="Open a new terminal in the project (requires -p).")
-@click.option("--terminal", metavar="N|NAME", help="Open an existing project terminal (requires -p).")
+@click.option(
+    "--terminal", metavar="N|NAME", help="Open an existing project terminal (requires -p)."
+)
 def shell(
     name: str | None,
     tunnels: tuple[str, ...],
@@ -307,7 +309,9 @@ def connect_to_host(
     if new or terminal is not None:
         probe = probe_host_tools(host)
         if probe.error is not None:
-            raise OperationFailedError(f"Could not check terminal selection on '{host.name}': {probe.error}")
+            raise OperationFailedError(
+                f"Could not check terminal selection on '{host.name}': {probe.error}"
+            )
         if probe.info.multiplexer != "tmux" or not probe.info.terminal_selection:
             command = upgrade_command_hint(host, host_kind=probe.info.host_kind)
             raise PreconditionError(
@@ -321,19 +325,17 @@ def connect_to_host(
         menu_command = probe.info.menu_command
         # A configured host (it has a version marker) that has not switched from
         # Zellij to tmux yet (spec 033, FR-082): said once below, no new SSH call.
-        pending_host_kind = "local" if probe.info.is_local_managed and host.type != LOCAL_HOST_TYPE else None
+        pending_host_kind = (
+            "local" if probe.info.is_local_managed and host.type != LOCAL_HOST_TYPE else None
+        )
         pending_switch = (
-            probe.error is None
-            and probe.version is not None
-            and probe.info.multiplexer != "tmux"
+            probe.error is None and probe.version is not None and probe.info.multiplexer != "tmux"
         )
         if local_version != "unknown":
             remote_version, remote_err = probe.version, probe.error
             # A host set up by `remo local setup` is upgraded by running that
             # on the host itself; remo configure/upgrade would fight it.
-            locally_managed = (
-                probe.info.is_local_managed and host.type != LOCAL_HOST_TYPE
-            )
+            locally_managed = probe.info.is_local_managed and host.type != LOCAL_HOST_TYPE
 
             should_update = False
             if remote_err is not None:
@@ -351,8 +353,7 @@ def connect_to_host(
                 # host's scripts ARE remo's: no marker means setup never
                 # completed, and `remo shell` cannot work without them.
                 raise PreconditionError(
-                    "remo local setup has not completed on this machine — "
-                    "run: remo local setup"
+                    "remo local setup has not completed on this machine — run: remo local setup"
                 )
             elif remote_version is None and host.type == "ssh":
                 # An added host with no marker was never `remo configure`d.

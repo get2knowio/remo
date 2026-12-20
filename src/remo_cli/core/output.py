@@ -84,7 +84,9 @@ def emit_json(document: dict[str, Any]) -> None:
 
 def json_error_document(exc: BaseException, *, message: str | None = None) -> dict[str, Any]:
     """The error document a ``--json`` command prints on failure."""
-    return {"error": {"kind": type(exc).__name__, "message": str(exc) if message is None else message}}
+    return {
+        "error": {"kind": type(exc).__name__, "message": str(exc) if message is None else message}
+    }
 
 
 def confirm(prompt: str, default: bool = False, *, yes_flag: str | None = None) -> bool:
@@ -126,7 +128,10 @@ class Column:
 
 
 def render_host_table(
-    entries: list[KnownHost], columns: tuple[Column, ...], *, empty_message: str = "No instances registered."
+    entries: list[KnownHost],
+    columns: tuple[Column, ...],
+    *,
+    empty_message: str = "No instances registered.",
 ) -> None:
     """Print *entries* as a column-aligned table (FR-016; replaces the four
     per-provider `list_hosts()` renderers). The last column is left
@@ -143,8 +148,15 @@ def render_host_table(
         h.ljust(widths[i]) if i < len(widths) else h for i, h in enumerate(headers)
     )
     print(header_line)
-    print("  ".join("-" * len(h) if i >= len(widths) else ("-" * len(h)).ljust(widths[i]) for i, h in enumerate(headers)))
+    print(
+        "  ".join(
+            "-" * len(h) if i >= len(widths) else ("-" * len(h)).ljust(widths[i])
+            for i, h in enumerate(headers)
+        )
+    )
 
     for row in rows:
-        line = "  ".join(cell.ljust(widths[i]) if i < len(widths) else cell for i, cell in enumerate(row))
+        line = "  ".join(
+            cell.ljust(widths[i]) if i < len(widths) else cell for i, cell in enumerate(row)
+        )
         print(line)

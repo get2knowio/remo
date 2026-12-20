@@ -151,7 +151,9 @@ def _filter_line(line: str, pending: list[str]) -> str | None:
     return None
 
 
-def build_configure_extra_vars(tools_only: tuple[str, ...], tools_skip: tuple[str, ...]) -> list[str]:
+def build_configure_extra_vars(
+    tools_only: tuple[str, ...], tools_skip: tuple[str, ...]
+) -> list[str]:
     """Timezone + tool-selection + version-pin extra-vars shared by every
     create/configure playbook invocation (FR-015; replaces 8 inline copies).
     """
@@ -229,9 +231,7 @@ def run_playbook(
     """
     _ensure_collections()
     if playbook_dir is not None:
-        _ensure_collections(
-            playbook_dir / "requirements.yml", _plugin_marker_name(playbook_dir)
-        )
+        _ensure_collections(playbook_dir / "requirements.yml", _plugin_marker_name(playbook_dir))
 
     ansible_dir = get_ansible_dir()
     ansible_cmd = _find_co_installed("ansible-playbook")

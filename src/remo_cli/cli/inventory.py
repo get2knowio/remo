@@ -25,7 +25,9 @@ def complete_host_names(ctx: click.Context, param: click.Parameter, incomplete: 
     return sorted(n for n in names if n.startswith(incomplete))
 
 
-def complete_project_names(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[str]:
+def complete_project_names(
+    ctx: click.Context, param: click.Parameter, incomplete: str
+) -> list[str]:
     """Project names seen by the last ``remo list``, for the host already typed."""
     host: Any = None
     params = ctx.params if ctx is not None else {}
@@ -43,7 +45,9 @@ def complete_project_names(ctx: click.Context, param: click.Parameter, incomplet
 
 
 @click.command("list")
-@click.option("--json", "as_json", is_flag=True, default=False, help="Print one JSON document on stdout.")
+@click.option(
+    "--json", "as_json", is_flag=True, default=False, help="Print one JSON document on stdout."
+)
 @click.option(
     "--offline",
     is_flag=True,

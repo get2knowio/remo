@@ -120,11 +120,11 @@ REMOTE_PATH_PREFIX = 'PATH="$HOME/.local/bin:$PATH"'
 class RemoHostExitReason(str, Enum):
     """Classification of a non-zero, non-255 `remo-host` exit code."""
 
-    USAGE_ERROR = "usage_error"                  # exit 2
-    INVALID_PROJECT = "invalid_project"           # exit 3
+    USAGE_ERROR = "usage_error"  # exit 2
+    INVALID_PROJECT = "invalid_project"  # exit 3
     UNSUPPORTED_SUBCOMMAND = "unsupported_subcommand"  # exit 4
-    INTERNAL_ERROR = "internal_error"              # exit 5
-    UNKNOWN = "unknown"                            # any other non-zero code
+    INTERNAL_ERROR = "internal_error"  # exit 5
+    UNKNOWN = "unknown"  # any other non-zero code
 
 
 _EXIT_CODE_REASONS: dict[int, RemoHostExitReason] = {
@@ -180,9 +180,7 @@ class PayloadTooLargeError(RemoHostClientError):
     def __init__(self, size: int, cap: int) -> None:
         self.size = size
         self.cap = cap
-        super().__init__(
-            f"remo-host response of {size} bytes exceeds the {cap}-byte payload cap"
-        )
+        super().__init__(f"remo-host response of {size} bytes exceeds the {cap}-byte payload cap")
 
 
 class RemoHostCommandError(RemoHostClientError):
@@ -194,9 +192,7 @@ class RemoHostCommandError(RemoHostClientError):
         self.verb = verb
         self.reason = _EXIT_CODE_REASONS.get(returncode, RemoHostExitReason.UNKNOWN)
         detail = stderr.strip() or "<no stderr>"
-        super().__init__(
-            f"remo-host {verb} exited {returncode} ({self.reason.value}): {detail}"
-        )
+        super().__init__(f"remo-host {verb} exited {returncode} ({self.reason.value}): {detail}")
 
 
 class SshTransportError(RemoHostClientError):
@@ -259,9 +255,7 @@ def _reject_unsupported_flags(verb: str, **flags: object) -> None:
     """
     passed = sorted(k for k, v in flags.items() if v not in (None, False))
     if passed:
-        raise ValueError(
-            f"flag(s) {', '.join(passed)} are not supported by the {verb!r} verb"
-        )
+        raise ValueError(f"flag(s) {', '.join(passed)} are not supported by the {verb!r} verb")
 
 
 def _validate_tab_key(key: str) -> str:
@@ -410,7 +404,9 @@ def build_remo_host_shell_cmd(
     Prefixed with :data:`REMOTE_PATH_PREFIX` so the remote shell can locate
     ``remo-host`` in ``~/.local/bin`` (not on a non-interactive shell's PATH).
     """
-    return f"{REMOTE_PATH_PREFIX} {shlex.join(build_remo_host_argv(verb, project=project, json=json))}"
+    return (
+        f"{REMOTE_PATH_PREFIX} {shlex.join(build_remo_host_argv(verb, project=project, json=json))}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -485,9 +481,7 @@ def _check_protocol_version(
     """Validate `payload["protocol_version"]` against *supported_range*."""
     version = payload.get("protocol_version")
     if not isinstance(version, int) or isinstance(version, bool):
-        raise MalformedResponseError(
-            f"missing or non-integer protocol_version: {version!r}"
-        )
+        raise MalformedResponseError(f"missing or non-integer protocol_version: {version!r}")
 
     lo, hi = supported_range
     if not (lo <= version <= hi):
@@ -756,9 +750,7 @@ def lookup_tab(
 _REPO_SHORT_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 #: ``https://github.com/owner/repo`` URL form (optionally ``.git`` / trailing slash).
-_REPO_URL_RE = re.compile(
-    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?$"
-)
+_REPO_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?$")
 
 #: Safe charset for project names and job ids (single path component,
 #: no separators, no shell metacharacters).
@@ -783,12 +775,7 @@ def _validate_repo(repo: str) -> str:
 
 
 def _validate_safe_name(value: str, *, what: str) -> str:
-    if (
-        not value
-        or value.startswith("-")
-        or value in {".", ".."}
-        or not _SAFE_NAME_RE.match(value)
-    ):
+    if not value or value.startswith("-") or value in {".", ".."} or not _SAFE_NAME_RE.match(value):
         raise PreconditionError(
             f"Invalid {what} {value!r}: only letters, digits, '.', '_' and '-' "
             "are allowed, and it must not start with '-'."
@@ -817,8 +804,7 @@ def _validate_existing_project(project: str) -> str:
         raise PreconditionError(f"Invalid project name: {e}") from e
     if project.startswith("-") or project == ".":
         raise PreconditionError(
-            f"Invalid project name {project!r}: it must not start with '-' "
-            "and must not be '.'."
+            f"Invalid project name {project!r}: it must not start with '-' and must not be '.'."
         )
     return project
 

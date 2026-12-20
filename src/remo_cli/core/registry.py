@@ -421,19 +421,13 @@ def _validate_single_host(h: KnownHost) -> str | None:
         if not value:
             return f"{field_name} must not be empty (entry: {entry_label})"
         if _has_forbidden_chars(value):
-            return (
-                f"{field_name} contains control characters or newlines "
-                f"(entry: {entry_label})"
-            )
+            return f"{field_name} contains control characters or newlines (entry: {entry_label})"
     for field_name, value in (
         ("instance_id", h.instance_id),
         ("region", h.region),
     ):
         if value and _has_forbidden_chars(value):
-            return (
-                f"{field_name} contains control characters or newlines "
-                f"(entry: {entry_label})"
-            )
+            return f"{field_name} contains control characters or newlines (entry: {entry_label})"
 
     # An empty access_mode is KnownHost's dataclass default and has always
     # meant "direct" (matches known_host_to_entry's own `or "direct"`
@@ -441,10 +435,7 @@ def _validate_single_host(h: KnownHost) -> str | None:
     # that relies on the default instead of setting it explicitly.
     effective_access = h.access_mode or "direct"
     if effective_access not in ("direct", "ssm"):
-        return (
-            f"access must be 'direct' or 'ssm', got {h.access_mode!r} "
-            f"(entry: {entry_label})"
-        )
+        return f"access must be 'direct' or 'ssm', got {h.access_mode!r} (entry: {entry_label})"
     if effective_access == "ssm" and not _mode_field_aware(h.type):
         # Byte-identical to the pre-027 message for the built-in set ("type
         # 'aws'"); lists every mode-field-aware type once plugins declare one.
@@ -477,9 +468,7 @@ def validate_hosts(hosts: list[KnownHost]) -> None:
             raise RegistryValidationError(error)
         key = (h.type, h.name)
         if key in seen:
-            raise RegistryValidationError(
-                f"duplicate entry for type={h.type!r} name={h.name!r}"
-            )
+            raise RegistryValidationError(f"duplicate entry for type={h.type!r} name={h.name!r}")
         seen.add(key)
 
 
@@ -507,9 +496,7 @@ def _parse_legacy_lines(lines: list[str]) -> _LegacyParseResult:
 
         if not (kh.type and kh.name and kh.host and kh.user):
             skipped_lines.append(line)
-            warnings.append(
-                f"skipped legacy line with an empty required field: {line!r}"
-            )
+            warnings.append(f"skipped legacy line with an empty required field: {line!r}")
             continue
 
         entry = legacy_fields_to_entry(
@@ -606,8 +593,7 @@ def _read_v2_file(path: Path) -> _ParsedDocument:
         if known_host is None:
             name = raw_entry.get("name", "?")
             warnings.append(
-                f"skipped malformed {type_} entry {name!r}: does not match the "
-                f"expected shape"
+                f"skipped malformed {type_} entry {name!r}: does not match the expected shape"
             )
             continue
         hosts.append(known_host)
@@ -748,9 +734,7 @@ def _warn_lock_unavailable_once() -> None:
     _lock_degradation_warned = True
     from remo_cli.core.output import print_warning
 
-    print_warning(
-        "registry locking unavailable on this filesystem; concurrent writes may race."
-    )
+    print_warning("registry locking unavailable on this filesystem; concurrent writes may race.")
 
 
 @contextmanager

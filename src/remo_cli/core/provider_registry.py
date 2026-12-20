@@ -201,7 +201,9 @@ class ProviderDescriptor:
     # keeps the type literals here rather than in core/ (Principle II).
     supports_managed_marker: bool = False
     snapshot_region_scoped: bool = False
-    snapshot_async: bool = False  # True when creation is async and status is meaningful (AWS/Hetzner)
+    snapshot_async: bool = (
+        False  # True when creation is async and status is meaningful (AWS/Hetzner)
+    )
     # What a snapshot of this type does NOT capture, as one sentence that
     # `snapshot create` prints after taking one and `snapshot restore` prints
     # before restoring (#329). ``{instance}`` is replaced by the instance
@@ -233,7 +235,9 @@ class ProviderDescriptor:
         ):
             names = [opt.name for opt in options]
             if len(names) != len(set(names)):
-                raise ValueError(f"{self.type_name}: duplicate option names in {command_name}: {names}")
+                raise ValueError(
+                    f"{self.type_name}: duplicate option names in {command_name}: {names}"
+                )
         for spec in (*self.extra_commands, *self.host_commands):
             names = [opt.name for opt in spec.options]
             if len(names) != len(set(names)):
@@ -433,12 +437,19 @@ def reset_discovery_for_tests() -> None:
 
 NAME = OptionSpec(name="--name", param="name", default="", help="Instance name.")
 HOST = OptionSpec(name="--host", param="host", default="", help="SSH host for the remote instance.")
-DOMAIN = OptionSpec(name="--domain", param="domain", default="", help="Domain name for the instance.")
+DOMAIN = OptionSpec(
+    name="--domain", param="domain", default="", help="Domain name for the instance."
+)
 IMAGE = OptionSpec(name="--image", param="image", default="", help="Instance image to use.")
 CORES = OptionSpec(name="--cores", param="cores", type=int, default=0, help="CPU core limit.")
-MEMORY = OptionSpec(name="--memory", param="memory", type=int, default=0, help="Memory limit in MiB.")
+MEMORY = OptionSpec(
+    name="--memory", param="memory", type=int, default=0, help="Memory limit in MiB."
+)
 VOLUME_SIZE = OptionSpec(
-    name="--volume-size", param="volume_size", default="", help="Root/persistent volume size in GB/GiB."
+    name="--volume-size",
+    param="volume_size",
+    default="",
+    help="Root/persistent volume size in GB/GiB.",
 )
 ONLY = OptionSpec(
     name="--only", param="tools_only", multiple=True, help="Only install/configure these tools."
@@ -464,20 +475,31 @@ DEVCONTAINER_RUNTIME = OptionSpec(
 )
 REGION = OptionSpec(name="--region", param="region", default="", help="Provider region.")
 LOCATION = OptionSpec(name="--location", param="location", default="", help="Provider location.")
-VERBOSE = OptionSpec(name="--verbose", param="verbose", short="-v", is_flag=True, help="Verbose output.")
+VERBOSE = OptionSpec(
+    name="--verbose", param="verbose", short="-v", is_flag=True, help="Verbose output."
+)
 
 # Uniform confirmation/sync-plumbing options, injected by the factory for
 # every destroy/sync (and, pre-forwarding-drop, create) command (FR-012).
 YES = OptionSpec(
-    name="--yes", param="auto_confirm", short="-y", is_flag=True, default=False,
+    name="--yes",
+    param="auto_confirm",
+    short="-y",
+    is_flag=True,
+    default=False,
     help="Skip the confirmation prompt.",
 )
 DRY_RUN = OptionSpec(
-    name="--dry-run", param="dry_run", is_flag=True, default=False,
+    name="--dry-run",
+    param="dry_run",
+    is_flag=True,
+    default=False,
     help="Show what would change without writing to the registry.",
 )
 ALL_FLAG = OptionSpec(
-    name="--all", param="include_all", is_flag=True, default=False,
+    name="--all",
+    param="include_all",
+    is_flag=True,
+    default=False,
     help="Discover every instance, including those without the remo managed marker.",
 )
-

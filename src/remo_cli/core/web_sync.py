@@ -160,8 +160,7 @@ class SyncPlan:
     @property
     def is_noop(self) -> bool:
         return all(
-            a.kind in (SyncActionKind.IN_SYNC, SyncActionKind.BOTH_DELETED)
-            for a in self.actions
+            a.kind in (SyncActionKind.IN_SYNC, SyncActionKind.BOTH_DELETED) for a in self.actions
         )
 
 
@@ -210,11 +209,7 @@ def build_sync_plan(
             elif lh is None and rh is not None:
                 kind = SyncActionKind.PULL_ADD
             elif lh is not None and rh is not None:
-                kind = (
-                    SyncActionKind.IN_SYNC
-                    if l_canon == r_canon
-                    else SyncActionKind.CONFLICT
-                )
+                kind = SyncActionKind.IN_SYNC if l_canon == r_canon else SyncActionKind.CONFLICT
             else:  # pragma: no cover - name came from one of the three sets
                 continue
         elif lh is not None and rh is not None:
@@ -225,29 +220,15 @@ def build_sync_plan(
             elif l_canon == b and r_canon != b:
                 kind = SyncActionKind.PULL_UPDATE
             else:
-                kind = (
-                    SyncActionKind.IN_SYNC
-                    if l_canon == r_canon
-                    else SyncActionKind.CONFLICT
-                )
+                kind = SyncActionKind.IN_SYNC if l_canon == r_canon else SyncActionKind.CONFLICT
         elif lh is not None:  # remote deleted
-            kind = (
-                SyncActionKind.DELETE_LOCAL
-                if l_canon == b
-                else SyncActionKind.CONFLICT
-            )
+            kind = SyncActionKind.DELETE_LOCAL if l_canon == b else SyncActionKind.CONFLICT
         elif rh is not None:  # local deleted
-            kind = (
-                SyncActionKind.DELETE_REMOTE
-                if r_canon == b
-                else SyncActionKind.CONFLICT
-            )
+            kind = SyncActionKind.DELETE_REMOTE if r_canon == b else SyncActionKind.CONFLICT
         else:
             kind = SyncActionKind.BOTH_DELETED
 
-        actions.append(
-            SyncAction(name=name, kind=kind, local=lh, remote=rh, base=b_entry)
-        )
+        actions.append(SyncAction(name=name, kind=kind, local=lh, remote=rh, base=b_entry))
 
     return SyncPlan(
         actions=actions,
@@ -386,9 +367,7 @@ def resolve_conflicts(
         while True:
             try:
                 answer = (
-                    input_fn(f"  [l] {local_desc} / [r] {remote_desc} / [s] skip: ")
-                    .strip()
-                    .lower()
+                    input_fn(f"  [l] {local_desc} / [r] {remote_desc} / [s] skip: ").strip().lower()
                 )
             except EOFError:
                 # Ctrl-D at the prompt is an abort, not a crash: leave the
@@ -452,8 +431,7 @@ def gate_deletion_consent(
         )
     if local_deletes:
         print_warning(
-            f"Will delete from THIS WORKSTATION's registry: "
-            f"{', '.join(sorted(local_deletes))}"
+            f"Will delete from THIS WORKSTATION's registry: {', '.join(sorted(local_deletes))}"
         )
     if not confirm("Apply these deletions?", default=False):
         return False
@@ -467,9 +445,7 @@ def gate_deletion_consent(
 # ---------------------------------------------------------------------------
 
 
-def _advance_base_after_local_apply(
-    base: dict[str, dict[str, Any] | None], plan: SyncPlan
-) -> None:
+def _advance_base_after_local_apply(base: dict[str, dict[str, Any] | None], plan: SyncPlan) -> None:
     """Fold the attempt's own local apply into the in-memory merge base.
 
     After step 8, pull-direction values are on the local disk: if a 409 forces
@@ -611,10 +587,7 @@ def local_mutations(plan: SyncPlan) -> tuple[dict[str, KnownHost], set[str]]:
             to_set[action.name] = action.remote
         elif action.kind is SyncActionKind.DELETE_LOCAL:
             to_remove.add(action.name)
-        elif (
-            action.kind is SyncActionKind.CONFLICT
-            and action.resolution == RESOLUTION_REMOTE
-        ):
+        elif action.kind is SyncActionKind.CONFLICT and action.resolution == RESOLUTION_REMOTE:
             if action.remote is not None:
                 to_set[action.name] = action.remote
             else:
@@ -674,8 +647,7 @@ def parse_remote_registry(doc: dict[str, Any]) -> RemoteRegistry:
                 # A received `local` entry would make this workstation treat
                 # its own machine as that host (spec 029 FR-004a).
                 print_warning(
-                    f"ignoring {host.name!r} from the deployment: the local host "
-                    "is never synced"
+                    f"ignoring {host.name!r} from the deployment: the local host is never synced"
                 )
                 continue
             hosts.append(host)
@@ -887,9 +859,7 @@ def _sync_flow(
         plan = build_sync_plan(plan_base, local_hosts, remote_hosts, remote.generation)
         # CAS baseline = every portable entry on disk (the Step 8 mutator
         # compares against all of them, shadowed or not).
-        plan.local_baseline = frozenset(
-            registry.canonical_entry(h) for h in portable_local
-        )
+        plan.local_baseline = frozenset(registry.canonical_entry(h) for h in portable_local)
         render_sync_plan(plan, deployment_id)
 
         # Step 6: dry run stops here — GETs only, nothing written anywhere.
@@ -932,14 +902,12 @@ def _sync_flow(
                 portable = [h for h in full if is_portable_host(h)]
                 if frozenset(registry.canonical_entry(h) for h in portable) != baseline:
                     raise SyncLocalConflictError(
-                        "the local registry changed while syncing; re-run "
-                        "`remo web sync`."
+                        "the local registry changed while syncing; re-run `remo web sync`."
                     )
                 kept = [
                     h
                     for h in full
-                    if not is_portable_host(h)
-                    or (h.name not in to_remove and h.name not in to_set)
+                    if not is_portable_host(h) or (h.name not in to_remove and h.name not in to_set)
                 ]
                 return kept + list(to_set.values())
 
@@ -1051,8 +1019,7 @@ def _sync_flow(
                     "writer has finished."
                 ) from e
             print_warning(
-                "the deployment's registry changed during the sync — "
-                "re-merging and retrying..."
+                "the deployment's registry changed during the sync — re-merging and retrying..."
             )
             continue
         final_plan = plan
@@ -1079,7 +1046,9 @@ def _sync_flow(
     repair_put_failed = False
     if repaired:
         returned = applied.get("mirror_generation")
-        repair_base = returned if isinstance(returned, int) and not isinstance(returned, bool) else 0
+        repair_base = (
+            returned if isinstance(returned, int) and not isinstance(returned, bool) else 0
+        )
         final_hosts = merged_hosts(final_plan) + final_shadowed
         payload = build_adoption_payload(
             final_hosts,
@@ -1188,9 +1157,7 @@ def _handle_pulled_hosts(
         print("Its host keys (as trusted by the service):")
         print(_render_fingerprints(lines))
         if confirm(f"Record these keys in this workstation's known_hosts for {host.host}?"):
-            warning = _persist_confirmed_host_keys(
-                lines, Path.home() / ".ssh" / "known_hosts"
-            )
+            warning = _persist_confirmed_host_keys(lines, Path.home() / ".ssh" / "known_hosts")
             if warning:
                 print_warning(warning)
 
@@ -1242,9 +1209,7 @@ def _revoke_remote_deletions(
         except Exception as e:  # noqa: BLE001 — revocation is never fatal
             ok, detail = False, f"unexpected error: {e}"
         if ok:
-            outcomes.append(
-                RevocationOutcome(action.name, REVOKE_OK, detail="service key removed")
-            )
+            outcomes.append(RevocationOutcome(action.name, REVOKE_OK, detail="service key removed"))
         else:
             outcomes.append(
                 RevocationOutcome(

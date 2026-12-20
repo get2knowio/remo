@@ -145,7 +145,11 @@ class MoveResult:
             "backup": {"host": self.source, "path": self.backup} if self.backup else None,
             "source_deleted": self.source_deleted,
             "verified": (
-                {"files": self.verified.files, "bytes": self.verified.bytes, "digest": self.verified.digest}
+                {
+                    "files": self.verified.files,
+                    "bytes": self.verified.bytes,
+                    "digest": self.verified.digest,
+                }
                 if self.verified is not None
                 else None
             ),
@@ -228,7 +232,9 @@ class _Host:
         except RemoHostClientError as e:
             raise OperationFailedError(f"{self.name}: {e}") from e
 
-    def state(self, name: str, *, path: str | None, include_ignored: bool, estimate: bool, engine: bool) -> HostMoveState:
+    def state(
+        self, name: str, *, path: str | None, include_ignored: bool, estimate: bool, engine: bool
+    ) -> HostMoveState:
         words = ["move", "state", "--name", name]
         if path:
             words += ["--path", path]
@@ -247,14 +253,18 @@ class _Host:
         try:
             return HostMoveState.from_payload(payload)
         except MalformedHostAnswer as e:
-            raise OperationFailedError(f"{self.name} answered 'move state' unexpectedly: {e}") from e
+            raise OperationFailedError(
+                f"{self.name} answered 'move state' unexpectedly: {e}"
+            ) from e
 
     def manifest(self, words: list[str]) -> Manifest:
         payload = self.call(["move", "manifest", *words, "--json"], timeout=None)
         try:
             return Manifest.from_payload(payload)
         except MalformedHostAnswer as e:
-            raise OperationFailedError(f"{self.name} answered 'move manifest' unexpectedly: {e}") from e
+            raise OperationFailedError(
+                f"{self.name} answered 'move manifest' unexpectedly: {e}"
+            ) from e
 
 
 def _bare(stderr: str) -> str:
@@ -294,10 +304,13 @@ def _find_holders(
         return holders, unanswered
 
     def ask(host: KnownHost) -> bool:
-        payload = run_remo_host_words(prefix_for(host), ["projects", "list", "--json"], timeout=DETECT_TIMEOUT)
+        payload = run_remo_host_words(
+            prefix_for(host), ["projects", "list", "--json"], timeout=DETECT_TIMEOUT
+        )
         projects = payload.get("projects", [])
         return isinstance(projects, list) and any(
-            isinstance(p, dict) and p.get("name") == name and p.get("status") != "shadowed" for p in projects
+            isinstance(p, dict) and p.get("name") == name and p.get("status") != "shadowed"
+            for p in projects
         )
 
     pool = ThreadPoolExecutor(max_workers=min(16, len(candidates)))
@@ -330,7 +343,9 @@ def _resolve_source(
     if opts.from_ is not None:
         source = resolve_host(opts.from_)
         if _same_host(source, target):
-            raise PreconditionError(f"{opts.name} would move from {target.name} to itself — pick another --to.")
+            raise PreconditionError(
+                f"{opts.name} would move from {target.name} to itself — pick another --to."
+            )
         return source
     candidates = [h for h in registered() if not _same_host(h, target)]
     holders, unanswered = _find_holders(opts.name, candidates, prefix_for)
@@ -342,7 +357,9 @@ def _resolve_source(
         )
     if len(holders) == 1:
         if unanswered:
-            progress(f"Found {opts.name} on {holders[0].name}; {', '.join(unanswered)} did not answer.")
+            progress(
+                f"Found {opts.name} on {holders[0].name}; {', '.join(unanswered)} did not answer."
+            )
         return holders[0]
     progress(f"No other host lists {opts.name}{not_asked}; checking {target.name}.")
     return None
@@ -377,13 +394,17 @@ def move_project(
     source_host = _resolve_source(opts, target_host, prefix_for, registered, progress)
     target = _Host(target_host, prefix_for)
     target.require(MOVE_OPERATIONS, "move projects")
-    dst = target.state(opts.name, path=opts.path, include_ignored=False, estimate=False, engine=True)
+    dst = target.state(
+        opts.name, path=opts.path, include_ignored=False, estimate=False, engine=True
+    )
 
     if source_host is None:
         if dst.status is not None and dst.incoming is not None:
             return _already_moved(opts, None, target, dst, prefix_for, repoint, progress)
         if dst.status is not None:
-            raise PreconditionError(f"{opts.name} is already on {target.name}, and no other host lists it.")
+            raise PreconditionError(
+                f"{opts.name} is already on {target.name}, and no other host lists it."
+            )
         raise PreconditionError(
             f"No registered host has a project named {opts.name}. List a host's projects: remo projects list HOST"
         )
@@ -398,7 +419,11 @@ def move_project(
     if decision is Decision.ALREADY_MOVED:
         return _already_moved(opts, source, target, dst, prefix_for, repoint, progress, src=src)
     if decision is Decision.COLLISION:
-        if src.retired is not None and dst.incoming is not None and src.retired.move_id == dst.incoming.move_id:
+        if (
+            src.retired is not None
+            and dst.incoming is not None
+            and src.retired.move_id == dst.incoming.move_id
+        ):
             raise PreconditionError(
                 f"{opts.name} already moved from {source.name} to {target.name} (move {src.retired.move_id}), and "
                 f"{source.name} has a project named {opts.name} again (at {src.path}). Nothing was changed. To move "
@@ -424,7 +449,9 @@ def move_project(
     return _fresh_move(opts, source, target, src, dst, confirm, repoint, progress, now)
 
 
-def _preflight(opts: MoveOptions, source: _Host, target: _Host, src: HostMoveState, dst: HostMoveState) -> None:
+def _preflight(
+    opts: MoveOptions, source: _Host, target: _Host, src: HostMoveState, dst: HostMoveState
+) -> None:
     """Every refusal of FR-004/FR-006 before anything changes."""
     name = opts.name
     if src.git == "linked":
@@ -546,12 +573,19 @@ def _fresh_move(
     stage = Stage.PREFLIGHT
     staging_cleaned = True
     result = MoveResult(
-        project=name, source=source.name, target=target.name, move_id=move_id, outcome="moved",
-        path=None, has_devcontainer=src.has_devcontainer,
+        project=name,
+        source=source.name,
+        target=target.name,
+        move_id=move_id,
+        outcome="moved",
+        path=None,
+        has_devcontainer=src.has_devcontainer,
     )
     try:
         if dst.staging:
-            target.call(["move", "discard", "--name", name, *path_words, "--json"], timeout=STOP_TIMEOUT)
+            target.call(
+                ["move", "discard", "--name", name, *path_words, "--json"], timeout=STOP_TIMEOUT
+            )
         progress(f"Stopping {name} on {source.name}…")
         stop_words = ["move", "stop", "--project", name]
         if not stop_confirmed:
@@ -576,14 +610,27 @@ def _fresh_move(
         stage = Stage.VERIFIED
         result.verified = source_manifest
         installed = target.call(
-            ["move", "install", "--name", name, "--move-id", move_id, "--from", source.name, *ignored,
-             *path_words, "--json"],
+            [
+                "move",
+                "install",
+                "--name",
+                name,
+                "--move-id",
+                move_id,
+                "--from",
+                source.name,
+                *ignored,
+                *path_words,
+                "--json",
+            ],
             timeout=SHORT_TIMEOUT,
         )
         staging_cleaned = True
         stage = Stage.INSTALLED
         result.path = str(installed.get("path") or dst.dest)
-        progress(f"Installed {name} on {target.name} at {result.path}; retiring {source.name}'s copy…")
+        progress(
+            f"Installed {name} on {target.name} at {result.path}; retiring {source.name}'s copy…"
+        )
         retired = _retire(source, name, move_id, target.name, source_manifest.digest, opts)
         stage = Stage.RETIRED
         result.backup = retired.get("backup") if isinstance(retired.get("backup"), str) else None
@@ -601,18 +648,35 @@ def _fresh_move(
             reason = str(e) or type(e).__name__
         raise MoveInterruptedError(
             stage.value,
-            f"The move of {name} stopped ({reason}). " + _where(stage, name, source, target, staging_cleaned, dst.dest),
+            f"The move of {name} stopped ({reason}). "
+            + _where(stage, name, source, target, staging_cleaned, dst.dest),
         ) from e
     return result
 
 
 def _retire(
-    source: _Host, name: str, move_id: str, target_name: str, digest: str, opts: MoveOptions,
-    *, include_ignored: bool | None = None,
+    source: _Host,
+    name: str,
+    move_id: str,
+    target_name: str,
+    digest: str,
+    opts: MoveOptions,
+    *,
+    include_ignored: bool | None = None,
 ) -> dict[str, Any]:
     ignored = opts.include_ignored if include_ignored is None else include_ignored
-    words = ["move", "retire", "--project", name, "--move-id", move_id, "--to", target_name,
-             "--expect-digest", digest]
+    words = [
+        "move",
+        "retire",
+        "--project",
+        name,
+        "--move-id",
+        move_id,
+        "--to",
+        target_name,
+        "--expect-digest",
+        digest,
+    ]
     if ignored:
         words.append("--include-ignored")
     if opts.delete_source:
@@ -622,14 +686,18 @@ def _retire(
 
 def _discard(target: _Host, name: str, move_id: str, path_words: list[str]) -> bool:
     try:
-        target.call(["move", "discard", "--name", name, "--move-id", move_id, *path_words, "--json"],
-                    timeout=STOP_TIMEOUT)
+        target.call(
+            ["move", "discard", "--name", name, "--move-id", move_id, *path_words, "--json"],
+            timeout=STOP_TIMEOUT,
+        )
         return True
     except (ProviderError, Exception):  # noqa: BLE001 — reported in the message instead
         return False
 
 
-def _where(stage: Stage, name: str, source: _Host, target: _Host, staging_cleaned: bool, dest: str) -> str:
+def _where(
+    stage: Stage, name: str, source: _Host, target: _Host, staging_cleaned: bool, dest: str
+) -> str:
     """What is on which host now, and the next step (FR-014)."""
     if stage is Stage.PREFLIGHT:
         return (
@@ -658,21 +726,32 @@ def _where(stage: Stage, name: str, source: _Host, target: _Host, staging_cleane
     )
 
 
-def _stream(source: _Host, target: _Host, name: str, move_id: str, path_words: list[str], ignored: list[str]) -> None:
+def _stream(
+    source: _Host, target: _Host, name: str, move_id: str, path_words: list[str], ignored: list[str]
+) -> None:
     """``move pack`` on the source piped into ``move receive`` on the destination."""
-    pack_argv = [*source.prefix(), *remo_host_command_words(["move", "pack", "--project", name, *ignored])]
+    pack_argv = [
+        *source.prefix(),
+        *remo_host_command_words(["move", "pack", "--project", name, *ignored]),
+    ]
     recv_argv = [
         *target.prefix(),
-        *remo_host_command_words(["move", "receive", "--name", name, "--move-id", move_id, *path_words, "--json"]),
+        *remo_host_command_words(
+            ["move", "receive", "--name", name, "--move-id", move_id, *path_words, "--json"]
+        ),
     ]
     with tempfile.TemporaryFile() as pack_err, tempfile.TemporaryFile() as recv_err:
         try:
-            pack = subprocess.Popen(pack_argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=pack_err)
+            pack = subprocess.Popen(
+                pack_argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=pack_err
+            )
         except OSError as e:
             raise OperationFailedError(f"could not start the copy from {source.name}: {e}") from e
         try:
             try:
-                recv = subprocess.Popen(recv_argv, stdin=pack.stdout, stdout=subprocess.PIPE, stderr=recv_err)
+                recv = subprocess.Popen(
+                    recv_argv, stdin=pack.stdout, stdout=subprocess.PIPE, stderr=recv_err
+                )
             except OSError as e:
                 raise OperationFailedError(f"could not start the copy to {target.name}: {e}") from e
             assert pack.stdout is not None
@@ -713,7 +792,9 @@ def _stream(source: _Host, target: _Host, name: str, move_id: str, path_words: l
     try:
         payload = json.loads(recv_out.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
-        raise OperationFailedError(f"{target.name} answered 'move receive' unexpectedly: {e}") from e
+        raise OperationFailedError(
+            f"{target.name} answered 'move receive' unexpectedly: {e}"
+        ) from e
     if not isinstance(payload, dict) or not isinstance(payload.get("staging"), str):
         raise OperationFailedError(f"{target.name} answered 'move receive' unexpectedly")
 
@@ -735,7 +816,9 @@ def _finish_retire(
     move_id = dst.incoming.move_id
     ignored = dst.incoming.include_ignored
     words = ["--project", name, *(["--include-ignored"] if ignored else [])]
-    progress(f"{name} is on both {source.name} and {target.name} (an earlier move, {move_id}); comparing them…")
+    progress(
+        f"{name} is on both {source.name} and {target.name} (an earlier move, {move_id}); comparing them…"
+    )
     if src.running_jobs:
         raise PreconditionError(
             f"{name} has a running job on {source.name} ({', '.join(src.running_jobs)}); nothing was retired. "
@@ -768,15 +851,30 @@ def _finish_retire(
             f"(remo projects remove HOST {name}).",
         )
     result = MoveResult(
-        project=name, source=source.name, target=target.name, move_id=move_id, outcome="moved",
-        path=dst.path, verified=source_manifest, has_devcontainer=src.has_devcontainer,
+        project=name,
+        source=source.name,
+        target=target.name,
+        move_id=move_id,
+        outcome="moved",
+        path=dst.path,
+        verified=source_manifest,
+        has_devcontainer=src.has_devcontainer,
     )
     try:
-        retired = _retire(source, name, move_id, target.name, source_manifest.digest, opts, include_ignored=ignored)
+        retired = _retire(
+            source,
+            name,
+            move_id,
+            target.name,
+            source_manifest.digest,
+            opts,
+            include_ignored=ignored,
+        )
     except ProviderError as e:
         raise MoveInterruptedError(
             Stage.INSTALLED.value,
-            f"The move of {name} stopped ({e}). " + _where(Stage.INSTALLED, name, source, target, True, dst.dest),
+            f"The move of {name} stopped ({e}). "
+            + _where(Stage.INSTALLED, name, source, target, True, dst.dest),
         ) from e
     result.backup = retired.get("backup") if isinstance(retired.get("backup"), str) else None
     result.source_deleted = opts.delete_source
@@ -811,11 +909,24 @@ def _already_moved(
         if src is None:
             try:
                 source.require(MOVE_OPERATIONS, "move projects")
-                src = source.state(name, path=None, include_ignored=False, estimate=False, engine=False)
+                src = source.state(
+                    name, path=None, include_ignored=False, estimate=False, engine=False
+                )
             except ProviderError:
                 src = None
-        finish = ["move", "retire", "--project", name, "--move-id", move_id, "--to", target.name,
-                  "--expect-digest", "0" * 64, "--json"]
+        finish = [
+            "move",
+            "retire",
+            "--project",
+            name,
+            "--move-id",
+            move_id,
+            "--to",
+            target.name,
+            "--expect-digest",
+            "0" * 64,
+            "--json",
+        ]
         if src is not None and src.retired is not None and src.retired.move_id == move_id:
             backup = src.retired.detail or None
             # Finish a cleanup the earlier run may not have completed.
@@ -834,21 +945,30 @@ def _already_moved(
     repointed = repoint(source_label, name, target.name) if source_label else 0
     progress(f"{name} already moved to {target.name} (move {move_id}); nothing to copy.")
     return MoveResult(
-        project=name, source=source_label or None, target=target.name, move_id=move_id,
-        outcome="already-moved", path=dst.path, backup=backup, tab_records_repointed=repointed,
+        project=name,
+        source=source_label or None,
+        target=target.name,
+        move_id=move_id,
+        outcome="already-moved",
+        path=dst.path,
+        backup=backup,
+        tab_records_repointed=repointed,
     )
 
 
 def render_move_result(result: MoveResult) -> str:
     lines: list[str] = []
     if result.outcome == "already-moved":
-        lines.append(f"{result.project} already moved to {result.target}" + (
-            f" from {result.source}." if result.source else "."
-        ))
+        lines.append(
+            f"{result.project} already moved to {result.target}"
+            + (f" from {result.source}." if result.source else ".")
+        )
     else:
         detail = ""
         if result.verified is not None:
-            detail = f" ({result.verified.files} files, {human_bytes(result.verified.bytes)}, verified)"
+            detail = (
+                f" ({result.verified.files} files, {human_bytes(result.verified.bytes)}, verified)"
+            )
         lines.append(f"Moved {result.project} from {result.source} to {result.target}{detail}.")
     if result.backup:
         lines.append(f"Backup on {result.source}: {result.backup}")
@@ -859,10 +979,14 @@ def render_move_result(result: MoveResult) -> str:
     elif result.source_deleted:
         lines.append(f"{result.source}'s copy was deleted (--delete-source); no backup was kept.")
     if result.trust_revoked:
-        lines.append(f"Revoked the reference-runtime workspace approval for the old path on {result.source}.")
+        lines.append(
+            f"Revoked the reference-runtime workspace approval for the old path on {result.source}."
+        )
     if result.tab_records_repointed:
         n = result.tab_records_repointed
-        lines.append(f"remo resume now follows {result.project} to {result.target} ({n} tab{'s' if n != 1 else ''}).")
+        lines.append(
+            f"remo resume now follows {result.project} to {result.target} ({n} tab{'s' if n != 1 else ''})."
+        )
     lines.append(f"Open it: {result.next_command}")
     if result.has_devcontainer:
         lines.append(
@@ -899,16 +1023,24 @@ def list_backups(host: KnownHost, *, prefix_for: PrefixFor = default_prefix) -> 
     return found
 
 
-def find_backup(host: KnownHost, backup_id: str, *, prefix_for: PrefixFor = default_prefix) -> Backup:
+def find_backup(
+    host: KnownHost, backup_id: str, *, prefix_for: PrefixFor = default_prefix
+) -> Backup:
     if not MOVE_ID_RE.match(backup_id):
-        raise PreconditionError(f"'{backup_id}' is not a backup id. List them: remo projects backups list {host.name}")
+        raise PreconditionError(
+            f"'{backup_id}' is not a backup id. List them: remo projects backups list {host.name}"
+        )
     for backup in list_backups(host, prefix_for=prefix_for):
         if backup.id == backup_id:
             return backup
-    raise PreconditionError(f"{host.name} has no backup {backup_id}. List them: remo projects backups list {host.name}")
+    raise PreconditionError(
+        f"{host.name} has no backup {backup_id}. List them: remo projects backups list {host.name}"
+    )
 
 
-def remove_backup(host: KnownHost, backup_id: str, *, prefix_for: PrefixFor = default_prefix) -> None:
+def remove_backup(
+    host: KnownHost, backup_id: str, *, prefix_for: PrefixFor = default_prefix
+) -> None:
     _Host(host, prefix_for).call(["backups", "delete", "--id", backup_id, "--json"], timeout=None)
 
 
@@ -919,5 +1051,6 @@ def render_backups(backups: list[Backup], host: KnownHost) -> str:
     rows += [(b.id, b.project, b.moved_to, b.created_at, b.status, b.path) for b in backups]
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]) - 1)]
     return "\n".join(
-        "  ".join([*(c.ljust(w) for c, w in zip(r[:-1], widths, strict=True)), r[-1]]).rstrip() for r in rows
+        "  ".join([*(c.ljust(w) for c, w in zip(r[:-1], widths, strict=True)), r[-1]]).rstrip()
+        for r in rows
     )

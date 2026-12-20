@@ -29,7 +29,14 @@ from remo_cli.core.known_hosts import (
     remove_known_host,
     save_known_host,
 )
-from remo_cli.core.output import Column, confirm, print_error, print_info, print_warning, render_host_table
+from remo_cli.core.output import (
+    Column,
+    confirm,
+    print_error,
+    print_info,
+    print_warning,
+    render_host_table,
+)
 from remo_cli.core.reconcile import (
     DiscoveredHost,
     ProbeError,
@@ -107,16 +114,12 @@ def _ssh_run(host: str, user: str, command: str) -> subprocess.CompletedProcess[
     )
 
 
-def _run_on_node(
-    host: str, user: str, command: str
-) -> subprocess.CompletedProcess[str]:
+def _run_on_node(host: str, user: str, command: str) -> subprocess.CompletedProcess[str]:
     """Run *command* on the Proxmox node — locally when ``host == 'localhost'``,
     otherwise over SSH. Used by marker apply/read so both paths behave the same.
     """
     if host == "localhost":
-        return subprocess.run(
-            ["bash", "-c", command], capture_output=True, text=True
-        )
+        return subprocess.run(["bash", "-c", command], capture_output=True, text=True)
     return _ssh_run(host, user, command)
 
 
@@ -167,9 +170,7 @@ def _apply_managed_marker(
         return True, ""  # already marked — no-op, no reorder
 
     joined = ";".join([*tags, PROXMOX_MANAGED_TAG])
-    res = _run_on_node(
-        host, user, f"pct set {shlex.quote(vmid)} --tags {shlex.quote(joined)}"
-    )
+    res = _run_on_node(host, user, f"pct set {shlex.quote(vmid)} --tags {shlex.quote(joined)}")
     if res.returncode != 0:
         return False, (res.stderr.strip() or res.stdout.strip())
     return True, ""
@@ -213,9 +214,7 @@ def _read_tags_by_vmid(host: str, user: str) -> dict[str, set[str]]:
             continue
         if line.startswith("tags:"):
             _, _, tag_values = line.partition(":")
-            mapping[vmid] = {
-                t for t in re.split(r"[;, ]+", tag_values.strip()) if t
-            }
+            mapping[vmid] = {t for t in re.split(r"[;, ]+", tag_values.strip()) if t}
     return mapping
 
 
@@ -366,9 +365,7 @@ def create(
     if domain:
         extra_vars.extend(["-e", f"container_domain={domain}"])
 
-    extra_vars.extend(
-        ["-e", f"container_unprivileged={'true' if unprivileged else 'false'}"]
-    )
+    extra_vars.extend(["-e", f"container_unprivileged={'true' if unprivileged else 'false'}"])
 
     extra_vars.extend(["-i", f"{host},"])
     extra_vars.extend(["-e", "target_hosts=all"])
@@ -447,7 +444,9 @@ def create(
                 verbose=verbose,
             )
         except OperationFailedError as e:
-            raise OperationFailedError(f"Container '{name}' was created but resizing failed: {e}") from e
+            raise OperationFailedError(
+                f"Container '{name}' was created but resizing failed: {e}"
+            ) from e
 
 
 def teardown(
@@ -492,8 +491,10 @@ def teardown(
     user = entry.region
 
     extra_vars: list[str] = [
-        "-e", f"container_name={container}",
-        "-e", f"purge={'true' if purge else 'false'}",
+        "-e",
+        f"container_name={container}",
+        "-e",
+        f"purge={'true' if purge else 'false'}",
     ]
     if vmid:
         extra_vars.extend(["-e", f"container_vmid={vmid}"])
@@ -562,9 +563,7 @@ def upgrade(
 
     rc = run_playbook("proxmox_configure.yml", extra_vars, verbose=verbose)
     if rc != 0:
-        raise OperationFailedError(
-            f"Failed to configure tools on '{name}' (playbook rc={rc})."
-        )
+        raise OperationFailedError(f"Failed to configure tools on '{name}' (playbook rc={rc}).")
 
 
 def resize(
@@ -600,9 +599,7 @@ def resize(
     if not vmid:
         vmid = _resolve_vmid(name, host, host_user)
     if not vmid:
-        raise PreconditionError(
-            f"Could not resolve a VMID for '{name}' on Proxmox host '{host}'."
-        )
+        raise PreconditionError(f"Could not resolve a VMID for '{name}' on Proxmox host '{host}'.")
 
     bits: list[str] = []
     if volume_size:
@@ -741,9 +738,7 @@ def info(name: str, host: str = "", host_user: str = "") -> None:
     if not vmid:
         vmid = _resolve_vmid(name, host, host_user)
     if not vmid:
-        raise PreconditionError(
-            f"Container '{name}' was not found on Proxmox host '{host}'."
-        )
+        raise PreconditionError(f"Container '{name}' was not found on Proxmox host '{host}'.")
 
     # Single SSH round-trip: combine config + status.
     cmd = f"pct config {vmid}; echo ---STATUS---; pct status {vmid}"
@@ -812,9 +807,7 @@ def _probe(scope: SyncScope, host_user: str, use_ip: bool, include_all: bool) ->
     result = _run_on_node(scope.host, host_user, "pct list")
 
     if result.returncode != 0:
-        raise ProbeError(
-            f"Failed to list containers on '{scope.host}': {result.stderr.strip()}"
-        )
+        raise ProbeError(f"Failed to list containers on '{scope.host}': {result.stderr.strip()}")
 
     containers: list[tuple[str, str]] = []  # (vmid, hostname)
     for line in result.stdout.splitlines()[1:]:  # skip header
@@ -842,9 +835,7 @@ def _probe(scope: SyncScope, host_user: str, use_ip: bool, include_all: bool) ->
     except OperationFailedError as exc:
         # A tag-read failure must abort the whole probe, not silently treat
         # every container as unmarked (the bug this phase fixes -- R5 #1).
-        raise ProbeError(
-            f"Failed to read managed tags on '{scope.host}': {exc}"
-        ) from exc
+        raise ProbeError(f"Failed to read managed tags on '{scope.host}': {exc}") from exc
 
     warnings: list[str] = []
     hosts: list[DiscoveredHost] = []
@@ -861,8 +852,7 @@ def _probe(scope: SyncScope, host_user: str, use_ip: bool, include_all: bool) ->
                 # instead of overwriting it with the bare hostname.
                 container_host = ""
                 warnings.append(
-                    f"Could not resolve IP for '{hostname}', keeping "
-                    "previously recorded address"
+                    f"Could not resolve IP for '{hostname}', keeping previously recorded address"
                 )
         else:
             container_host = hostname
@@ -886,9 +876,7 @@ def _probe(scope: SyncScope, host_user: str, use_ip: bool, include_all: bool) ->
         observed = {"host", "instance_id"}
         if host_user:
             observed.add("region")
-        hosts.append(
-            DiscoveredHost(entry=entry, marked=marked, observed=frozenset(observed))
-        )
+        hosts.append(DiscoveredHost(entry=entry, marked=marked, observed=frozenset(observed)))
 
     return ProbeResult(
         hosts=hosts,
@@ -959,9 +947,7 @@ def bootstrap(
 
     rc = run_playbook("proxmox_bootstrap.yml", extra_vars, verbose=verbose)
     if rc != 0:
-        raise OperationFailedError(
-            f"Proxmox bootstrap failed on '{host}' (playbook rc={rc})."
-        )
+        raise OperationFailedError(f"Proxmox bootstrap failed on '{host}' (playbook rc={rc}).")
 
 
 # ---------------------------------------------------------------------------
@@ -976,9 +962,7 @@ _SNAPSHOT_CAPABLE_STORAGE = frozenset(
 )
 
 
-def _detect_snapshot_capable_storage(
-    host: str, user: str, vmid: str
-) -> tuple[bool, str]:
+def _detect_snapshot_capable_storage(host: str, user: str, vmid: str) -> tuple[bool, str]:
     """Return ``(supported, storage_type)`` for the rootfs of *vmid*.
 
     Pre-flight check for FR-005.  Reads ``pct config <vmid>`` for the
@@ -994,7 +978,7 @@ def _detect_snapshot_capable_storage(
     for line in cfg.stdout.splitlines():
         if line.startswith("rootfs:"):
             # Format:  rootfs: <storage>:<volume>,size=...
-            rest = line[len("rootfs:"):].strip()
+            rest = line[len("rootfs:") :].strip()
             storage_name, _, _ = rest.partition(":")
             break
     if not storage_name:
@@ -1013,9 +997,7 @@ def _detect_snapshot_capable_storage(
     return False, ""
 
 
-def _parse_pct_conf_snapshots(
-    conf_text: str, container_name: str
-) -> list[Snapshot]:
+def _parse_pct_conf_snapshots(conf_text: str, container_name: str) -> list[Snapshot]:
     """Parse ``/etc/pve/lxc/<vmid>.conf`` and return the snapshots inside.
 
     Snapshots appear as INI-style sections (``[<snap-name>]``) at the
@@ -1123,15 +1105,10 @@ def snapshot_create_legacy(
         print_error(str(e))
         return 1
     if any(s.name == snap_name for s in existing):
-        print_error(
-            f"Snapshot '{snap_name}' already exists for proxmox instance "
-            f"'{container}'."
-        )
+        print_error(f"Snapshot '{snap_name}' already exists for proxmox instance '{container}'.")
         return 1
 
-    cmd = (
-        f"pct snapshot {shlex.quote(vmid)} {shlex.quote(snap_name)}"
-    )
+    cmd = f"pct snapshot {shlex.quote(vmid)} {shlex.quote(snap_name)}"
     if description:
         cmd += f" --description {shlex.quote(description)}"
     result = _ssh_run(host, user, cmd)
@@ -1142,9 +1119,7 @@ def snapshot_create_legacy(
         )
         return 1
 
-    print_info(
-        f"Created snapshot '{snap_name}' for proxmox instance '{container}'."
-    )
+    print_info(f"Created snapshot '{snap_name}' for proxmox instance '{container}'.")
     return 0
 
 
@@ -1183,9 +1158,7 @@ def snapshot_restore_legacy(
 
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for proxmox instance '{container}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for proxmox instance '{container}'.")
         return 1
 
     if target.status is not SnapshotStatus.AVAILABLE:
@@ -1197,8 +1170,7 @@ def snapshot_restore_legacy(
 
     if not auto_confirm:
         if not confirm(
-            f"Restore '{snap_name}' to {container}? "
-            f"Container will be stopped during rollback.",
+            f"Restore '{snap_name}' to {container}? Container will be stopped during rollback.",
             default=False,
         ):
             print_info("Aborted.")
@@ -1207,9 +1179,7 @@ def snapshot_restore_legacy(
     pre_status = _get_pct_status(host, user, vmid)
     was_running = pre_status == "running"
 
-    rollback = _ssh_run(
-        host, user, f"pct rollback {shlex.quote(vmid)} {shlex.quote(snap_name)}"
-    )
+    rollback = _ssh_run(host, user, f"pct rollback {shlex.quote(vmid)} {shlex.quote(snap_name)}")
     if rollback.returncode != 0:
         print_error(
             f"pct rollback failed (rc={rollback.returncode}): "
@@ -1227,8 +1197,7 @@ def snapshot_restore_legacy(
             return 1
 
     print_info(
-        f"Restored '{snap_name}' to {container}. "
-        f"You can reconnect with: remo shell {container}"
+        f"Restored '{snap_name}' to {container}. You can reconnect with: remo shell {container}"
     )
     return 0
 
@@ -1251,25 +1220,20 @@ def snapshot_delete_legacy(
 
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for proxmox instance '{container}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for proxmox instance '{container}'.")
         return 1
     if target.status is not SnapshotStatus.AVAILABLE:
-        print_error(
-            f"Snapshot '{snap_name}' is {target.status.value}; cannot delete."
-        )
+        print_error(f"Snapshot '{snap_name}' is {target.status.value}; cannot delete.")
         return 1
 
     if not auto_confirm:
-        if not confirm(
-            f"Delete snapshot '{snap_name}' of {container}?", default=False
-        ):
+        if not confirm(f"Delete snapshot '{snap_name}' of {container}?", default=False):
             print_info("Aborted.")
             return 1
 
     result = _ssh_run(
-        host, user,
+        host,
+        user,
         f"pct delsnapshot {shlex.quote(vmid)} {shlex.quote(snap_name)}",
     )
     if result.returncode != 0:
@@ -1351,6 +1315,4 @@ def snapshot_list(entry: KnownHost) -> list[Snapshot]:
     try:
         return _list_snapshots_for_vmid(node_host, entry.region, entry.instance_id, container)
     except OperationFailedError as e:
-        raise OperationFailedError(
-            f"Failed to list snapshots for '{entry.name}': {e}"
-        ) from e
+        raise OperationFailedError(f"Failed to list snapshots for '{entry.name}': {e}") from e

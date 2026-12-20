@@ -278,9 +278,7 @@ class SetupApiClient:
 
     def put_registry(self, payload: dict[str, Any], allow_empty: bool = False) -> dict[str, Any]:
         query = "?allow_empty=true" if allow_empty else ""
-        return self._request(
-            "PUT", f"/api/v1/setup/registry{query}", body=payload, timeout=60.0
-        )
+        return self._request("PUT", f"/api/v1/setup/registry{query}", body=payload, timeout=60.0)
 
     def post_verify(self) -> dict[str, Any]:
         return self._request("POST", "/api/v1/setup/verify", timeout=self.verify_timeout)
@@ -377,12 +375,9 @@ class SetupApiClient:
                 current = parsed_body.get("current_generation")
                 last_change = parsed_body.get("last_change")
                 return GenerationConflictError(
-                    "the deployment's registry changed while syncing "
-                    "(generation conflict)",
+                    "the deployment's registry changed while syncing (generation conflict)",
                     current_generation=(
-                        current
-                        if isinstance(current, int) and not isinstance(current, bool)
-                        else 0
+                        current if isinstance(current, int) and not isinstance(current, bool) else 0
                     ),
                     last_change=last_change if isinstance(last_change, dict) else None,
                 )
@@ -455,9 +450,7 @@ def build_adoption_payload(
     hosts = [h for h in hosts if is_portable_host(h)]
     direct_names = {h.name for h in hosts if is_direct_access(h)}
     filtered_keys = {
-        name: lines
-        for name, lines in (host_keys or {}).items()
-        if name in direct_names and lines
+        name: lines for name, lines in (host_keys or {}).items() if name in direct_names and lines
     }
     payload: dict[str, Any] = {
         "version": version,
@@ -586,7 +579,9 @@ def workstation_ssm_host_keys(
     hosts: list[KnownHost], *, known_hosts_file: Path | None = None
 ) -> dict[str, list[str]]:
     """Copy already-enrolled keys by instance ID without scanning a target."""
-    store = known_hosts_file if known_hosts_file is not None else Path.home() / ".ssh" / "known_hosts"
+    store = (
+        known_hosts_file if known_hosts_file is not None else Path.home() / ".ssh" / "known_hosts"
+    )
     identities = {identity for host in hosts if (identity := ssm_host_key_id(host))}
     pins = {}
     for identity in sorted(identities):
@@ -728,7 +723,9 @@ def scan_host_keys(
     scanned_pairs = _parse_known_hosts_pairs("\n".join(scanned_lines))
     if not scanned_pairs:
         stderr_lines = result.stderr.strip().splitlines()
-        detail = stderr_lines[-1].strip() if stderr_lines else "no host keys returned by ssh-keyscan"
+        detail = (
+            stderr_lines[-1].strip() if stderr_lines else "no host keys returned by ssh-keyscan"
+        )
         return [], detail
     return scanned_lines, None
 
@@ -1007,10 +1004,14 @@ def open_via_tunnel(
     cmd = [
         "ssh",
         "-N",
-        "-o", "ExitOnForwardFailure=yes",
-        "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=10",
-        "-L", f"{local_port}:127.0.0.1:{service_port}",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-L",
+        f"{local_port}:127.0.0.1:{service_port}",
         via_host,
     ]
     try:
@@ -1637,9 +1638,7 @@ def _flap_warning(status: dict[str, Any], cached_generation: int) -> str | None:
     origin = ""
     if isinstance(last_change, dict):
         origin = str(last_change.get("origin") or "").strip()
-    changed_where = (
-        "in the web console" if origin == "web" else "by another workstation"
-    )
+    changed_where = "in the web console" if origin == "web" else "by another workstation"
     return (
         f"the web deployment's registry was changed {changed_where} since this "
         f"workstation's last push (generation {server_gen}, this workstation "
@@ -1660,14 +1659,9 @@ def render_summary(outcomes: list[InstanceOutcome]) -> None:
     outcome_width = max(len(o.outcome) for o in outcomes)
     for o in outcomes:
         color = (
-            GREEN
-            if o.outcome in (OUTCOME_ADOPTED, OUTCOME_UNCHANGED, OUTCOME_REPAIRED)
-            else YELLOW
+            GREEN if o.outcome in (OUTCOME_ADOPTED, OUTCOME_UNCHANGED, OUTCOME_REPAIRED) else YELLOW
         )
-        line = (
-            f"  {o.label:<{name_width}}  "
-            f"{color}{o.outcome:<{outcome_width}}{NC}  {o.detail}"
-        )
+        line = f"  {o.label:<{name_width}}  {color}{o.outcome:<{outcome_width}}{NC}  {o.detail}"
         if o.outcome == OUTCOME_SECURITY_FLAGGED:
             # Prominent MITM warning (FR-010 / output contract).
             line = (
@@ -1783,10 +1777,7 @@ def render_revocations(revocations: list[RevocationOutcome]) -> None:
     result_width = max(len(r.result) for r in revocations)
     for r in revocations:
         color = GREEN if r.result == REVOKE_OK else YELLOW
-        print(
-            f"  {r.name:<{name_width}}  "
-            f"{color}{r.result:<{result_width}}{NC}  {r.detail}"
-        )
+        print(f"  {r.name:<{name_width}}  {color}{r.result:<{result_width}}{NC}  {r.detail}")
         if r.remediation:
             print(f"      -> {r.remediation}")
 
@@ -1836,7 +1827,9 @@ def render_verification(
                 # can't get in, so name the command that redoes the work from
                 # scratch rather than leaving the operator to infer it (#122).
                 target = f" {service_url}" if service_url else " <service-url>"
-                print(f"      still failing after re-authorization — try: remo web push --force{target}")
+                print(
+                    f"      still failing after re-authorization — try: remo web push --force{target}"
+                )
 
     if verify.get("all_passed"):
         print_success("All service-side checks passed.")
@@ -2019,9 +2012,7 @@ def _push_flow(
     flap = _flap_warning(status, cached_generation)
     if flap is not None:
         print_warning(flap)
-        if interactive and not confirm(
-            "Push anyway, overwriting the other workstation's mirror?"
-        ):
+        if interactive and not confirm("Push anyway, overwriting the other workstation's mirror?"):
             raise AdoptError(
                 "push aborted: the deployment's mirror was updated by another "
                 "workstation. Re-run `remo web status`/`push` once you have "
@@ -2078,9 +2069,7 @@ def _push_flow(
     # Step 5: always PUT the full mirror (removals propagate). The workstation
     # label is informational display text for the deployment's flap marker (US5).
     ssm_keys = workstation_ssm_host_keys(hosts)
-    payload = build_adoption_payload(
-        hosts, host_keys, allow_empty=True, ssm_host_keys=ssm_keys
-    )
+    payload = build_adoption_payload(hosts, host_keys, allow_empty=True, ssm_host_keys=ssm_keys)
     payload["workstation"] = _workstation_label()
     applied = client.put_registry(payload, allow_empty=allow_empty)
     print_success(
@@ -2112,9 +2101,7 @@ def _push_flow(
     )
     repair_put_failed = False
     if repaired:
-        payload = build_adoption_payload(
-            hosts, host_keys, allow_empty=True, ssm_host_keys=ssm_keys
-        )
+        payload = build_adoption_payload(hosts, host_keys, allow_empty=True, ssm_host_keys=ssm_keys)
         payload["workstation"] = _workstation_label()
         try:
             # `applied` is reassigned ONLY on success: the service bumps the

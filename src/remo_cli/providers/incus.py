@@ -33,7 +33,14 @@ from remo_cli.core.known_hosts import (
     remove_known_host,
     save_known_host,
 )
-from remo_cli.core.output import Column, confirm, print_error, print_info, print_warning, render_host_table
+from remo_cli.core.output import (
+    Column,
+    confirm,
+    print_error,
+    print_info,
+    print_warning,
+    render_host_table,
+)
 from remo_cli.core.reconcile import DiscoveredHost, ProbeError, ProbeResult, SyncScope, run_sync
 from remo_cli.core.snapshot import validate_name as validate_snapshot_name
 from remo_cli.core.validation import parse_volume_size, validate_name
@@ -101,8 +108,7 @@ def _resolve_container_ip(
         ssh_target = f"{user}@{host}" if user else host
         try:
             result = subprocess.run(
-                ["ssh", "-o", "ConnectTimeout=10", ssh_target,
-                 f"incus list '{name}' -f csv -c 4"],
+                ["ssh", "-o", "ConnectTimeout=10", ssh_target, f"incus list '{name}' -f csv -c 4"],
                 capture_output=True,
                 text=True,
             )
@@ -273,9 +279,7 @@ def create(
     rc = run_playbook("incus_site.yml", extra_vars, verbose=verbose)
 
     if rc != 0:
-        raise OperationFailedError(
-            f"Failed to create Incus container '{name}' (playbook rc={rc})."
-        )
+        raise OperationFailedError(f"Failed to create Incus container '{name}' (playbook rc={rc}).")
 
     if use_ip:
         container_host = _resolve_container_ip(name, host, host_user) or name
@@ -318,7 +322,9 @@ def create(
                 verbose=verbose,
             )
         except OperationFailedError as e:
-            raise OperationFailedError(f"Container '{name}' was created but resizing failed: {e}") from e
+            raise OperationFailedError(
+                f"Container '{name}' was created but resizing failed: {e}"
+            ) from e
 
 
 def teardown(
@@ -352,8 +358,10 @@ def teardown(
         )
 
     extra_vars: list[str] = [
-        "-e", f"container_name={container}",
-        "-e", f"preserve_data={'false' if remove_storage else 'true'}",
+        "-e",
+        f"container_name={container}",
+        "-e",
+        f"preserve_data={'false' if remove_storage else 'true'}",
     ]
 
     if incus_host != "localhost":
@@ -613,7 +621,9 @@ def info(name: str, host: str = "", host_user: str = "") -> None:
     print(f"  IP:         {container_ip or '(unavailable)'}")
     print(f"  Cores:      {cpu_limit or '(profile default)'}")
     print(f"  Memory:     {memory_limit or '(profile default)'}")
-    print(f"  Root size:  {root_size or '(profile default)'}{f' ({root_pool})' if root_pool else ''}")
+    print(
+        f"  Root size:  {root_size or '(profile default)'}{f' ({root_pool})' if root_pool else ''}"
+    )
     print("")
 
 
@@ -644,8 +654,7 @@ def _probe(scope: SyncScope, host_user: str, use_ip: bool, include_all: bool) ->
                 # instead of overwriting it with the bare container name.
                 container_host = ""
                 warnings.append(
-                    f"Could not resolve IP for '{cname}', keeping previously "
-                    "recorded address"
+                    f"Could not resolve IP for '{cname}', keeping previously recorded address"
                 )
         else:
             container_host = cname
@@ -666,9 +675,7 @@ def _probe(scope: SyncScope, host_user: str, use_ip: bool, include_all: bool) ->
         observed = {"host"}
         if host_user:
             observed.add("instance_id")
-        hosts.append(
-            DiscoveredHost(entry=entry, marked=marked, observed=frozenset(observed))
-        )
+        hosts.append(DiscoveredHost(entry=entry, marked=marked, observed=frozenset(observed)))
 
     return ProbeResult(
         hosts=hosts,
@@ -764,9 +771,7 @@ def _host_access_desc(host: str, user: str) -> str:
     return f"over ssh {user}@{host}" if user else f"over ssh {host}"
 
 
-def _ssh_run_on_incus_host(
-    host: str, user: str, command: str
-) -> subprocess.CompletedProcess[str]:
+def _ssh_run_on_incus_host(host: str, user: str, command: str) -> subprocess.CompletedProcess[str]:
     """Run *command* on the Incus host (or locally when ``host == 'localhost'``).
 
     Returns the :class:`subprocess.CompletedProcess`; callers inspect
@@ -787,9 +792,7 @@ def _ssh_run_on_incus_host(
     )
 
 
-def _list_snapshots_for_container(
-    host: str, container: str, user: str
-) -> list[Snapshot]:
+def _list_snapshots_for_container(host: str, container: str, user: str) -> list[Snapshot]:
     """Return the snapshots of *container* on the Incus host.
 
     Queries ``incus query /1.0/instances/<container>/snapshots?recursion=1``
@@ -876,18 +879,13 @@ def snapshot_create_legacy(
         return 1
 
     if any(s.name == snap_name for s in existing):
-        print_error(
-            f"Snapshot '{snap_name}' already exists for incus instance '{container}'."
-        )
+        print_error(f"Snapshot '{snap_name}' already exists for incus instance '{container}'.")
         return 1
 
     # `incus snapshot create` does not accept --description (the description
     # is only settable via the REST API on the snapshot resource, not via the
     # CLI flag). Run create first, then PATCH the description if supplied.
-    create_cmd = (
-        f"incus snapshot create {shlex.quote(container)} "
-        f"{shlex.quote(snap_name)}"
-    )
+    create_cmd = f"incus snapshot create {shlex.quote(container)} {shlex.quote(snap_name)}"
     result = _ssh_run_on_incus_host(host, user, create_cmd)
     if result.returncode != 0:
         print_error(
@@ -915,18 +913,14 @@ def snapshot_create_legacy(
                 f"{patch_result.stderr.strip() or patch_result.stdout.strip()}"
             )
 
-    print_info(
-        f"Created snapshot '{snap_name}' for incus instance '{container}'."
-    )
+    print_info(f"Created snapshot '{snap_name}' for incus instance '{container}'.")
     return 0
 
 
 def _get_container_status(host: str, user: str, container: str) -> str:
     """Return ``"Running"``, ``"Stopped"``, or ``""`` if status can't be read."""
     quoted = shlex.quote(container)
-    result = _ssh_run_on_incus_host(
-        host, user, f"incus info {quoted} --format json"
-    )
+    result = _ssh_run_on_incus_host(host, user, f"incus info {quoted} --format json")
     if result.returncode != 0:
         return ""
     try:
@@ -965,9 +959,7 @@ def snapshot_restore_legacy(
 
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for incus instance '{container}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for incus instance '{container}'.")
         return 1
 
     if target.status is not SnapshotStatus.AVAILABLE:
@@ -979,8 +971,7 @@ def snapshot_restore_legacy(
 
     if not auto_confirm:
         if not confirm(
-            f"Restore '{snap_name}' to {container}? "
-            f"Container will be stopped during rollback.",
+            f"Restore '{snap_name}' to {container}? Container will be stopped during rollback.",
             default=False,
         ):
             print_info("Aborted.")
@@ -991,9 +982,7 @@ def snapshot_restore_legacy(
     was_running = pre_status == "Running"
 
     if was_running:
-        stop = _ssh_run_on_incus_host(
-            host, user, f"incus stop {shlex.quote(container)}"
-        )
+        stop = _ssh_run_on_incus_host(host, user, f"incus stop {shlex.quote(container)}")
         if stop.returncode != 0:
             print_error(
                 f"Failed to stop container before restore: "
@@ -1013,15 +1002,11 @@ def snapshot_restore_legacy(
         )
         # Try to leave the container in the pre-restore state.
         if was_running:
-            _ssh_run_on_incus_host(
-                host, user, f"incus start {shlex.quote(container)}"
-            )
+            _ssh_run_on_incus_host(host, user, f"incus start {shlex.quote(container)}")
         return 1
 
     if was_running:
-        start = _ssh_run_on_incus_host(
-            host, user, f"incus start {shlex.quote(container)}"
-        )
+        start = _ssh_run_on_incus_host(host, user, f"incus start {shlex.quote(container)}")
         if start.returncode != 0:
             print_error(
                 f"Container restored but failed to start: "
@@ -1030,8 +1015,7 @@ def snapshot_restore_legacy(
             return 1
 
     print_info(
-        f"Restored '{snap_name}' to {container}. "
-        f"You can reconnect with: remo shell {container}"
+        f"Restored '{snap_name}' to {container}. You can reconnect with: remo shell {container}"
     )
     return 0
 
@@ -1059,9 +1043,7 @@ def snapshot_delete_legacy(
 
     target = next((s for s in existing if s.name == snap_name), None)
     if target is None:
-        print_error(
-            f"Snapshot '{snap_name}' not found for incus instance '{container}'."
-        )
+        print_error(f"Snapshot '{snap_name}' not found for incus instance '{container}'.")
         return 1
     if target.status is not SnapshotStatus.AVAILABLE:
         print_error(
@@ -1071,9 +1053,7 @@ def snapshot_delete_legacy(
         return 1
 
     if not auto_confirm:
-        if not confirm(
-            f"Delete snapshot '{snap_name}' of {container}?", default=False
-        ):
+        if not confirm(f"Delete snapshot '{snap_name}' of {container}?", default=False):
             print_info("Aborted.")
             return 1
 

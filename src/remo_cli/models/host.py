@@ -71,9 +71,7 @@ class KnownHost:
         """
         parts = line.strip().split(":")
         if len(parts) < 4:
-            raise ValueError(
-                f"Registry line has fewer than 4 fields: {line!r}"
-            )
+            raise ValueError(f"Registry line has fewer than 4 fields: {line!r}")
 
         type_ = parts[0]
         name = parts[1]

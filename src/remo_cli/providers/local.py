@@ -67,9 +67,7 @@ CADDY_URL = "https://caddyserver.com/docs/install"
 CADDY_PROBE_TIMEOUT_S = 5
 DEVCONTAINER_URL = "https://containers.dev/supporting#devcontainer-cli"
 DEACON_URL = "https://github.com/get2knowio/deacon"
-ENGINE_START_HINT = (
-    "start Docker Desktop / OrbStack / `colima start` / `systemctl start docker`"
-)
+ENGINE_START_HINT = "start Docker Desktop / OrbStack / `colima start` / `systemctl start docker`"
 
 #: Name -> (brew, apt, dnf, pacman); ``None`` means "no package: use the URL".
 _PACKAGES: dict[str, tuple[str | None, str | None, str | None, str | None]] = {
@@ -132,7 +130,11 @@ def _install_hint(tool: str, url: str) -> str:
         index = {"apt": 1, "dnf": 2, "pacman": 3}[family]
         package = packages[index]
         if package:
-            tool_cmd = {"apt": "sudo apt install", "dnf": "sudo dnf install", "pacman": "sudo pacman -S"}[family]
+            tool_cmd = {
+                "apt": "sudo apt install",
+                "dnf": "sudo dnf install",
+                "pacman": "sudo pacman -S",
+            }[family]
             return f"{tool_cmd} {package}"
     return url
 
@@ -230,7 +232,9 @@ def _tmux_prereq() -> Prerequisite:
         return Prerequisite("tmux >= 3.4", True, "missing", "not found on PATH", hint)
     version = tmux_version(found)
     if version is None:
-        return Prerequisite("tmux >= 3.4", True, "missing", f"{found} did not report a version", hint)
+        return Prerequisite(
+            "tmux >= 3.4", True, "missing", f"{found} did not report a version", hint
+        )
     if version < MIN_TMUX:
         older = (
             f"{found} is tmux {version[0]}.{version[1]}; 3.4 or later is needed "
@@ -333,24 +337,41 @@ def check_prerequisites() -> list[Prerequisite]:
     else:
         results.append(
             Prerequisite(
-                "bash >= 4", True, "missing",
-                "no bash >= 4 found (macOS ships 3.2)", _install_hint("bash", "https://www.gnu.org/software/bash/"),
+                "bash >= 4",
+                True,
+                "missing",
+                "no bash >= 4 found (macOS ships 3.2)",
+                _install_hint("bash", "https://www.gnu.org/software/bash/"),
             )
         )
 
     results.append(_which_prereq("git", required=True, url="https://git-scm.com/downloads"))
     results.append(_tmux_prereq())
-    results.append(_which_prereq("fzf", required=True, url="https://github.com/junegunn/fzf#installation"))
+    results.append(
+        _which_prereq("fzf", required=True, url="https://github.com/junegunn/fzf#installation")
+    )
 
     runtime = detect_devcontainer_runtime()
     if runtime:
         results.append(
-            Prerequisite("devcontainer runtime", True, "present", f"{runtime[0]} ({runtime[1]})", "")
+            Prerequisite(
+                "devcontainer runtime", True, "present", f"{runtime[0]} ({runtime[1]})", ""
+            )
         )
     else:
-        hint = "brew install deacon  (or: npm install -g @devcontainers/cli)" if platform.system() == "Darwin" else f"{DEACON_URL}  (or: npm install -g @devcontainers/cli)"
+        hint = (
+            "brew install deacon  (or: npm install -g @devcontainers/cli)"
+            if platform.system() == "Darwin"
+            else f"{DEACON_URL}  (or: npm install -g @devcontainers/cli)"
+        )
         results.append(
-            Prerequisite("devcontainer runtime", True, "missing", "neither deacon nor devcontainer on PATH", hint)
+            Prerequisite(
+                "devcontainer runtime",
+                True,
+                "missing",
+                "neither deacon nor devcontainer on PATH",
+                hint,
+            )
         )
 
     results.append(_container_engine())
@@ -444,7 +465,7 @@ def _default_projects_dir(existing: KnownHost | None) -> str:
             "without one. Set one with: remo local setup --projects-dir DIR"
         )
         return ""
-    print_info(f"Restoring the projects folder {persisted} (clear it with: --projects-dir \"\")")
+    print_info(f'Restoring the projects folder {persisted} (clear it with: --projects-dir "")')
     return persisted
 
 
@@ -497,7 +518,10 @@ def _state_signature() -> str:
             p
             for p in bin_dir.iterdir()
             if p.is_file()
-            and (p.name.startswith("remo-") or p.name in ("project-menu", "project-launch", "devshell"))
+            and (
+                p.name.startswith("remo-")
+                or p.name in ("project-menu", "project-launch", "devshell")
+            )
         )
     paths += [
         local_env_path(),
@@ -677,10 +701,7 @@ def setup(
 # ---------------------------------------------------------------------------
 
 SSH_DROPIN_NAME = "remo-accept-env.conf"
-SSH_DROPIN_CONTENT = (
-    "# Added by remo local setup --allow-ssh-resume\n"
-    "AcceptEnv TZ REMO_TAB_KEY\n"
-)
+SSH_DROPIN_CONTENT = "# Added by remo local setup --allow-ssh-resume\nAcceptEnv TZ REMO_TAB_KEY\n"
 _SSHD_INCLUDE = re.compile(r"^\s*Include\s+.*sshd_config\.d/\*", re.IGNORECASE | re.MULTILINE)
 SSHD_BINARY = "/usr/sbin/sshd"
 #: Where sshd lives when it is neither at :data:`SSHD_BINARY` nor on ``PATH``
@@ -798,7 +819,9 @@ def configure_ssh_resume(
         + (" containing `AcceptEnv TZ REMO_TAB_KEY`" if enable else "")
         + ". It needs sudo because the SSH server's configuration is system-wide."
     )
-    if not assume_yes and not confirm(f"{verb.capitalize()} it now?", default=False, yes_flag="--yes"):
+    if not assume_yes and not confirm(
+        f"{verb.capitalize()} it now?", default=False, yes_flag="--yes"
+    ):
         print_info("Left SSH configuration unchanged.")
         return
 

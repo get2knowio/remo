@@ -25,7 +25,9 @@ def local() -> None:
     metavar="DIR",
     help="A folder whose subfolders are all projects; '' clears it.",
 )
-@click.option("--yes", "assume_yes", is_flag=True, default=False, help="Do not ask for confirmation.")
+@click.option(
+    "--yes", "assume_yes", is_flag=True, default=False, help="Do not ask for confirmation."
+)
 @click.option(
     "--allow-ssh-resume/--no-allow-ssh-resume",
     "ssh_resume",
@@ -36,7 +38,9 @@ def local() -> None:
         "uses sudo; default: SSH configuration is not touched."
     ),
 )
-@click.option("--verbose", "-v", is_flag=True, default=False, help="Stream raw ansible-playbook output.")
+@click.option(
+    "--verbose", "-v", is_flag=True, default=False, help="Stream raw ansible-playbook output."
+)
 @provider_command
 def setup(
     name: str | None,

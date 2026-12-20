@@ -254,8 +254,7 @@ def adopt(
     from remo_cli.core.web_adopt import AdoptError, run_push  # noqa: PLC0415
 
     print_warning(
-        "`remo web adopt` is deprecated; use `remo web push` — the first push "
-        "adopts automatically."
+        "`remo web adopt` is deprecated; use `remo web push` — the first push adopts automatically."
     )
 
     resolved_url = url or os.environ.get("REMO_API_URL") or click.prompt("Service URL")

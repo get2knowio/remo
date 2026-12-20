@@ -52,7 +52,10 @@ _STORAGE = OptionSpec(
     name="--storage", param="storage", default="", help="Rootfs storage (default: local-lvm)."
 )
 _TEMPLATE = OptionSpec(
-    name="--template", param="template", default="", help="LXC template path (storage:vztmpl/<file>)."
+    name="--template",
+    param="template",
+    default="",
+    help="LXC template path (storage:vztmpl/<file>).",
 )
 _UNPRIVILEGED = OptionSpec(
     name="--unprivileged/--privileged",

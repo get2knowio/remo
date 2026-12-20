@@ -199,9 +199,7 @@ def parse_expose(values: tuple[str, ...]) -> dict[str, list[str]]:
     exposed: dict[str, list[str]] = {}
     for value in values:
         if "/" not in value:
-            raise PreconditionError(
-                f"invalid --expose value '{value}': expected HOST/PROJECT"
-            )
+            raise PreconditionError(f"invalid --expose value '{value}': expected HOST/PROJECT")
         host, _, project = value.rpartition("/")
         if not host or not project:
             raise PreconditionError(
@@ -210,9 +208,7 @@ def parse_expose(values: tuple[str, ...]) -> dict[str, list[str]]:
         try:
             validate_project_name(project)
         except ValueError as exc:
-            raise PreconditionError(
-                f"invalid project in --expose '{value}': {exc}"
-            ) from exc
+            raise PreconditionError(f"invalid project in --expose '{value}': {exc}") from exc
         projects = exposed.setdefault(host, [])
         if project not in projects:
             projects.append(project)
@@ -618,11 +614,16 @@ def run_enroll(plan: EnrollPlan, *, code: str | None, verbose: bool) -> int:
             json.dump(payload, fh)
 
         extra: list[str] = [
-            "-e", f"@{path}",
-            "-e", f"ssm_activation_id={plan.activation_id}",
-            "-e", f"ssm_region={plan.region}",
-            "-e", f"connector_name={name}",
-            "-e", f"connector_run_as_user={plan.run_as_user}",
+            "-e",
+            f"@{path}",
+            "-e",
+            f"ssm_activation_id={plan.activation_id}",
+            "-e",
+            f"ssm_region={plan.region}",
+            "-e",
+            f"connector_name={name}",
+            "-e",
+            f"connector_run_as_user={plan.run_as_user}",
         ]
         if plan.remo_version is not None:
             extra += ["-e", f"remo_version={plan.remo_version}"]
@@ -700,8 +701,7 @@ def status(name: str) -> int:
     exposures = exposure_doc.get("exposures", []) if isinstance(exposure_doc, dict) else []
     if exposures:
         exposed_block = "\n".join(
-            f"               {e.get('host')}: {', '.join(e.get('projects', []))}"
-            for e in exposures
+            f"               {e.get('host')}: {', '.join(e.get('projects', []))}" for e in exposures
         )
     else:
         exposed_block = "               (none)"
@@ -758,8 +758,10 @@ def unenroll(
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(_connection_extra_vars(conn), fh)
         extra: list[str] = [
-            "-e", f"@{path}",
-            "-e", f"connector_purge={'true' if purge else 'false'}",
+            "-e",
+            f"@{path}",
+            "-e",
+            f"connector_purge={'true' if purge else 'false'}",
         ]
         rc = run_playbook("ssm_connector_unenroll.yml", extra)
     finally:
