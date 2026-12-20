@@ -310,6 +310,25 @@ class _NoAnswer(Exception):
         self.state = state
 
 
+def _startable(host: KnownHost) -> bool:
+    """The provider declares both the read-only state query and the start step."""
+    from remo_cli.core.provider_registry import get_descriptor, is_provider_type
+
+    if not is_provider_type(host.type):
+        return False
+    connection = get_descriptor(host.type).connection
+    return bool(getattr(connection, "state_hook", None) and connection.pre_connect_hook)
+
+
+class _NoAnswer(Exception):
+    """A probe failed; ``state`` is what the provider's read-only query said."""
+
+    def __init__(self, cause: BaseException, state: str) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.state = state
+
+
 def _error_text(exc: BaseException) -> str:
     text = str(exc).strip().splitlines()
     return text[-1] if text else type(exc).__name__
