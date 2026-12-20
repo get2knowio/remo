@@ -408,16 +408,14 @@ def _start_home(env: dict[str, str]) -> tuple[subprocess.Popen[str], str, str]:
 
 
 def _sign_in(link: str) -> tuple[str, str]:
-    """Redeem *link*; the cookie and the page token."""
+    """Redeem *link*; the cookie and the token (handed over only in the redirect, #383)."""
     host_port = link.split("/")[2]
     conn = http.client.HTTPConnection(host_port, timeout=5)
     conn.request("GET", link.split(host_port)[1])
     res = conn.getresponse()
     res.read()
     cookie = res.getheader("Set-Cookie").split(";")[0]
-    conn.request("GET", "/", headers={"Cookie": cookie})
-    page = conn.getresponse().read().decode()
-    token = re.search(r'name="remo-home-token" content="([^"]+)"', page).group(1)  # type: ignore[union-attr]
+    token = re.fullmatch(r"/#t=([A-Za-z0-9_-]+)", res.getheader("Location")).group(1)  # type: ignore[arg-type, union-attr]
     conn.close()
     return cookie, token
 

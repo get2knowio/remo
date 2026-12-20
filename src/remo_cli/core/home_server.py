@@ -9,12 +9,23 @@ Security posture (FR-040..FR-044): the listener is bound to ``127.0.0.1`` only;
 every request is checked for ``Host``, route, session cookie, anti-forgery
 token, ``Origin`` and body shape, in that order, before any handler runs; no
 CORS header is ever sent; nothing is cacheable; no secret is logged.
+
+The anti-forgery token is never part of a response a cookie alone can obtain
+(#383). Cookies are not scoped by port, so another server on ``127.0.0.1`` that
+the person visits receives Home's cookie; were the token in the page, that
+server could fetch ``/`` and read it. The token is handed over once, at sign-in,
+in the fragment of the redirect (``/#t=TOKEN``): a fragment is never sent to a
+server, never logged and never part of a ``Referer``. The page keeps it in that
+tab's ``sessionStorage`` (scoped to Home's exact origin, port included) and
+removes it from the address bar. At most ``MAX_CONCURRENT_REQUESTS`` requests
+are handled at once; a connection beyond that is answered 503 without a thread.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import socket
 import sys
 import threading
 from collections.abc import Callable
@@ -39,6 +50,8 @@ __all__ = [
     "BIND_ADDRESS",
     "CONTENT_SECURITY_POLICY",
     "MAX_BODY_BYTES",
+    "MAX_CONCURRENT_REQUESTS",
+    "TOKEN_FRAGMENT_KEY",
     "HomeBackend",
     "HomeServer",
 ]
@@ -50,6 +63,10 @@ MAX_BODY_BYTES = 4096
 ACTIONS = ("open", "start-and-open")
 #: Socket timeout per request: a stalled client never holds a thread for long.
 REQUEST_TIMEOUT_S = 15.0
+#: Requests handled at once (#383). Every Home request is short (a launch is a
+#: background job polled by short requests), so this is far above what one page
+#: needs; it bounds the threads a local process can make Home hold.
+MAX_CONCURRENT_REQUESTS = 32
 
 CONTENT_SECURITY_POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -62,7 +79,20 @@ ASSETS: dict[str, tuple[str, str]] = {
     "/assets/home.css": ("home.css", "text/css; charset=utf-8"),
 }
 _HTML_TYPE = "text/html; charset=utf-8"
-_TOKEN_PLACEHOLDER = "__REMO_HOME_TOKEN__"
+#: The fragment key that carries the token from the sign-in redirect to the page.
+TOKEN_FRAGMENT_KEY = "t"
+#: How long a connection over the cap waits for a slot before it is answered 503.
+_SLOT_GRACE_S = 0.05
+_BUSY_BODY = b"Home is busy. Retry in a moment.\n"
+#: The whole answer to a connection over the cap: written by the accept loop, no thread.
+_BUSY_RESPONSE = (
+    b"HTTP/1.0 503 Service Unavailable\r\n"
+    b"Content-Type: text/plain; charset=utf-8\r\n"
+    b"Cache-Control: no-store\r\n"
+    b"Retry-After: 1\r\n"
+    b"Connection: close\r\n"
+    b"Content-Length: " + str(len(_BUSY_BODY)).encode() + b"\r\n\r\n" + _BUSY_BODY
+)
 
 _TARGET_RE = re.compile(r"^t_[A-Za-z0-9_-]{22}$")
 _LAUNCH_ID_RE = re.compile(r"^l_[A-Za-z0-9_-]{22}$")
@@ -128,9 +158,63 @@ def _asset_bytes(name: str) -> bytes:
 
 
 class _Server(ThreadingHTTPServer):
+    """A ``ThreadingHTTPServer`` that runs at most *max_concurrent* handler threads.
+
+    A connection that finds every slot taken (after a grace of
+    ``_SLOT_GRACE_S``) is answered ``503`` by the accept loop itself and closed:
+    no thread is created for it and the loop never waits longer than that. A
+    flood of connections, or clients that stall until the socket timeout, can
+    neither exhaust threads nor block a later request once a slot frees, and
+    ``shutdown()`` is never held up."""
+
     daemon_threads = True
     allow_reuse_address = True
     home: HomeServer
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler: type[BaseHTTPRequestHandler],
+        *,
+        max_concurrent: int = MAX_CONCURRENT_REQUESTS,
+    ) -> None:
+        if max_concurrent < 1:
+            raise ValueError("max_concurrent must be at least 1")
+        self._slots = threading.BoundedSemaphore(max_concurrent)
+        super().__init__(server_address, handler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # A short grace, not an unbounded wait: a handler that has just answered
+        # frees its slot a moment after its client reads the response.
+        if not self._slots.acquire(timeout=_SLOT_GRACE_S):
+            self._refuse_busy(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()  # the thread never started: its slot is free again
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def _refuse_busy(self, request: socket.socket) -> None:
+        try:
+            request.settimeout(0.05)
+            try:
+                # Take what the client already sent, so closing does not reset
+                # the connection before it can read the 503.
+                request.recv(65536)
+            except OSError:
+                pass
+            request.sendall(_BUSY_RESPONSE)
+        except OSError:
+            pass
+        finally:
+            self.shutdown_request(request)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -220,11 +304,19 @@ class _Handler(BaseHTTPRequestHandler):
         if not session.check_session(self.headers.get("Cookie")):
             return self._refuse(401, api=is_api)
 
-        # (4) /api/*: the per-run anti-forgery token.
+        # (4) /api/*: the per-run anti-forgery token. This is what keeps a holder of
+        # the cookie alone out (another 127.0.0.1 port receives it, #383): the token
+        # is in no response a cookie can fetch. It also covers GET /api/*, which
+        # step 5 does not: a page on another origin cannot read the token, and
+        # cannot add the header without a CORS preflight, which Home refuses (405,
+        # no Access-Control-* header ever).
         if is_api and not session.check_token(self.headers.get("X-Remo-Home-Token")):
             return self._refuse(403, api=True)
 
-        # (5) State-changing requests: Home's own Origin.
+        # (5) State-changing requests: Home's own Origin, exactly - same ORIGIN, not
+        # same site: a page on another 127.0.0.1 port is same-site and is refused,
+        # since its browser sends its own Origin. A missing Sec-Fetch-Site passes
+        # only with Home's exact Origin (older browsers send no Fetch metadata).
         if method != "GET" and not session.check_origin(
             self.headers.get("Origin"), self.headers.get("Sec-Fetch-Site")
         ):
@@ -240,7 +332,7 @@ class _Handler(BaseHTTPRequestHandler):
         if poll is not None:
             return self._poll_launch(home, poll.group(1))
         if path == "/":
-            return self._page(home)
+            return self._page()
         if path in ASSETS:
             return self._asset(path)
         if path == "/api/inventory":
@@ -290,17 +382,19 @@ class _Handler(BaseHTTPRequestHandler):
         if sid is None:
             self.close_connection = True
             return self._sign_in_page(401)
+        # The token travels only here, in the fragment of the redirect (#383): the
+        # browser keeps a fragment to itself (never sent, logged or in a Referer),
+        # and this response is obtainable only with a fresh sign-in code.
         self.send_response(303)
         self._common_headers()
-        self.send_header("Location", "/")
+        self.send_header("Location", f"/#{TOKEN_FRAGMENT_KEY}={home.session.csrf_token}")
         self.send_header("Set-Cookie", home.session.cookie_header(sid))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _page(self, home: HomeServer) -> None:
-        html = _asset_bytes("index.html").decode("utf-8")
-        html = html.replace(_TOKEN_PLACEHOLDER, home.session.csrf_token)
-        self._send(200, html.encode("utf-8"), _HTML_TYPE)
+    def _page(self) -> None:
+        # The same bytes for every session: a cookie alone never yields the token (#383).
+        self._send(200, _asset_bytes("index.html"), _HTML_TYPE)
 
     def _asset(self, path: str) -> None:
         name, ctype = ASSETS[path]
@@ -432,6 +526,7 @@ class HomeServer:
         port: int | None = None,
         verbose: bool = False,
         stderr: TextIO | None = None,
+        max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS,
     ) -> None:
         if port is not None and not 1 <= port <= 65535:
             raise PreconditionError(f"--port {port}: a port is 1 to 65535")
@@ -440,7 +535,11 @@ class HomeServer:
         self._stderr = stderr
         self._lock = threading.Lock()
         try:
-            self._httpd = _Server((BIND_ADDRESS, 0 if port is None else port), _Handler)
+            self._httpd = _Server(
+                (BIND_ADDRESS, 0 if port is None else port),
+                _Handler,
+                max_concurrent=max_concurrent_requests,
+            )
         except OSError as exc:
             raise PreconditionError(
                 f"Port {port} cannot be used on {BIND_ADDRESS} ({exc.strerror or exc}). "

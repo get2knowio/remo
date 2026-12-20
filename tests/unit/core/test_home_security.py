@@ -226,3 +226,20 @@ def test_redact_hides_codes_secrets_and_the_token() -> None:
 def test_redact_also_applies_the_shared_sanitizer() -> None:
     out = redact("token ghp_abcdefghijklmnopqrstuvwxyz0123456789 leaked")
     assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in out
+
+
+def test_redact_hides_the_token_fragment_of_the_sign_in_redirect() -> None:
+    # #383: the token travels in "/#t=TOKEN"; even without the token at hand it is hidden.
+    out = redact("Location: /#t=AbC_def-123 sent")
+    assert "AbC_def-123" not in out and "t=[redacted]" in out
+
+
+def test_a_page_on_another_loopback_port_is_same_site_but_not_same_origin(
+    session: HomeSession,
+) -> None:
+    # Sites ignore the port, so a page on 127.0.0.1:<other> is "same-site" with Home.
+    # Its browser sends its own Origin; neither that nor "same-site" passes (#383).
+    sibling = "http://127.0.0.1:8080"
+    for site in (None, "same-site", "same-origin", "cross-site"):
+        assert not session.check_origin(sibling, site)
+    assert not session.check_origin(session.origin, "same-site")
