@@ -59,7 +59,7 @@ def world(monkeypatch, tmp_path, mocker, host_h, host_i):
 
     w.connect = mocker.patch("remo_cli.cli.shell.connect_to_host", side_effect=_attempt)
     w.autostart = mocker.patch(
-        "remo_cli.cli.shell.auto_start_host", side_effect=lambda h: h
+        "remo_cli.cli.preconnect.auto_start_host", side_effect=lambda h: h
     )
     w.get_hosts = mocker.patch(
         "remo_cli.core.known_hosts.get_known_hosts", side_effect=lambda *a, **k: list(w.hosts)
@@ -246,7 +246,7 @@ class TestRecordRefreshOnlyOnAttempt:
         mocker.patch("remo_cli.core.version.get_current_version", return_value="0.9.0")
         mocker.patch("remo_cli.core.ssh.probe_host_tools", return_value=_probe("0.8.0", None))
         mocker.patch(
-            "remo_cli.cli.shell._run_tools_upgrade", side_effect=OperationFailedError("boom")
+            "remo_cli.cli.preconnect.run_tools_upgrade", side_effect=OperationFailedError("boom")
         )
         mocker.patch("remo_cli.core.output.confirm", side_effect=[True, False])
         result = runner.invoke(resume, [])
@@ -561,7 +561,7 @@ def test_resume_path_names_local_setup_for_a_locally_managed_host(mocker, capsys
         return_value=_probe("2.0.0", None, HostInfo(host_kind="local")),
     )
     confirm = mocker.patch("remo_cli.core.output.confirm")
-    upgrade = mocker.patch("remo_cli.cli.shell._run_tools_upgrade")
+    upgrade = mocker.patch("remo_cli.cli.preconnect.run_tools_upgrade")
     connect = mocker.patch("remo_cli.core.ssh.shell_connect")
     connect_to_host(host, tunnels=[], no_open=False, no_update_check=False, auto_started=True)
     confirm.assert_not_called()

@@ -40,15 +40,15 @@ REVIEWED: dict[tuple[str, str], tuple[int, bool, str]] = {
         "remo projects move --yes; --json never reaches it",
     ),
     ("src/remo_cli/cli/projects.py", "backups_remove"): (1, True, "remo projects backups remove --yes"),
+    ("src/remo_cli/cli/preconnect.py", "check_host_tools"): (
+        3,
+        False,
+        "upgrade offers on connect (remo shell / remo resume); no --yes on shell",
+    ),
     ("src/remo_cli/cli/providers/factory.py", "_build_snapshot_group._build_mutating.run"): (
         1,
         True,
         "snapshot restore/delete --yes",
-    ),
-    ("src/remo_cli/cli/shell.py", "connect_to_host"): (
-        3,
-        False,
-        "upgrade offers on connect; no --yes on shell",
     ),
     ("src/remo_cli/core/lifecycle.py", "run_destroy"): (1, True, "destroy --yes"),
     ("src/remo_cli/core/reconcile.py", "gate_consent"): (

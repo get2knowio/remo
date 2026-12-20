@@ -14,7 +14,7 @@ slow path — SSH over SSM — setting up the connection alone can take longer.
 own :data:`CONNECT_TIMEOUT_S` budget, so the lookup that follows reuses it.
 
 No Click, no provider knowledge: the upgrade command a stale host needs is
-passed in by the caller (``cli/shell.upgrade_command_hint``).
+passed in by the caller (``cli/preconnect.upgrade_command_hint``).
 """
 
 from __future__ import annotations

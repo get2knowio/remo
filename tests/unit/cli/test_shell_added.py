@@ -67,7 +67,7 @@ def test_unconfigured_ssh_host_connects_without_prompting(runner, mocker) -> Non
     check = mocker.patch(
         "remo_cli.core.ssh.probe_host_tools", return_value=_probe(None, None)
     )
-    upgrade = mocker.patch("remo_cli.cli.shell._run_tools_upgrade")
+    upgrade = mocker.patch("remo_cli.cli.preconnect.run_tools_upgrade")
     connect = mocker.patch("remo_cli.core.ssh.shell_connect")
 
     result = runner.invoke(shell, ["mybox"], input="")
@@ -97,7 +97,7 @@ def test_stale_configured_ssh_host_is_offered_remo_configure(runner, mocker) -> 
     mocker.patch(
         "remo_cli.core.ssh.probe_host_tools", return_value=_probe("4.3.2", None)
     )
-    upgrade = mocker.patch("remo_cli.cli.shell._run_tools_upgrade")
+    upgrade = mocker.patch("remo_cli.cli.preconnect.run_tools_upgrade")
     connect = mocker.patch("remo_cli.core.ssh.shell_connect")
 
     result = runner.invoke(shell, ["mybox"], input="y\n")
@@ -122,7 +122,7 @@ def test_ssh_host_ahead_of_client_warns_like_any_other(runner, mocker) -> None:
     mocker.patch(
         "remo_cli.core.ssh.probe_host_tools", return_value=_probe("4.3.4", None)
     )
-    upgrade = mocker.patch("remo_cli.cli.shell._run_tools_upgrade")
+    upgrade = mocker.patch("remo_cli.cli.preconnect.run_tools_upgrade")
     connect = mocker.patch("remo_cli.core.ssh.shell_connect")
 
     result = runner.invoke(shell, ["mybox"])
@@ -164,7 +164,7 @@ def _wire(mocker, probe, version="2.2.0"):
     mocker.patch("remo_cli.core.ssh.run_pre_connect_hook", side_effect=lambda h: h)
     mocker.patch("remo_cli.core.version.get_current_version", return_value=version)
     mocker.patch("remo_cli.core.ssh.probe_host_tools", return_value=probe)
-    upgrade = mocker.patch("remo_cli.cli.shell._run_tools_upgrade")
+    upgrade = mocker.patch("remo_cli.cli.preconnect.run_tools_upgrade")
     confirm = mocker.patch("remo_cli.core.output.confirm", return_value=True)
     connect = mocker.patch("remo_cli.core.ssh.shell_connect")
     return upgrade, confirm, connect

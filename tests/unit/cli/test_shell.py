@@ -584,12 +584,12 @@ class TestBuildProjectLaunchRemoteCmd:
 
 
 class TestRunProviderUpgrade:
-    """Tests for _run_tools_upgrade(): registry-dispatched via
+    """Tests for run_tools_upgrade(): registry-dispatched via
     provider_registry + the Protocol's update_entry(entry) verb (018), plus the
     added-host path onto providers.added.configure() (#178)."""
 
     def test_builtin_provider_update(self, mocker):
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
 
         host = KnownHost(type="incus", name="nuc/devbox", host="1.2.3.4", user="remo")
         mock_update_entry = mocker.patch("remo_cli.providers.incus.update_entry")
@@ -599,7 +599,7 @@ class TestRunProviderUpgrade:
         mock_update_entry.assert_called_once_with(host)
 
     def test_plugin_provider_update(self, mocker):
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
 
         host = KnownHost(type="fixture", name="webserver", host="5.6.7.8", user="remo")
         mock_update_entry = mocker.patch("remo_fixture_provider.provider.update_entry")
@@ -609,7 +609,7 @@ class TestRunProviderUpgrade:
         mock_update_entry.assert_called_once_with(host)
 
     def test_incus_update(self, mocker):
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
 
         host = KnownHost(type="incus", name="myhost/devcontainer", host="192.168.1.50", user="remo")
         mock_update_entry = mocker.patch("remo_cli.providers.incus.update_entry")
@@ -619,7 +619,7 @@ class TestRunProviderUpgrade:
         mock_update_entry.assert_called_once_with(host)
 
     def test_proxmox_update(self, mocker):
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
 
         host = KnownHost(
             type="proxmox",
@@ -637,7 +637,7 @@ class TestRunProviderUpgrade:
         mock_update_entry.assert_called_once_with(host)
 
     def test_unknown_type_raises_precondition_error_naming_the_type(self):
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
         from remo_cli.core.errors import PreconditionError
 
         host = KnownHost(type="totally-unknown", name="foo", host="1.2.3.4", user="remo")
@@ -651,7 +651,7 @@ class TestRunProviderUpgrade:
         Pinned because get_provider("ssh") would raise: the dispatch has to
         branch before the registry lookup, not after it.
         """
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
 
         host = KnownHost(type="ssh", name="mybox", host="1.2.3.4", user="remo")
         configure = mocker.patch("remo_cli.providers.added.configure")
@@ -661,7 +661,7 @@ class TestRunProviderUpgrade:
         configure.assert_called_once_with(name="mybox", assume_yes=True)
 
     def test_added_ssh_host_configure_failure_propagates(self, mocker):
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
         from remo_cli.core.errors import OperationFailedError
 
         host = KnownHost(type="ssh", name="mybox", host="1.2.3.4", user="remo")
@@ -674,7 +674,7 @@ class TestRunProviderUpgrade:
             _run_tools_upgrade(host)
 
     def test_update_entry_failure_propagates_as_provider_error(self, mocker):
-        from remo_cli.cli.shell import _run_tools_upgrade
+        from remo_cli.cli.preconnect import run_tools_upgrade as _run_tools_upgrade
         from remo_cli.core.errors import OperationFailedError
 
         host = KnownHost(type="incus", name="nuc/devbox", host="1.2.3.4", user="remo")
@@ -972,7 +972,7 @@ class TestTabRecordedOnlyOnAttempt:
         mocker.patch("remo_cli.core.version.get_current_version", return_value="0.9.0")
         mocker.patch("remo_cli.core.ssh.probe_host_tools", return_value=_probe("0.8.0", None))
         mocker.patch(
-            "remo_cli.cli.shell._run_tools_upgrade", side_effect=OperationFailedError("boom")
+            "remo_cli.cli.preconnect.run_tools_upgrade", side_effect=OperationFailedError("boom")
         )
         # yes to the upgrade, no to "Connect anyway?"
         mocker.patch("remo_cli.core.output.confirm", side_effect=[True, False])
