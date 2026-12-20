@@ -471,8 +471,14 @@ conservative option consistent with the security requirements)
    entrypoint and the engine socket is never mounted.
 6. **No `--json` on `remo ide`**: it is a foreground command; its machine
    surface is the host protocol.
-7. **Known limitation**: a SIGKILL of the host supervisor leaves the editor
-   running until its idle timeout (#373).
+7. **A supervisor killed with SIGKILL** (#373): each supervisor starts a
+   watchdog in its own session that polls it every second; when the
+   supervisor has ended without its clean-up (its pid file still names it),
+   the watchdog, under the editor's lock, ends what it recorded in a
+   host-private tree file (the editor's tree on the host, or the fixed
+   in-container kill script through the runtime; the bridge; the sockets) and
+   runs the stop rule. Should the watchdog die too, the project's next `open`
+   or any `stop` does the same.
 8. **Pins**: the code-server digests are committed but not yet compared with
    the publisher's; the owner does that before merge ([evidence](evidence.md)).
 

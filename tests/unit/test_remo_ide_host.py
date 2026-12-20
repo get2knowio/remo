@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import re
 import socket
 import stat
@@ -1087,3 +1088,174 @@ def test_every_detached_start_closes_the_lock_descriptors() -> None:
     assert starts
     for line in starts:
         assert "8>&- 9>&-" in line, line
+
+
+# ------------------------------------------------------------------ a supervisor killed with SIGKILL (#373)
+
+
+def _supervisor(host: IdeHost, label: str) -> int:
+    return int((host.ide_state / "procs" / "editors" / label).read_text().split("\t")[0])
+
+
+def _tree(host: IdeHost, label: str) -> dict[str, int]:
+    out = {}
+    for line in (host.ide_state / "procs" / "editors" / f"{label}.tree").read_text().splitlines():
+        key, _, rest = line.partition("\t")
+        if key in ("editor", "bridge"):
+            out[key] = int(rest.split("\t")[0])
+    return out
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def _watchdog(host: IdeHost, label: str) -> int:
+    out = subprocess.run(
+        ["pgrep", "-f", f"{host.script} watch --label {label}"], capture_output=True, text=True
+    ).stdout.split()
+    assert len(out) == 1, out
+    return int(out[0])
+
+
+def _gone_within(seconds: float, *checks) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if all(not c() for c in checks):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_host_editor_ends_when_its_supervisor_is_killed_with_sigkill(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    assert _alive(editor)
+    sock = host.ide_state / "door" / "upstream" / f"{label}.sock"
+    pidfile = host.ide_state / "procs" / "editors" / label
+    os.kill(_supervisor(host, label), 9)
+    # Promptly, not at the 1800 s idle timeout.
+    assert _gone_within(10, lambda: _alive(editor), sock.exists, pidfile.exists)
+    assert not Path(f"{pidfile}.tree").exists()
+    log = (host.ide_state / "logs" / f"{label}.log").read_text()
+    assert "ended without its clean-up" in log
+    assert host.json(host.run("status", "--project", "alpha", "--json"))["editor"] is False
+
+
+def test_a_container_editor_ends_when_its_supervisor_is_killed_with_sigkill(
+    host: IdeHost,
+) -> None:
+    host.project("alpha", devcontainer=True)
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor_pid = host.ide_state / "run" / label / "editor.pid"
+    editor = int(editor_pid.read_text())
+    assert _alive(editor)
+    os.kill(_supervisor(host, label), 9)
+    # The editor's tree is ended by the fixed in-container script, through the runtime.
+    assert _gone_within(15, lambda: _alive(editor), editor_pid.exists)
+    assert 'for i in $ids; do kill -TERM "$i"' in host.log.read_text()
+    assert _gone_within(5, (host.ide_state / "procs" / "editors" / label).exists)
+
+
+def test_a_watchdog_lets_a_supervisor_that_ends_normally_clean_up_alone(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    watchdog = _watchdog(host, label)
+    host.json(host.run("stop", "--json"))
+    assert _gone_within(5, lambda: _alive(watchdog))
+    assert (
+        "ended without its clean-up" not in (host.ide_state / "logs" / f"{label}.log").read_text()
+    )
+
+
+@pytest.mark.parametrize("verb", ["open", "stop"])
+def test_an_orphan_whose_watchdog_died_too_is_ended_by_the_next_verb(
+    host: IdeHost, verb: str
+) -> None:
+    """Belt and braces: the supervisor and its watchdog both killed (say, by an
+    out-of-memory killer). The next `open` of the project or `stop` ends the
+    editor they left."""
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    watchdog = _watchdog(host, label)
+    os.kill(watchdog, 9)
+    os.kill(_supervisor(host, label), 9)
+    time.sleep(1.5)
+    assert _alive(editor)  # nobody reaped it yet
+    if verb == "open":
+        assert host.json(host.open("alpha"))["editors"] == 1
+        assert _tree(host, label)["editor"] != editor
+    else:
+        assert host.json(host.run("stop", "--json"))["editors_stopped"] == 0
+    assert _gone_within(5, lambda: _alive(editor))
+
+
+def test_a_supervisor_stop_had_to_kill_is_reaped(host: IdeHost) -> None:
+    """A supervisor that ignores TERM past the grace period is sent SIGKILL by
+    `forget`; its editor is ended all the same."""
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    sup = _supervisor(host, label)
+    os.kill(sup, signal.SIGSTOP)  # TERM stays pending; only KILL ends it
+    script = host.script.read_text().replace(
+        'while recorded_alive "$file" && [[ "$waited" -lt 150 ]]',
+        'while recorded_alive "$file" && [[ "$waited" -lt 1 ]]',
+    )
+    host.script.write_text(script)
+    r = host.run("forget", "--project", "alpha")
+    assert r.returncode == 0, r.stderr
+    assert _gone_within(10, lambda: _alive(editor), lambda: _alive(sup))
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["watch"],
+        ["watch", "--label", "nope", "--pid", "1"],
+        ["watch", "--label", "p0123456789ab", "--pid", "x"],
+        ["watch", "--label", "p0123456789ab", "--pid", "1", "--bogus"],
+    ],
+)
+def test_the_watchdog_refuses_bad_arguments(host: IdeHost, argv: list[str]) -> None:
+    assert host.run(*argv).returncode == 2
+
+
+def test_a_watchdog_for_a_supervisor_another_has_replaced_does_nothing(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    r = host.run("watch", "--label", label, "--pid", str(_dead_pid()), timeout=30)
+    assert r.returncode == 0
+    assert _alive(editor)
+
+
+def test_a_macos_bridge_ends_when_its_supervisor_is_killed_with_sigkill(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+    host.json(host.open("alpha", "--door", f"tcp:{host.free_port()}"))
+    label = _label(host, "alpha")
+    bridge = _tree(host, label)["bridge"]
+    sock = host.ide_state / "door" / "upstream" / f"{label}.sock"
+    assert _alive(bridge) and sock.is_socket()
+    os.kill(_supervisor(host, label), 9)
+    assert _gone_within(15, lambda: _alive(bridge), sock.exists)

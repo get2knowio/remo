@@ -29,6 +29,7 @@ unpacking and refuses a placeholder.
 | FR-031 mounts on every `up`, rebuild and launch | `tests/unit/test_ide_mounts_on_up.py`, `tests/unit/test_terminals_host_scripts.py` |
 | macOS relay | `tests/unit/test_ide_bridge.py` |
 | The launcher's locks are the kernel's (`flock`), released when a holder ends however it ends, so a live lock is never broken and none is inherited by the door, Caddy or a supervisor (#375) | `tests/unit/test_remo_ide_host.py` (`ide_lock` section) |
+| A supervisor killed with SIGKILL: its watchdog ends the host editor, the in-container editor and the macOS bridge within seconds; the next `open` or `stop` reaps an orphan whose watchdog died too; `forget` reaps a supervisor it had to kill (#373) | `tests/unit/test_remo_ide_host.py` (SIGKILL section) |
 | Workstation client (forward argv, probe, secret never printed) | `tests/unit/core/test_ide.py`, `tests/unit/providers/test_ide.py`, `tests/unit/cli/test_ide_cmd.py` |
 | Local prerequisite (`caddy >= 2.11`) | `tests/unit/providers/test_local.py` |
 

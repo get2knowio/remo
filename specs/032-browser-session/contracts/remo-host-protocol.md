@@ -45,7 +45,11 @@ secret. A second call starts nothing new (SC-008).
 
 Stops every editor (by the launcher's process group), the door and the
 helper; removes their sockets; runs the stop rule per project (FR-050).
-Terminals are untouched.
+Terminals are untouched. An editor whose launcher was killed with SIGKILL, and
+not yet ended by the launcher's watchdog, is ended too, from what the launcher
+recorded (#373); the next `open` of its project does the same before it starts
+a new editor. `watch --label LABEL --pid PID --start START` is internal (the
+launcher's watchdog) and is never advertised.
 
 ## `ide logout`
 
