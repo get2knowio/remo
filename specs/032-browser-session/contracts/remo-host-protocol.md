@@ -12,8 +12,8 @@ both artifacts, the door helper and python3 3.8 or later are installed;
 exit status per refusal: 10 no marker, 11 reference runtime, 12 image
 unsupported, 13 uid mismatch, 14 not installed, 15 recreate needed, 16 door in
 the other mode, 17 no engine. `--door tcp:PORT` selects the loopback door of a
-local host. `forget --project NAME` is internal to `projects delete` and is
-never advertised.)
+local host. `forget --project NAME` is internal to `projects delete` and `move retire`
+(spec 041) and is never advertised.)
 
 ## `ide status --project NAME --json`
 

@@ -26,6 +26,7 @@ unpacking and refuses a placeholder.
 | Role: pinned download, digest check, idempotence, remote unix-socket door, local loopback door without a Caddy download | `tests/ansible/test_ide_role.py`, `tests/unit/test_ide_pins.py`, `tests/unit/test_local_setup_playbook.py` |
 | Host launcher against a fake runtime and the real door helper | `tests/unit/test_remo_ide_host.py` (every skip and fail path: no marker, reference runtime, unsupported image, uid mismatch, not installed, recreate needed, other door mode, no engine) |
 | Protocol surface (`capabilities.ide`, `ide.*` operations, dispatch, `projects delete` clean-up) | `tests/unit/test_remo_host_ide_surface.py`, `tests/unit/models/test_capability.py` |
+| `projects move` retire clean-up (`remo-ide forget` on the source, marker kept in the backup; #371) | `tests/unit/test_host_move_verbs.py` |
 | FR-031 mounts on every `up`, rebuild and launch | `tests/unit/test_ide_mounts_on_up.py`, `tests/unit/test_terminals_host_scripts.py` |
 | macOS relay | `tests/unit/test_ide_bridge.py` |
 | Workstation client (forward argv, probe, secret never printed) | `tests/unit/core/test_ide.py`, `tests/unit/providers/test_ide.py`, `tests/unit/cli/test_ide_cmd.py` |

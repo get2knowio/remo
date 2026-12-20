@@ -1272,6 +1272,17 @@ cmd_projects_list() {
 # devcontainer containers (images stay — they are cache), then removes the
 # directory.
 # ---------------------------------------------------------------------------
+# The browser editor's per-project leftovers (spec 032) when NAME leaves this
+# host (`projects delete`, `move retire`): stop its editor, drop its door
+# registration and its run and data folders. Best effort; nothing to do where
+# remo-ide is not installed.
+remo_ide_forget() {
+    local bin
+    bin="$(dirname "${BASH_SOURCE[0]}")/remo-ide"
+    [[ -x "$bin" ]] || return 0
+    "$bin" forget --project "$1" >/dev/null 2>&1 || true
+}
+
 cmd_projects_delete() {
     local name="" json_given=false project_given=false
 
@@ -1311,11 +1322,7 @@ cmd_projects_delete() {
         remo_end_host_terminals "$name" "$dir"
     fi
 
-    # The browser editor's per-project leftovers (spec 032): stop the editor,
-    # drop its door registration and its run/data folders. Best effort.
-    if [[ -x "$(dirname "${BASH_SOURCE[0]}")/remo-ide" ]]; then
-        "$(dirname "${BASH_SOURCE[0]}")/remo-ide" forget --project "$name" >/dev/null 2>&1 || true
-    fi
+    remo_ide_forget "$name"
 
     if has_docker; then
         local container_ids
@@ -1976,7 +1983,9 @@ move_revoke_reference_trust() {
 # the checkout to <parent>/.remo-backup.NAME.ID (with --delete: to
 # <parent>/.remo-delete.NAME.ID, removed once the rest is done), records the
 # backup, drops NAME from the index, clears tab records and the incoming
-# record naming NAME, and revokes the path's reference approval.
+# record naming NAME, forgets NAME's browser-editor data (spec 032; the
+# .remo-ide marker stays in the backup), and revokes the path's reference
+# approval.
 #
 # The checkout leaves its path in one rename, so it is never half there. A
 # rerun after this move retired NAME (marker present, or the run was killed
@@ -2016,6 +2025,13 @@ move_retire_finish() {
     fi
     move_clear_tab_records "$name"
     rm -f -- "$MOVES_DIR/incoming/$name"
+    # The editor's host-side data for NAME goes, as on `projects delete`; the
+    # .remo-ide marker stays in the checkout, so a restored backup is still
+    # enabled and starts from fresh editor data. Only while NAME names no
+    # project here: a rerun must not take another project's editor data.
+    local named=0
+    move_project_row "$name" >/dev/null || named=$?
+    (( named == 3 )) && remo_ide_forget "$name"
     trust="$(move_revoke_reference_trust "$canonical")"
     if [[ -n "$orig" ]]; then
         trash="$(dirname "$orig")/.remo-delete.$name.$id"

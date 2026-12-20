@@ -445,8 +445,10 @@ check; `projects move` (041) retires a source folder with its own host verbs.
   start a stopped instance.
 - FR-002's upgrade offer reuses `_run_tools_upgrade`; the rest of `remo
   shell`'s pre-connect block is not literally shared (follow-up #372).
-- `projects delete` calls `remo-ide forget`; `projects move` retire does not
-  yet (follow-up #371).
+- `projects delete` calls `remo-ide forget`, and so does `projects move`'s
+  retire step (spec 041 R5; resolved 2026-12-20, #371). The `.remo-ide`
+  marker stays in the retired backup, so a restored backup is still enabled
+  and starts from fresh editor data.
 
 **Rulings** (questions the spec and contracts left open; each takes the most
 conservative option consistent with the security requirements)

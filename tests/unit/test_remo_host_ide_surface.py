@@ -101,7 +101,7 @@ def test_an_unknown_ide_verb_is_exit_4(tmp_path: Path) -> None:
 
 
 def test_forget_is_not_a_protocol_verb(tmp_path: Path) -> None:
-    # `forget` is remo-host's own internal call from `projects delete`, never offered.
+    # `forget` is remo-host's own internal call (`projects delete`, `move retire`), never offered.
     result = _run_remo_host(_host(tmp_path, with_ide_parts=True), tmp_path, "ide", "forget")
     assert result.returncode == 4
     assert not (tmp_path / "ide.calls").exists()
