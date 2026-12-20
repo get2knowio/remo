@@ -133,10 +133,12 @@ def _host_upgrade_step(host: KnownHost) -> str:
     return "remo local setup" if _is_local(host) else upgrade_command_for(host)
 
 
-def start_next_step(host: KnownHost) -> str:
+def start_next_step(host: KnownHost) -> str | None:
     """The CLI step that starts a stopped host: ``remo TYPE start NAME`` when the
-    provider declares such a command, else ``remo shell NAME`` (whose pre-connect
-    step starts it). Home itself never runs either without the person's consent."""
+    provider declares such a command, else ``remo shell NAME`` when its
+    pre-connect step starts it, else ``None``: the provider reports a stopped
+    host (``state_hook``) but remo has no step that starts one (#378). Home
+    itself never runs any of these without the person's consent."""
     from remo_cli.core.provider_registry import get_descriptor, is_provider_type
 
     if is_provider_type(host.type):
@@ -145,6 +147,8 @@ def start_next_step(host: KnownHost) -> str:
             spec.name == "start" for spec in (*descriptor.extra_commands, *descriptor.host_commands)
         ):
             return f"remo {host.type} start {host.name}"
+        if not descriptor.connection.pre_connect_hook:
+            return None
     return f"remo shell {host.name}"
 
 
@@ -178,7 +182,15 @@ def derive_action(
     if host.state == inv.STOPPED and host.startable:
         return "start-and-open", None, None
     if host.state == inv.STOPPED:
-        return "blocked", "The instance is stopped.", start_next_step(known)
+        step = start_next_step(known)
+        if step is None:
+            return (
+                "blocked",
+                "The instance is stopped, and remo has no command that starts this kind "
+                "of host. Start it with the provider's own tools, then refresh.",
+                None,
+            )
+        return "blocked", "The instance is stopped.", step
     if host.state in (inv.UNREACHABLE, inv.NOT_PROBED):
         why = host.error or "The host was not asked."
         return "blocked", f"The host is not reachable ({why}).", f"remo doctor {name}"

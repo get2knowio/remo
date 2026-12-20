@@ -82,6 +82,49 @@ def _query_hetzner_server_ip(server_name: str) -> str:
     return ""
 
 
+#: Read timeout of the read-only state query (spec 042 FR-010b): one short
+#: attempt that fits inside a host's discovery budget.
+_STATE_QUERY_TIMEOUT_S = 3
+
+#: Hetzner server statuses that mean the server is up or on its way up.
+_RUNNING_STATUSES = frozenset({"running", "initializing", "starting"})
+#: Hetzner server statuses that mean the server is powered off or going there.
+_STOPPED_STATUSES = frozenset({"off", "stopping"})
+
+
+def server_state(host: KnownHost) -> str:
+    """Report ``running``, ``stopped`` or ``unknown`` for a Hetzner host, read-only.
+
+    The descriptor's ``ConnectionSpec.state_hook`` (``remo home`` discovery,
+    spec 042). One ``GET /servers?name=`` with a short timeout: it never
+    powers a server on or off, never modifies it and never prompts.
+    ``running``/``initializing``/``starting`` map to ``running``,
+    ``off``/``stopping`` to ``stopped``; anything else (a missing
+    ``HETZNER_API_TOKEN``, an API or transport error, no such server, any
+    other status) is ``unknown``.
+    """
+    if host.type != "hetzner" or not host.name:
+        return "unknown"
+    qs = urllib.parse.urlencode({"name": host.name})
+    try:
+        data = _hetzner_api("GET", f"/servers?{qs}", timeout=_STATE_QUERY_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - any failure is "unknown", never an error
+        return "unknown"
+    servers = data.get("servers") if isinstance(data, dict) else None
+    if not isinstance(servers, list):
+        return "unknown"
+    for server in servers:
+        if not isinstance(server, dict) or server.get("name") != host.name:
+            continue
+        status = server.get("status")
+        if status in _RUNNING_STATUSES:
+            return "running"
+        if status in _STOPPED_STATUSES:
+            return "stopped"
+        return "unknown"
+    return "unknown"
+
+
 def _lookup_hetzner_host(server_name: str) -> str:
     """Return the registered host (IP) for *server_name*, or empty string."""
     for entry in get_known_hosts(type_filter="hetzner"):

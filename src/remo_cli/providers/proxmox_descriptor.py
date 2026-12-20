@@ -80,7 +80,11 @@ DESCRIPTOR = ProviderDescriptor(
     # reads it through this declaration and the next write emits `host_user`.
     registry_legacy_keys=(("node_user", "region"),),
     sync_scope_description="proxmox node {host} (this node only)",
-    connection=ConnectionSpec(),
+    # Read-only container-state query for `remo home` (spec 042), so a stopped
+    # container shows as stopped rather than unreachable. No pre_connect_hook:
+    # remo never starts a container on connect, so Home never offers "Start
+    # and open" for this type.
+    connection=ConnectionSpec(state_hook="remo_cli.providers.proxmox.instance_state"),
     implementation="remo_cli.providers.proxmox",
     sdk_extra=None,
     create_options=(

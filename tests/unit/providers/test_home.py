@@ -238,6 +238,8 @@ def test_unknown_fields_never_block() -> None:
 
 
 def test_start_next_step_uses_the_providers_start_command_else_remo_shell() -> None:
+    import dataclasses
+
     from remo_cli.core.provider_registry import (
         CommandSpec,
         ConnectionSpec,
@@ -265,10 +267,18 @@ def test_start_next_step_uses_the_providers_start_command_else_remo_shell() -> N
             home_mod.start_next_step(KnownHost("withstart042", "vm1", "h", "u"))
             == "remo withstart042 start vm1"
         )
-    with temporary_registration(descriptor("nostart042", ())):
-        assert (
-            home_mod.start_next_step(KnownHost("nostart042", "vm1", "h", "u")) == "remo shell vm1"
+    with temporary_registration(
+        dataclasses.replace(
+            descriptor("hookstart042", ()), connection=ConnectionSpec(pre_connect_hook="x.start")
         )
+    ):
+        assert (
+            home_mod.start_next_step(KnownHost("hookstart042", "vm1", "h", "u"))
+            == "remo shell vm1"
+        )
+    # No start command and no pre-connect step: remo cannot start it (#378).
+    with temporary_registration(descriptor("nostart042", ())):
+        assert home_mod.start_next_step(KnownHost("nostart042", "vm1", "h", "u")) is None
     assert home_mod.start_next_step(BOX) == "remo shell box"
 
 
@@ -1049,6 +1059,47 @@ def test_the_declined_step_is_remo_type_start_when_the_provider_declares_it(
     with startable_provider("withstart042", cost_notice=None, start_command=True):
         e = stopped_env(monkeypatch, "withstart042", billable=False, startable=False)
         assert e.rows()[("vm1", "api")]["next_step"] == "remo withstart042 start vm1"
+
+
+def state_only_provider(name: str):  # noqa: ANN201
+    """A provider that reports a stopped host but cannot start one (#378)."""
+    from remo_cli.core.provider_registry import (
+        ConnectionSpec,
+        NameFormat,
+        ProviderDescriptor,
+        temporary_registration,
+    )
+
+    return temporary_registration(
+        ProviderDescriptor(
+            type_name=name,
+            display_name=name,
+            default_instance_name="",
+            name_format=NameFormat.FLAT,
+            registry_fields=(),
+            connection=ConnectionSpec(state_hook="x.state"),
+            implementation="remo_cli.providers._nonexistent",
+            cost_notice="bills while it exists",
+        )
+    )
+
+
+def test_a_stopped_host_of_a_state_only_provider_is_stopped_without_start_or_a_false_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with state_only_provider("stateonly042"):
+        e = stopped_env(monkeypatch, "stateonly042", billable=True, startable=False)
+        row = e.rows()[("vm1", "api")]
+        assert row["action"] == "blocked"
+        assert "stopped" in row["reason"] and "provider's own tools" in row["reason"]
+        # `remo shell` would not start it: no step is named rather than a wrong one.
+        assert row["next_step"] is None
+        host = next(h for h in settled(e.svc)["hosts"] if h["name"] == "vm1")
+        assert host["state"] == "stopped" and host["next_step"] is None
+        for action in ("start-and-open", "open"):
+            message, step = refused(e.run(row["target"], action, True))
+            assert "stopped" in message and step is None
+        assert e.hook_calls == [] and e.open_calls == [] and e.order == []
 
 
 def test_a_start_the_provider_refuses_is_a_refused_job(monkeypatch: pytest.MonkeyPatch) -> None:

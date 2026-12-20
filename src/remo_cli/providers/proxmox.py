@@ -121,6 +121,65 @@ def _run_on_node(
 
 
 # ---------------------------------------------------------------------------
+# Read-only state query (spec 042 `remo home`)
+# ---------------------------------------------------------------------------
+
+#: SSH connect timeout of the read-only state query (spec 042 FR-010b).
+_STATE_CONNECT_TIMEOUT_S = 3
+#: Wall-clock bound on the whole query, local or over SSH: one short attempt.
+_STATE_QUERY_TIMEOUT_S = 5
+
+
+def instance_state(host: KnownHost) -> str:
+    """Report ``running``, ``stopped`` or ``unknown`` for a Proxmox container, read-only.
+
+    The descriptor's ``ConnectionSpec.state_hook`` (``remo home`` discovery).
+    Runs one ``pct status VMID`` on the node (locally for ``localhost``, else
+    over non-interactive SSH: ``BatchMode=yes``, a short connect timeout, no
+    stdin). It never starts, stops or modifies a container and never prompts.
+    ``status: running`` maps to ``running``, ``status: stopped`` to
+    ``stopped``; anything else (no recorded VMID, an unreachable node, a
+    timeout, any other output) is ``unknown``.
+    """
+    if host.type != "proxmox" or "/" not in host.name:
+        return "unknown"
+    node = host.name.split("/", maxsplit=1)[0]
+    vmid = host.instance_id
+    if not node or not vmid or not vmid.isdigit():
+        return "unknown"
+    if node == "localhost":
+        argv = ["pct", "status", vmid]
+    else:
+        user = host.region  # the node's SSH user (registry_fields)
+        argv = [
+            "ssh",
+            "-o", "BatchMode=yes",
+            "-o", f"ConnectTimeout={_STATE_CONNECT_TIMEOUT_S}",
+            _ssh_target(node, user),
+            f"pct status {shlex.quote(vmid)}",
+        ]
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_STATE_QUERY_TIMEOUT_S,
+        )
+    except Exception:  # noqa: BLE001 - any failure is "unknown", never an error
+        return "unknown"
+    if result.returncode != 0:
+        return "unknown"
+    parts = result.stdout.strip().split()
+    if len(parts) == 2 and parts[0] == "status:":
+        if parts[1] == "running":
+            return "running"
+        if parts[1] == "stopped":
+            return "stopped"
+    return "unknown"
+
+
+# ---------------------------------------------------------------------------
 # Managed marker (feature 013-managed-instance-tags)
 # ---------------------------------------------------------------------------
 

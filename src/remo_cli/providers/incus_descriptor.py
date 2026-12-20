@@ -58,7 +58,11 @@ DESCRIPTOR = ProviderDescriptor(
     name_format=NameFormat.HOST_SCOPED,
     registry_fields=(("instance_id", "host_user"),),
     sync_scope_description="incus host {host} (default project)",
-    connection=ConnectionSpec(),
+    # Read-only container-state query for `remo home` (spec 042), so a stopped
+    # container shows as stopped rather than unreachable. No pre_connect_hook:
+    # remo never starts a container on connect, so Home never offers "Start
+    # and open" for this type.
+    connection=ConnectionSpec(state_hook="remo_cli.providers.incus.instance_state"),
     implementation="remo_cli.providers.incus",
     sdk_extra=None,
     create_options=(
