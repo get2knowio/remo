@@ -71,7 +71,7 @@ Home explains and names the command:
 | The host key is unknown or changed | `remo shell HOST` |
 | SSH authentication failed, the host is unreachable, or its name does not resolve | the check the message names |
 | The workspace is not approved for the reference CLI | [workspace trust](workspace-trust.md) |
-| The host is stopped and its provider cannot start it | `remo TYPE start HOST` when the provider has one, else `remo shell HOST` |
+| The host is stopped and its provider cannot start it | `remo TYPE start HOST` when the provider has one, else `remo shell HOST` when connecting starts it; otherwise none: start it with the provider's own tools, then refresh |
 | The project moved or the registry changed since the list was drawn | Refresh the list |
 
 ## Shutdown

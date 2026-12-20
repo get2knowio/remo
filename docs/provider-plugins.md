@@ -154,6 +154,31 @@ connection=ConnectionSpec(
   The EC2 plugin's `instance_state` is the worked example (`describe_instances`
   only).
 
+  Keep the query bounded: one short attempt (a few seconds of connect and read
+  timeout, no retries), no stdin, and for SSH `-o BatchMode=yes` so a missing
+  key or an unknown host key fails instead of prompting. Map only states you
+  are sure of; everything else is `"unknown"`.
+
+  A provider may declare `state_hook` without `pre_connect_hook`. Home then
+  shows a stopped host as stopped, not unreachable, never offers "Start and
+  open", and names `remo TYPE start HOST` only when the provider has a `start`
+  command; with neither, it names no command and says to start the host with
+  the provider's own tools. Do not add a `pre_connect_hook` just to get the
+  button: that makes `remo shell` start the host too.
+
+  What each first-party provider does:
+
+  | Provider | `state_hook` | Query | `pre_connect_hook` (Home offers "Start and open") |
+  |---|---|---|---|
+  | EC2 | `remo_provider_ec2.provider.instance_state` | `describe_instances` | yes |
+  | Hetzner | `remo_provider_hetzner.provider.server_state` | `GET /servers?name=` (needs `HETZNER_API_TOKEN`; without it, `unknown`) | no |
+  | Incus | `remo_cli.providers.incus.instance_state` | `incus list NAME --format=json` on the Incus host | no |
+  | Proxmox | `remo_cli.providers.proxmox.instance_state` | `pct status VMID` on the node (needs the VMID in the registry) | no |
+
+  Incus and Proxmox ask the hypervisor host, not the container, so they answer
+  only when that host is reachable without a prompt; otherwise the container
+  stays "unreachable".
+
 These hooks are SSH-shaped. A provider whose instances are not reachable over SSH at
 all has no seam yet (#223).
 
