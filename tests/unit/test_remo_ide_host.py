@@ -927,3 +927,163 @@ def test_the_in_container_scripts_are_fixed_and_take_values_as_arguments() -> No
         )
         for forbidden in ("$OPEN_", "$L_", "$name", "$REMO_IDE"):
             assert forbidden not in m.group(1), (name, forbidden)
+
+
+# ------------------------------------------------------------------ ide_lock (#375)
+
+
+def _lock_script(body: str) -> str:
+    """The launcher's own ide_lock/ide_unlock, followed by BODY."""
+    code = _render("remo-ide.sh.j2")
+    funcs = code[code.index("ide_lock() {") : code.index("has_devcontainer() {")]
+    return funcs + "\n" + body
+
+
+def _run_lock(
+    host: IdeHost, body: str, *args: str, timeout: float = 30
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [BASH or "bash", "-c", _lock_script(body), "lock", *args],
+        capture_output=True,
+        text=True,
+        env=host.env(),
+        timeout=timeout,
+    )
+
+
+def _held(path: Path) -> bool:
+    """True while some process holds the lock on PATH."""
+    import fcntl
+
+    with path.open("a") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return False
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+@pytest.mark.parametrize("left", ["dead-pid-record", "empty-and-old", "garbage"])
+def test_a_live_lock_is_never_broken_whatever_its_file_says(
+    host: IdeHost, tmp_path: Path, left: str
+) -> None:
+    """The exact state #375 broke: the lock was re-taken by a live holder whose
+    lock still looks stale (the dead holder's pid in it, or no pid and old). A
+    waiter must wait for it, never take it from under the holder."""
+    lock = tmp_path / "x.flock"
+    holder = _run_lock_holder(host, lock)
+    try:
+        if left == "dead-pid-record":
+            lock.write_text(f"{_dead_pid()}\t1\n")
+        elif left == "garbage":
+            lock.write_text("not a pid\n")
+        old = time.time() - 7200
+        os.utime(lock, (old, old))
+        r = _run_lock(host, 'ide_lock "$1" 1 9 || exit 7; echo took', str(lock))
+        assert r.returncode == 7, r.stdout + r.stderr
+        assert "took" not in r.stdout
+        assert holder.poll() is None and _held(lock)
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def _run_lock_holder(host: IdeHost, lock: Path) -> subprocess.Popen[str]:
+    """A launcher that took LOCK and then hangs (as an `open` waiting on its editor)."""
+    proc = subprocess.Popen(
+        [
+            BASH or "bash",
+            "-c",
+            _lock_script('ide_lock "$1" 5 9 || exit 7; echo held; exec sleep 300'),
+            "lock",
+            str(lock),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        env=host.env(),
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_a_holder_killed_with_sigkill_releases_its_lock_at_once(
+    host: IdeHost, tmp_path: Path
+) -> None:
+    lock = tmp_path / "x.flock"
+    holder = _run_lock_holder(host, lock)
+    holder.kill()
+    holder.wait()
+    started = time.monotonic()
+    r = _run_lock(host, 'ide_lock "$1" 5 9 || exit 7; echo took', str(lock))
+    assert r.returncode == 0 and r.stdout.strip() == "took"
+    assert time.monotonic() - started < 3  # no minute-long stale-holder wait
+
+
+def test_waiters_on_a_lock_whose_holder_died_take_it_one_at_a_time(
+    host: IdeHost, tmp_path: Path
+) -> None:
+    """The race itself: several waiters find the holder gone at the same moment.
+    Exactly one holds the lock at any time; each in turn takes it."""
+    lock = tmp_path / "x.flock"
+    log = tmp_path / "log"
+    holder = _run_lock_holder(host, lock)
+    body = (
+        'ide_lock "$1" 20 9 || exit 7\n'
+        'echo "in $2" >>"$3"; sleep 0.3; echo "out $2" >>"$3"\n'
+        "ide_unlock 9\n"
+    )
+    waiters = [
+        subprocess.Popen(
+            [BASH or "bash", "-c", _lock_script(body), "lock", str(lock), str(i), str(log)],
+            env=host.env(),
+        )
+        for i in range(6)
+    ]
+    time.sleep(0.5)  # every waiter is polling the lock now
+    assert not log.exists()
+    holder.kill()
+    holder.wait()
+    assert [w.wait(timeout=30) for w in waiters] == [0] * 6
+    lines = log.read_text().splitlines()
+    assert len(lines) == 12
+    for i in range(0, 12, 2):
+        assert lines[i].startswith("in ") and lines[i + 1] == "out " + lines[i][3:], lines
+
+
+def test_an_unknown_lock_descriptor_is_refused(host: IdeHost, tmp_path: Path) -> None:
+    r = _run_lock(host, 'ide_lock "$1" 1 5 || exit 7; echo took', str(tmp_path / "x.flock"))
+    assert r.returncode == 7
+
+
+def test_a_lock_file_that_cannot_be_opened_fails_the_take(host: IdeHost, tmp_path: Path) -> None:
+    r = _run_lock(
+        host, 'ide_lock "$1" 1 9 || exit 7; echo took', str(tmp_path / "nope" / "x.flock")
+    )
+    assert r.returncode == 7
+
+
+def test_no_process_open_starts_holds_its_locks(host: IdeHost) -> None:
+    """The door helper, Caddy and the editor's supervisor run on after `open`
+    exits; none of them may keep the lock `open` held while starting them."""
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    procs = host.ide_state / "procs"
+    assert host.procs()  # the supervisor, the helper and Caddy run on
+    assert not _held(procs / "door.flock")
+    assert not _held(procs / "editors" / f"{_label(host, 'alpha')}.flock")
+
+
+def test_every_detached_start_closes_the_lock_descriptors() -> None:
+    code = _code()
+    starts = [ln for ln in code.splitlines() if "remo_detach " in ln and ln.rstrip().endswith("&")]
+    assert starts
+    for line in starts:
+        assert "8>&- 9>&-" in line, line

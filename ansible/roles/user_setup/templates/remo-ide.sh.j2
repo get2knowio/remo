@@ -114,38 +114,51 @@ wait_for() {
     done
 }
 
-# Take the lock folder $1, waiting up to $2 seconds. A lock whose holder has
-# ended (its recorded pid and start time), or whose holder never wrote its pid
-# within a minute, is broken. Held locks are released by open_cleanup.
-OPEN_LOCKS=()
+# Take the lock FILE on file descriptor FD, waiting up to SECS seconds:
+#   ide_lock FILE SECS FD      FD is 8 for the door's lock, 9 for an editor's
+# The lock is the kernel's (flock on the open file), so it is released the
+# moment its holder ends, however it ends, SIGKILL included: there is no stale
+# holder to judge and so no lock to break. (A lock folder with a pid in it,
+# broken when its holder looked gone, let two waiters both judge it stale and
+# the second break the lock the first had just taken: #375.) Only the fds 8
+# and 9 are used, so every detached start can close both and no long-lived
+# child ever holds a lock its parent took. The file itself stays: removing it
+# would let a waiter that opened the old file and a newcomer that created a new
+# one both hold "the" lock.
 ide_lock() {
-    local dir="$1" n=0 tries=$(($2 * 10)) stale
-    while ! mkdir "$dir" 2>/dev/null; do
-        stale=false
-        if [[ -f "$dir/pid" ]]; then
-            recorded_alive "$dir/pid" || stale=true
-        elif [[ -n "$(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then
-            stale=true
-        fi
-        if $stale; then
-            mv "$dir" "$dir.stale.$$" 2>/dev/null && rm -rf "$dir.stale.$$"
-            continue
-        fi
-        n=$((n + 1))
-        [[ "$n" -lt "$tries" ]] || return 1
-        sleep 0.1
-    done
-    record_pid "$$" "$dir/pid"
-    OPEN_LOCKS+=("$dir")
+    local file="$1" secs="$2" fd="$3"
+    case "$fd" in
+        8) exec 8>>"$file" ;;
+        9) exec 9>>"$file" ;;
+        *) return 1 ;;
+    esac || return 1
+    if python3 - "$fd" "$secs" <<'PY'
+import fcntl, sys, time
+fd, deadline = int(sys.argv[1]), time.monotonic() + float(sys.argv[2])
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        pass
+    if time.monotonic() >= deadline:
+        sys.exit(1)
+    time.sleep(0.1)
+PY
+    then
+        return 0
+    fi
+    ide_unlock "$fd"
+    return 1
 }
 
-# Release a lock this process took (and forget it, so open_cleanup never
-# removes a lock another process has taken since).
+# Release a lock this process took: closing the only fd on the open file
+# releases it.
 ide_unlock() {
-    local kept=() lock
-    for lock in "${OPEN_LOCKS[@]}"; do [[ "$lock" == "$1" ]] || kept+=("$lock"); done
-    OPEN_LOCKS=("${kept[@]}")
-    rm -rf "$1"
+    case "$1" in
+        8) exec 8>&- ;;
+        9) exec 9>&- ;;
+    esac
 }
 
 has_devcontainer() {
@@ -340,7 +353,7 @@ stored_mode() {
 
 start_helper() {
     door_up && return 0
-    remo_detach python3 "$IDE_DOOR" --state "$DOOR_DIR" serve >>"$LOG_DIR/door.log" 2>&1 </dev/null &
+    remo_detach python3 "$IDE_DOOR" --state "$DOOR_DIR" serve >>"$LOG_DIR/door.log" 2>&1 </dev/null 8>&- 9>&- &
     record_pid "$!" "$PROCS_DIR/door.pid"
     wait_for 15 door_up || fail 5 "the editor's door helper did not start (see $LOG_DIR/door.log)"
 }
@@ -373,7 +386,7 @@ start_caddy() {
     fi
     remo_ide_private_dir "$IDE_STATE/caddy" || exit 5
     remo_detach env XDG_DATA_HOME="$IDE_STATE/caddy" XDG_CONFIG_HOME="$IDE_STATE/caddy" \
-        "$caddy" run --config "$config" --adapter caddyfile >>"$LOG_DIR/caddy.log" 2>&1 </dev/null &
+        "$caddy" run --config "$config" --adapter caddyfile >>"$LOG_DIR/caddy.log" 2>&1 </dev/null 8>&- 9>&- &
     record_pid "$!" "$PROCS_DIR/caddy.pid"
     printf '%s\n' "$mode${port:+:$port}" >"$PROCS_DIR/door.mode"
     wait_for 15 caddy_serving "$mode" "$port" || fail 5 "Caddy did not start the editor's door (see $LOG_DIR/caddy.log)"
@@ -484,10 +497,9 @@ OPEN_STARTED=false
 # when it fails after bringing the container up, run the stop rule, so a
 # container remo started only for an editor that never served does not run on.
 open_cleanup() {
-    local rc=$? lock
+    local rc=$?
     trap - EXIT
-    for lock in "${OPEN_LOCKS[@]}"; do rm -rf "$lock"; done
-    OPEN_LOCKS=()
+    # Its locks are released with its fds when it exits.
     [[ -n "${REMO_SESS_DIR:-}" ]] && remo_sess_cleanup
     if [[ "$rc" -ne 0 && "$OPEN_STARTED" == true ]]; then
         remo_stop_rule_check "$OPEN_DIR" "$DEVCONTAINER_BIN" "$OPEN_NAME" >/dev/null 2>&1 || true
@@ -626,18 +638,18 @@ cmd_open() {
     # editor: two at once would start two Caddies (the second removing the
     # first's socket, leaving it running where --stop never finds it) or two
     # supervisors for one editor.
-    ide_lock "$PROCS_DIR/door.lock" 60 || fail 5 "another remo ide is starting the editor's door; try again"
+    ide_lock "$PROCS_DIR/door.flock" 60 8 || fail 5 "another remo ide is starting the editor's door; try again"
     start_helper
     start_caddy "$DOOR_MODE" "$DOOR_PORT"
-    ide_unlock "$PROCS_DIR/door.lock"
+    ide_unlock 8
     door_cmd register --project "$name" --dir "$OPEN_DIR" >/dev/null || fail 5 "could not register the project with the door"
 
     local epid="$PROCS_DIR/editors/$OPEN_LABEL"
-    ide_lock "$epid.lock" 120 || fail 5 "another remo ide is starting this project's editor; try again"
+    ide_lock "$epid.flock" 120 9 || fail 5 "another remo ide is starting this project's editor; try again"
     if ! recorded_alive "$epid"; then
         rm -f "$epid" "$epid.ready" "$epid.failed"
         remo_detach "$SELF" launch --project "$name" --dir "$OPEN_DIR" --label "$OPEN_LABEL" \
-            --container "$OPEN_DC" --door "$DOOR_MODE" >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1 </dev/null &
+            --container "$OPEN_DC" --door "$DOOR_MODE" >>"$LOG_DIR/$OPEN_LABEL.log" 2>&1 </dev/null 8>&- 9>&- &
         local spawned=$!
         # Wait for the supervisor to say the editor is serving or has failed.
         local waited=0
@@ -655,7 +667,7 @@ cmd_open() {
             fail 5 "the editor failed to start: ${why:-unknown reason} (see $LOG_DIR/$OPEN_LABEL.log)"
         fi
     fi
-    ide_unlock "$epid.lock"
+    ide_unlock 9
 
     local host_id secret="" reply
     host_id="$(door_cmd host-id 2>/dev/null)" || fail 5 "the door has no host id"
