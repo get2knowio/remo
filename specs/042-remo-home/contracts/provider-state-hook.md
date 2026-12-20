@@ -13,7 +13,7 @@ ConnectionSpec(
 - MAY raise any exception; the caller treats it as `"unknown"`.
 - Called by discovery only for a host that did not answer its probe, within the host's remaining budget (abandoned at the deadline like the probe itself).
 - `PROVIDER_API_VERSION` stays `1`. A plugin that wants to load on an older core sets it with `dataclasses.replace` only when `"state_hook" in ConnectionSpec.__dataclass_fields__` (same pattern as `cost_notice`).
-- A host is offered "Start and open" only when its provider declares both `state_hook` and `pre_connect_hook`; starting goes through `pre_connect_hook` after the person's consent (billable providers: the page shows `cost_notice` first).
+- A host is offered "Start and open" only when its provider declares both `state_hook` and `pre_connect_hook`; starting goes through `pre_connect_hook` after the person's consent (billable providers: the page shows `cost_notice` first). Billable, startable and consent required are decided in one place, `core/start_consent`, which `remo shell`/`remo ide` auto-start use too (#379).
 - A provider MAY declare `state_hook` without `pre_connect_hook` (#378). Its stopped host is shown as stopped, never offered "Start and open"; the next step is `remo TYPE start NAME` when the provider has a `start` command, `remo shell NAME` when it has a `pre_connect_hook`, else none (the reason says to start it with the provider's own tools).
 - Bounded: one short attempt (connect/read timeouts of a few seconds, no retries); an SSH-based query uses `BatchMode=yes` and no stdin so it cannot prompt.
 - First-party implementations:

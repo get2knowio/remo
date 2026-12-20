@@ -287,21 +287,18 @@ def _transport(host: KnownHost) -> str:
 
 
 def _billable(host: KnownHost) -> bool:
-    from remo_cli.core.provider_registry import get_descriptor, is_provider_type
+    """The provider declares a cost notice (the shared start decision, #379)."""
+    from remo_cli.core.start_consent import start_decision
 
-    if not is_provider_type(host.type):
-        return False
-    return bool(get_descriptor(host.type).cost_notice)
+    return start_decision(host, confirmed=True).billable
 
 
 def _startable(host: KnownHost) -> bool:
-    """The provider declares both the read-only state query and the start step."""
-    from remo_cli.core.provider_registry import get_descriptor, is_provider_type
+    """The provider declares both the read-only state query and the start step
+    (the shared start decision, #379)."""
+    from remo_cli.core.start_consent import start_decision
 
-    if not is_provider_type(host.type):
-        return False
-    connection = get_descriptor(host.type).connection
-    return bool(getattr(connection, "state_hook", None) and connection.pre_connect_hook)
+    return start_decision(host, confirmed=True).startable
 
 
 class _NoAnswer(Exception):

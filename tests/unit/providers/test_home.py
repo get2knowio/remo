@@ -1005,6 +1005,11 @@ def test_starting_a_stopped_billable_host_needs_consent_and_starts_nothing_witho
         with pytest.raises(ConsentRequiredError) as raised:
             e.svc.launch(row["target"], "start-and-open", False)
         assert raised.value.cost_notice == "Running instances bill per hour."
+        # The shared gate's words (#379), the same ones every surface uses.
+        from remo_cli.core.start_consent import consent_message
+        from remo_cli.providers.home import CONFIRM_IN_PAGE
+
+        assert str(raised.value) == consent_message("vm1", CONFIRM_IN_PAGE)
         assert e.hook_calls == [] and e.open_calls == [] and e.order == []
 
 
