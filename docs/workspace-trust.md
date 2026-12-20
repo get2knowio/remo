@@ -56,6 +56,10 @@ path for a different checkout. Keep the file under the host account's control.
 The approval covers future starts using the configuration at that path, so
 review changes to its hooks and build inputs as they arrive.
 
+[`remo home`](home.md) never approves a workspace. When the reference runtime
+refuses an untrusted one, Home reports the refusal and points here; the approval
+stays a step you take on the host.
+
 On older hosts, first update the Remo host scripts using the normal provider
 upgrade or `remo local setup`. The check applies when Remo invokes the runtime.
 Manually invoking a runtime follows that runtime's own policy.

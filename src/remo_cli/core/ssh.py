@@ -78,6 +78,27 @@ def run_pre_connect_hook(host: KnownHost) -> KnownHost:
     return hook(host) if hook is not None else host
 
 
+#: The values a ``ConnectionSpec.state_hook`` may report (spec 042).
+HOST_STATE_VALUES = ("running", "stopped", "unknown")
+
+
+def run_state_hook(host: KnownHost) -> str:
+    """Ask *host*'s provider whether its instance is stopped (spec 042).
+
+    Returns ``"running"``, ``"stopped"`` or ``"unknown"``. Read-only: the hook
+    never starts anything. A missing hook, the ``ssh`` pseudo-type, an
+    unregistered type, any exception or any other return value is ``"unknown"``.
+    """
+    try:
+        hook = _connection_hook(host, "state_hook")
+        if hook is None:
+            return "unknown"
+        value = hook(host)
+    except Exception:  # noqa: BLE001 - a provider's failure never breaks discovery
+        return "unknown"
+    return value if value in HOST_STATE_VALUES else "unknown"
+
+
 def resolve_ssh_control_dir(control_dir: str | None = None) -> str:
     """Resolve the directory that holds SSH ControlMaster sockets.
 

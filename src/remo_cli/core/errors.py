@@ -62,3 +62,22 @@ class MoveVerificationError(MoveInterruptedError):
 
     The staging copy is discarded and the source is left in place.
     """
+
+
+class UnknownTargetError(PreconditionError):
+    """``remo home``: the identifier was not issued by this Home process (spec 042)."""
+
+
+class TargetChangedError(PreconditionError):
+    """``remo home``: the registry entry, project or host identity behind a row changed (spec 042)."""
+
+
+class ConsentRequiredError(PreconditionError):
+    """``remo home``: starting a stopped billable host needs the person's confirmation.
+
+    ``cost_notice`` is the provider's notice, shown in the page before anything starts.
+    """
+
+    def __init__(self, message: str, cost_notice: str = "") -> None:
+        super().__init__(message)
+        self.cost_notice = cost_notice

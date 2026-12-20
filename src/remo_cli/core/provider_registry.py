@@ -144,6 +144,11 @@ class ConnectionSpec:
     # resume` talk to the host; may start a stopped instance and return the
     # refreshed entry (new address). Raises the core/errors.py taxonomy.
     pre_connect_hook: str | None = None
+    # dotted path: (KnownHost) -> "running" | "stopped" | "unknown" (spec 042).
+    # Read-only: tells a stopped instance from an unreachable host without
+    # starting anything. Any other return value, or an exception, reads as
+    # "unknown". Offered together with ``pre_connect_hook``, "Start and open".
+    state_hook: str | None = None
 
 
 # ---------------------------------------------------------------------------

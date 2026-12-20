@@ -692,3 +692,110 @@ def test_menu_treats_project_names_as_distinct_from_its_controls(host: Host) -> 
     assert (host.root / "zellij.log").read_text().splitlines() == [
         f"remo-session-shell --project {path.name}"
     ]
+
+
+# ---------------------------------------------------------------------------
+# projects list: container state and IDE marker (spec 042, additive fields)
+# ---------------------------------------------------------------------------
+
+
+def _engine(host: Host, *, running: str = "", every: str = "", fail: bool = False) -> Path:
+    """A docker shim: `ps -q` prints *running*, `ps -aq` prints *every*; every call is logged."""
+    log = host.root / "docker.log"
+    log.write_text("")
+    if fail:
+        body = f'echo "$*" >>"{log}"\nexit 1'
+    else:
+        body = (
+            f'echo "$*" >>"{log}"\n'
+            'case "$*" in\n'
+            f'  *"ps -aq"*) printf "%s" "{every}" ;;\n'
+            f'  *"ps -q"*) printf "%s" "{running}" ;;\n'
+            "esac\nexit 0"
+        )
+    host._shim("docker", body)
+    return log
+
+
+def _listed(host: Host, name: str) -> dict:
+    result = host.host("projects", "list", "--json")
+    assert result.returncode == 0, result.stderr
+    return next(p for p in json.loads(result.stdout)["projects"] if p["name"] == name)
+
+
+def _devcontainer(host: Host, name: str) -> Path:
+    project = host.projects_dir / name  # type: ignore[operator]
+    (project / ".devcontainer").mkdir()
+    return project
+
+
+def test_list_reports_a_running_container(host: Host) -> None:
+    _devcontainer(host, "c")
+    _engine(host, running="abc\n", every="abc\n")
+    assert _listed(host, "c")["container"] == "running"
+
+
+def test_list_reports_a_stopped_container(host: Host) -> None:
+    _devcontainer(host, "c")
+    _engine(host, running="", every="abc\n")
+    assert _listed(host, "c")["container"] == "stopped"
+
+
+def test_list_reports_a_configured_project_with_no_container_as_absent(host: Host) -> None:
+    _devcontainer(host, "c")
+    _engine(host, running="", every="")
+    assert _listed(host, "c")["container"] == "absent"
+
+
+def test_list_reports_a_project_without_a_dev_container_as_none(host: Host) -> None:
+    _engine(host)
+    assert _listed(host, "d")["container"] == "none"
+
+
+def test_list_reports_the_config_file_form_as_a_dev_container(host: Host) -> None:
+    (host.projects_dir / "d" / ".devcontainer.json").write_text("{}")  # type: ignore[operator]
+    _engine(host, running="", every="abc\n")
+    assert _listed(host, "d")["container"] == "stopped"
+
+
+def test_list_reports_unknown_when_the_engine_cannot_be_queried(host: Host) -> None:
+    _devcontainer(host, "c")
+    _engine(host, fail=True)
+    assert _listed(host, "c")["container"] == "unknown"
+
+
+def test_list_reports_unknown_when_the_all_containers_query_fails(host: Host) -> None:
+    _devcontainer(host, "c")
+    log = host.root / "docker.log"
+    host._shim(
+        "docker",
+        f'echo "$*" >>"{log}"\ncase "$*" in *"ps -aq"*) exit 1 ;; esac\nexit 0',
+    )
+    assert _listed(host, "c")["container"] == "unknown"
+
+
+def test_list_reports_the_ide_marker_and_not_a_symlinked_one(host: Host, tmp_path: Path) -> None:
+    _engine(host)
+    pd = host.projects_dir
+    assert pd is not None
+    (pd / "c" / ".remo-ide").write_text("")
+    (tmp_path / "elsewhere").write_text("")
+    (pd / "d" / ".remo-ide").symlink_to(tmp_path / "elsewhere")
+    assert _listed(host, "c")["ide"] is True
+    assert _listed(host, "d")["ide"] is False
+
+
+def test_list_new_fields_are_absent_from_rows_that_are_not_ok(host: Host, tmp_path: Path) -> None:
+    _engine(host)
+    host.write_index(f"gone\t{tmp_path}/nope\n")
+    gone = _listed(host, "gone")
+    assert gone["status"] == "missing"
+    assert "container" not in gone and "ide" not in gone
+
+
+def test_list_starts_nothing_and_does_not_run_the_stop_rule(host: Host) -> None:
+    _devcontainer(host, "c")
+    log = _engine(host, running="", every="abc\n")
+    _listed(host, "c")
+    verbs = [line.split()[0] for line in log.read_text().splitlines() if line.strip()]
+    assert set(verbs) == {"ps"}  # no start/up/rm/stop/exec

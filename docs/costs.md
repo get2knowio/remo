@@ -46,6 +46,10 @@ started it and nothing else is using it — no open terminal, no running
 detached job. The host itself keeps running. The full rule:
 [when remo stops a project's devcontainer](../README.md#when-remo-stops-a-projects-devcontainer).
 
+[`remo home`](home.md) refreshes without starting anything. Its "Start and open"
+starts a stopped host only after you confirm in the page, which first shows the
+provider's cost notice; a host it cannot start is never offered the action.
+
 Automatic idle handling for billable hosts (a notice, or an opt-in stop after
 a period of inactivity) is not offered; it is an open decision.
 

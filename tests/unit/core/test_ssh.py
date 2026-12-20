@@ -391,6 +391,83 @@ class TestRunPreConnectHook:
 
 
 # ---------------------------------------------------------------------------
+# run_state_hook (ConnectionSpec.state_hook, spec 042)
+# ---------------------------------------------------------------------------
+
+
+def _state_descriptor(type_name: str, hook: str | None):
+    from remo_cli.core.provider_registry import ConnectionSpec, NameFormat, ProviderDescriptor
+
+    return ProviderDescriptor(
+        type_name=type_name,
+        display_name=type_name,
+        default_instance_name="",
+        name_format=NameFormat.FLAT,
+        registry_fields=(),
+        connection=ConnectionSpec(state_hook=hook),
+        implementation="remo_cli.providers._nonexistent_hook_module",
+    )
+
+
+_STATE_ANSWER: list[object] = ["stopped"]
+
+
+def state_hook(host: KnownHost) -> object:
+    answer = _STATE_ANSWER[0]
+    if isinstance(answer, BaseException):
+        raise answer
+    return answer
+
+
+class TestRunStateHook:
+    @pytest.mark.parametrize("answer", ["running", "stopped", "unknown"])
+    def test_declared_values_pass_through(self, answer):
+        from remo_cli.core.provider_registry import temporary_registration
+        from remo_cli.core.ssh import run_state_hook
+
+        _STATE_ANSWER[0] = answer
+        with temporary_registration(_state_descriptor("stated", f"{__name__}.state_hook")):
+            assert run_state_hook(KnownHost(type="stated", name="b", host="", user="r")) == answer
+
+    @pytest.mark.parametrize("answer", ["terminated", "", None, 3, ["stopped"]])
+    def test_any_other_value_is_unknown(self, answer):
+        from remo_cli.core.provider_registry import temporary_registration
+        from remo_cli.core.ssh import run_state_hook
+
+        _STATE_ANSWER[0] = answer
+        with temporary_registration(_state_descriptor("stated", f"{__name__}.state_hook")):
+            assert run_state_hook(KnownHost(type="stated", name="b", host="", user="r")) == "unknown"
+
+    def test_a_raising_hook_is_unknown(self):
+        from remo_cli.core.provider_registry import temporary_registration
+        from remo_cli.core.ssh import run_state_hook
+
+        _STATE_ANSWER[0] = RuntimeError("no credentials")
+        with temporary_registration(_state_descriptor("stated", f"{__name__}.state_hook")):
+            assert run_state_hook(KnownHost(type="stated", name="b", host="", user="r")) == "unknown"
+
+    def test_a_missing_hook_is_unknown(self):
+        from remo_cli.core.provider_registry import temporary_registration
+        from remo_cli.core.ssh import run_state_hook
+
+        with temporary_registration(_state_descriptor("nostate", None)):
+            assert run_state_hook(KnownHost(type="nostate", name="b", host="", user="r")) == "unknown"
+
+    def test_an_unimportable_hook_is_unknown(self):
+        from remo_cli.core.provider_registry import temporary_registration
+        from remo_cli.core.ssh import run_state_hook
+
+        with temporary_registration(_state_descriptor("badstate", "no_such_module_042.hook")):
+            assert run_state_hook(KnownHost(type="badstate", name="b", host="", user="r")) == "unknown"
+
+    @pytest.mark.parametrize("type_", ["ssh", "not-installed"])
+    def test_added_and_unknown_types_are_unknown(self, type_):
+        from remo_cli.core.ssh import run_state_hook
+
+        assert run_state_hook(KnownHost(type=type_, name="b", host="1.1.1.1", user="r")) == "unknown"
+
+
+# ---------------------------------------------------------------------------
 # require_session_manager_plugin
 # ---------------------------------------------------------------------------
 

@@ -134,7 +134,27 @@ connection=ConnectionSpec(
   `PreconditionError` is printed and becomes exit 1. The EC2 plugin's
   `auto_start_aws_if_stopped` is the worked example.
 
-Both are SSH-shaped. A provider whose instances are not reachable over SSH at
+- `state_hook` — `(KnownHost) -> str` (optional, additive; provider API stays
+  `1`). Returns `"running"`, `"stopped"` or `"unknown"`; any other value counts
+  as `"unknown"`. It must be read-only — never start, stop or modify an
+  instance, never prompt — and may raise (treated as `"unknown"`).
+  [`remo home`](home.md) calls it only for a host that did not answer its probe,
+  and offers "Start and open" only for a provider that declares both
+  `state_hook` and `pre_connect_hook`. Declare it with the same guarded
+  assignment as `cost_notice`, so the plugin still loads on an older core:
+
+  ```python
+  if "state_hook" in ConnectionSpec.__dataclass_fields__:
+      DESCRIPTOR = replace(
+          DESCRIPTOR,
+          connection=replace(DESCRIPTOR.connection, state_hook="acme_provider.provider.instance_state"),
+      )
+  ```
+
+  The EC2 plugin's `instance_state` is the worked example (`describe_instances`
+  only).
+
+These hooks are SSH-shaped. A provider whose instances are not reachable over SSH at
 all has no seam yet (#223).
 
 ### 4. Shipping Ansible playbooks
