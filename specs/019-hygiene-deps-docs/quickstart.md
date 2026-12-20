@@ -267,16 +267,13 @@ step 3's check is the right enforcement point.
 
 ## 12. SC-006 — Hetzner lifecycle on a clean install
 
-Requires live credentials; the repository's provider smoke workflows are the intended vehicle.
-
-```bash
-uv venv /tmp/v-clean && VIRTUAL_ENV=/tmp/v-clean uv pip install .
-VIRTUAL_ENV=/tmp/v-clean uv run python -c "import hcloud, boto3; print('SDKs present')"
-```
-
-**Expected**: both import — the property `hetzner destroy`/`resize` depend on, since those playbooks have
-no SDK preflight (deferred to #94, see plan Complexity Tracking). Then exercise `create`, `destroy`, and
-`resize` via the smoke workflow, confirming order-independence.
+The paid Hetzner smoke job needs live credentials. It creates a host and
+grows the volume, then installs the core package and the Hetzner plugin in a
+fresh venv. The plugin supplies `hcloud`. The job verifies the import, grows
+the volume again, and destroys the instance from that venv. This proves resize
+and destroy work from an environment that has never run `create` and therefore
+cannot depend on its SDK fallback. See the [workflow](../../.github/workflows/smoke-test.yml)
+and the [passing Hetzner job](https://github.com/get2knowio/remo/actions/runs/50187374363/job/154775515463).
 
 **Covers**: SC-006, FR-002, FR-003.
 
