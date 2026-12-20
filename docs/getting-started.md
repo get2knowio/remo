@@ -15,13 +15,19 @@ after this guide, see the [operator handbook](operator-handbook.md).
 
 ## 1. Install
 
+Use this command once a stable release includes `manifest.json` under Assets.
+See [release channels](install.md#channels) for availability and pre-releases.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | bash
 ```
 
 Add a cloud provider plugin only if you will use one
 (`| bash -s -- --with ec2` or `--with hetzner`). Incus and Proxmox are built in.
-Details: [install](install.md).
+
+The rest of this guide follows `main`. To try its commands before they appear
+in a published build, [set up a checkout](../README.md#other-ways) and run the
+commands from that checkout with `uv run remo` in place of `remo`.
 
 ## 2. Check your workstation
 

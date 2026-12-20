@@ -20,10 +20,11 @@ costing money on cloud hosts: [costs](docs/costs.md).
 
 ## Installation
 
-As of December 12, 2026, the latest stable release,
-[`v4.4.2`](https://github.com/get2knowio/remo/releases/tag/v4.4.2), predates
-the manifest-based installer. To evaluate an available candidate, see
-[Pre-release builds](#pre-release-builds).
+This README describes `main`. Published builds may lag features documented
+here. The latest stable release at the time of this update is `v4.4.2`, which
+predates the manifest-based installer. See the [latest stable release](https://github.com/get2knowio/remo/releases/latest)
+for its available assets, [Pre-release builds](#pre-release-builds) to evaluate a
+published candidate, or [Other ways](#other-ways) to run from source.
 
 Once a stable release includes a manifest, install it from GitHub Releases.
 
@@ -575,9 +576,10 @@ remo ide my-env --stop              # stop every editor and the front door on th
 - **Stops**: the editor stops by itself after 30 minutes with no browser
   connected; `remo ide HOST --stop` stops everything now. Closing `remo ide`
   (Ctrl-C) only closes the forward.
-- **Your own machine** (`remo local`) works too, on Linux and macOS, with
-  Caddy 2.11 or later on `PATH`; see [docs/local.md](docs/local.md#browser-editor).
-  macOS is not verified yet ([support matrix](docs/support-matrix.md#optional-components)).
+- **Your own machine** (`remo local`) needs Caddy 2.11 or later on `PATH`.
+  Local Linux is in preview and local macOS is unverified. See
+  [local setup](docs/local.md#browser-editor) and the
+  [support matrix](docs/support-matrix.md#optional-components).
 
 The security boundary (login, cookies, ports, what is mounted) is described in
 the [operator handbook](docs/operator-handbook.md#ide-network-boundary).

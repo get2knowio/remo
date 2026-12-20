@@ -343,6 +343,11 @@ jobs:
       - name: Ruff check
         run: uv run ruff check src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
 
+      - name: Ruff format check
+        run: >-
+          uv run ruff format --check --exclude src/remo_cli/web
+          src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
+
       # mypy analyses against python_version = "3.11" from [tool.mypy], so the
       # result is independent of whichever interpreter uv resolves here. The
       # `web` extra must be installed (it is, via --all-extras) or every

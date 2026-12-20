@@ -125,7 +125,7 @@ built for; remo skips one it cannot host and says why in `remo providers`
 |---|---|---|
 | A `remo-cli` install from the package index | GitHub Releases through `install.sh` | [Switching from a PyPI install](install.md#switching-from-a-pypi-install) |
 | Zellij project sessions | tmux sessions with several terminals | [Upgrading to tmux](upgrading-to-tmux.md) |
-| The browser web console | `remo shell`; a browser IDE later | [Web console (deprecated)](web-session-interface.md) |
+| The browser web console | `remo shell` for terminals. `remo ide` for a browser editor on eligible hosts. | [Web console (deprecated)](web-session-interface.md), [browser editor requirements](../README.md#browser-editor) |
 | The built-in `aws` provider | the `ec2` plugin | [Upgrading from the built-in aws provider](ec2.md#upgrading-from-the-built-in-aws-provider) |
 | The colon-separated `known_hosts` registry | `registry.json` (format v2) | Automatic on first run; the old file is kept as `known_hosts.v1.bak`. [Registry backup and recovery](providers.md#registry-backup-and-recovery) |
 
