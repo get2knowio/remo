@@ -53,3 +53,20 @@ def test_move_errors_carry_their_stage_and_exit_1() -> None:
     assert isinstance(err, OperationFailedError)
     verify = MoveVerificationError("verified", "differs")
     assert isinstance(verify, MoveInterruptedError) and verify.exit_code == 1
+
+
+def test_home_errors_are_precondition_errors_with_exit_code_1() -> None:
+    from remo_cli.core.errors import ConsentRequiredError, TargetChangedError, UnknownTargetError
+
+    for cls in (UnknownTargetError, TargetChangedError, ConsentRequiredError):
+        err = cls("nope")
+        assert isinstance(err, PreconditionError)
+        assert err.exit_code == 1
+        assert str(err) == "nope"
+
+
+def test_consent_required_carries_the_cost_notice() -> None:
+    from remo_cli.core.errors import ConsentRequiredError
+
+    assert ConsentRequiredError("start?", cost_notice="costs money").cost_notice == "costs money"
+    assert ConsentRequiredError("start?").cost_notice == ""

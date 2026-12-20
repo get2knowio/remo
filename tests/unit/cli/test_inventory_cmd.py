@@ -39,6 +39,34 @@ def test_json_document(probe):
     assert probe.call_args.args[1] == 2
 
 
+def test_json_carries_the_additive_home_fields(mocker):
+    from remo_cli.core.inventory import ObservedProject
+
+    mocker.patch(
+        "remo_cli.core.inventory.default_probe",
+        side_effect=lambda host, timeout: Observation(
+            "4.4.2", "available", (ObservedProject("app", 1, "running", True), ("old", 0))
+        ),
+    )
+    result = CliRunner().invoke(list_command, ["--json", "--timeout", "2"])
+    assert result.exit_code == 0, result.output
+    host = json.loads(result.stdout)["hosts"][0]
+    assert host["startable"] is False
+    assert [(p["container"], p["ide_enabled"]) for p in host["projects"]] == [
+        ("running", True),
+        ("unknown", None),
+    ]
+    assert "container: running" in CliRunner().invoke(list_command, ["--timeout", "2"]).stdout
+
+
+def test_a_stopped_host_is_listed_as_stopped(mocker):
+    mocker.patch("remo_cli.core.inventory.default_probe", side_effect=OSError("timed out"))
+    mocker.patch("remo_cli.core.ssh.run_state_hook", return_value="stopped")
+    result = CliRunner().invoke(list_command, ["--json", "--timeout", "1"])
+    assert {h["state"] for h in json.loads(result.stdout)["hosts"]} == {"stopped"}
+    assert "stopped" in CliRunner().invoke(list_command, ["--timeout", "1"]).stdout
+
+
 def test_offline_never_probes(probe):
     result = CliRunner().invoke(list_command, ["--offline"])
     assert result.exit_code == 0

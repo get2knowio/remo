@@ -177,6 +177,10 @@ editor off the network. Its status is in the
 - The editor stops after 30 minutes with no browser connected; `--stop`
   stops it now.
 
+- `remo home` ([guide](home.md)) is a separate loopback listener on the
+  workstation. It owns at most one such forward per host, closes only those on
+  exit, and never binds an address other than `127.0.0.1`.
+
 The deprecated web console is a different boundary: it has no login, so bind
 it only to a trusted network and never expose it to the internet
 ([security boundary](web-session-interface.md#security-boundary)).

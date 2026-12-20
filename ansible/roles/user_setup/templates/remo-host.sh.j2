@@ -1206,6 +1206,30 @@ cmd_projects_remove() {
         "$PROTOCOL_VERSION" "$(json_escape "$name")"
 }
 
+# The two additive protocol-1 fields of a listed project (spec 042): the dev
+# container's state and whether the project carries the IDE marker. Read-only:
+# it asks the engine, never starts anything, and never runs the stop rule.
+# $1 = project path, $2 = the state remo_project_terminal_info reported.
+_projects_list_home_fields() {
+    local dir="$1" state="$2" container="unknown" ide=false ids
+    if [[ ! -d "$dir/.devcontainer" && ! -f "$dir/.devcontainer.json" ]]; then
+        container="none"
+    else
+        case "$state" in
+            running) container="running" ;;
+            stopped)
+                if ids="$(remo_timeout 10 docker ps -aq --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)"; then
+                    if [[ -n "$ids" ]]; then container="stopped"; else container="absent"; fi
+                fi
+                ;;
+        esac
+    fi
+    if remo_ide_enabled "$dir"; then
+        ide=true
+    fi
+    printf ',"container":"%s","ide":%s' "$container" "$ide"
+}
+
 cmd_projects_list() {
     if [[ "${1:-}" != "--json" ]]; then
         echo "remo-host: projects list: --json is required" >&2
@@ -1223,6 +1247,9 @@ cmd_projects_list() {
             extra=""
             if [[ "$pstatus" == "shadowed" ]]; then
                 extra=',"shadowed":true'
+            fi
+            if [[ "$pstatus" == "ok" ]]; then
+                extra="$extra$(_projects_list_home_fields "$path" "${info#*$'\t'}")"
             fi
             entry="$(printf '{"name":"%s","path":"%s","source":"%s","status":"%s","terminals":%s%s}' \
                 "$(json_escape "$name")" "$(json_escape "$path")" "$src" "$pstatus" "${info%%$'\t'*}" "$extra")"

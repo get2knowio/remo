@@ -325,3 +325,94 @@ def test_stop_waits_as_long_as_the_host_waits_for_the_editors(mocker) -> None:
     # remo-ide stop waits up to 150 seconds for every supervisor together.
     assert calls.timeouts == [provider.STOP_TIMEOUT_S]
     assert provider.STOP_TIMEOUT_S > 150
+
+
+# ---------------------------------------------------------------------------
+# Shared non-interactive decisions (spec 042): local_door_port, open_blocker
+# ---------------------------------------------------------------------------
+
+
+def _status(**over):  # noqa: ANN003
+    base = {
+        "project": "app",
+        "enabled": True,
+        "devcontainer": True,
+        "runtime": "deacon",
+        "runtime_supported": True,
+        "container": "running",
+        "mounted": True,
+        "terminals": 0,
+        "editor": False,
+        "editors": 0,
+    }
+    base.update(over)
+    return provider.IdeStatus(**base)
+
+
+class TestLocalDoorPort:
+    def test_none_running_none_requested_picks_a_free_port(self, mocker):
+        choose = mocker.patch.object(provider.workstation, "choose_port", return_value=41000)
+        assert provider.local_door_port(HOST, None, None) == 41000
+        choose.assert_called_once_with(None)
+
+    def test_none_running_requested_is_validated_by_choose_port(self, mocker):
+        choose = mocker.patch.object(provider.workstation, "choose_port", return_value=41001)
+        assert provider.local_door_port(HOST, 41001, None) == 41001
+        choose.assert_called_once_with(41001)
+
+    def test_running_door_port_is_used_without_asking_for_another(self, mocker):
+        choose = mocker.patch.object(provider.workstation, "choose_port")
+        assert provider.local_door_port(HOST, None, 41002) == 41002
+        assert provider.local_door_port(HOST, 41002, 41002) == 41002
+        choose.assert_not_called()
+
+    def test_a_different_requested_port_while_running_names_port_and_stop(self):
+        with pytest.raises(PreconditionError) as e:
+            provider.local_door_port(HOST, 41003, 41002)
+        assert "--port 41002" in str(e.value) and "--stop" in str(e.value)
+
+
+class TestOpenBlocker:
+    def test_an_openable_project_has_no_blocker(self):
+        assert provider.open_blocker(HOST, _status()) is None
+
+    def test_not_enabled_names_the_enable_step(self):
+        b = provider.open_blocker(HOST, _status(enabled=False))
+        assert b is not None and b.kind == "not-enabled"
+        assert b.next_step == "remo ide box -p app"
+
+    def test_runtime_unsupported_names_deacon(self):
+        b = provider.open_blocker(HOST, _status(runtime_supported=False))
+        assert b is not None and b.kind == "runtime-unsupported"
+        assert "--devcontainer-runtime deacon" in b.next_step
+        assert "--devcontainer-runtime deacon" in b.message
+
+    @pytest.mark.parametrize("container", ["running", "stopped"])
+    def test_a_container_without_the_mounts_needs_recreating(self, container):
+        b = provider.open_blocker(HOST, _status(mounted=False, container=container))
+        assert b is not None and b.kind == "needs-recreate"
+        assert b.next_step == "remo ide box -p app"
+
+    @pytest.mark.parametrize("container", ["absent", "none", "unknown"])
+    def test_no_container_to_recreate_is_not_a_blocker(self, container):
+        assert provider.open_blocker(HOST, _status(mounted=False, container=container)) is None
+
+    def test_unknown_mount_state_is_not_a_blocker(self):
+        assert provider.open_blocker(HOST, _status(mounted=None)) is None
+
+    def test_no_devcontainer_is_a_blocker_for_home(self):
+        b = provider.open_blocker(HOST, _status(devcontainer=False, mounted=None))
+        assert b is not None and b.kind == "no-devcontainer"
+        assert "box" in b.next_step
+
+    def test_remo_ide_does_not_require_a_devcontainer(self):
+        assert provider.open_blocker(HOST, _status(devcontainer=False), require_devcontainer=False) is None
+
+    def test_runtime_flag_is_ignored_without_a_devcontainer(self):
+        st = _status(devcontainer=False, runtime_supported=False, mounted=None)
+        assert provider.open_blocker(HOST, st, require_devcontainer=False) is None
+
+    def test_decisions_are_made_without_changing_anything(self, mocker):
+        run = mocker.patch.object(provider, "run_remo_host_words")
+        provider.open_blocker(HOST, _status(enabled=False))
+        run.assert_not_called()

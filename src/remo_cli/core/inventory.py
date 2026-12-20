@@ -25,7 +25,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from remo_cli.models.host import KnownHost
 
@@ -45,6 +45,13 @@ REACHABLE = "reachable"
 UNREACHABLE = "unreachable"
 NEEDS_UPGRADE = "needs-upgrade"
 NOT_PROBED = "not-probed"
+#: The host did not answer and its provider's read-only state query says the
+#: instance is stopped (spec 042 FR-010b, FR-014).
+STOPPED = "stopped"
+
+# A project's dev container, as the host reports it (spec 042 FR-010a).
+CONTAINER_VALUES = ("running", "stopped", "absent", "none", "unknown")
+CONTAINER_UNKNOWN = "unknown"
 
 # Project freshness (FR-023)
 LIVE = "live"
@@ -68,6 +75,10 @@ class InventoryProject:
     terminals: int | None
     freshness: str
     observed_at: str | None
+    #: ``running``/``stopped``/``absent``/``none``/``unknown`` (spec 042).
+    container: str = CONTAINER_UNKNOWN
+    #: The project carries the IDE marker; ``None`` when the host did not say.
+    ide_enabled: bool | None = None
 
 
 @dataclass
@@ -83,6 +94,9 @@ class InventoryHost:
     host_tools_version: str | None = None
     ide: str = IDE_UNKNOWN
     projects: list[InventoryProject] = field(default_factory=list)
+    #: The provider can tell a stopped instance (``state_hook``) and start it
+    #: (``pre_connect_hook``): "Start and open" may be offered (spec 042).
+    startable: bool = False
 
 
 @dataclass
@@ -101,13 +115,23 @@ class Inventory:
         }
 
 
+class ObservedProject(NamedTuple):
+    """One project in a probe's answer. A bare ``(name, terminals)`` tuple is
+    accepted wherever this is: the two newer fields default to unknown."""
+
+    name: str
+    terminals: int | None
+    container: str = CONTAINER_UNKNOWN
+    ide_enabled: bool | None = None
+
+
 @dataclass(frozen=True)
 class Observation:
     """What one successful probe of a host saw."""
 
     host_tools_version: str | None
     ide: str
-    projects: tuple[tuple[str, int | None], ...]
+    projects: tuple[tuple[Any, ...], ...]  # ObservedProject, or (name, terminals)
 
 
 class HostNeedsUpgrade(Exception):
@@ -168,12 +192,22 @@ def cached_project_names(host_name: str | None = None, *, path: Path | None = No
     return sorted(set(names))
 
 
+def _container_value(value: object) -> str:
+    return value if isinstance(value, str) and value in CONTAINER_VALUES else CONTAINER_UNKNOWN
+
+
 def _observation_to_cache(obs: Observation, observed_at: str) -> dict[str, Any]:
+    projects = []
+    for raw in obs.projects:
+        p = ObservedProject(*raw)
+        projects.append(
+            {"name": p.name, "terminals": p.terminals, "container": p.container, "ide": p.ide_enabled}
+        )
     return {
         "observed_at": observed_at,
         "host_tools_version": obs.host_tools_version,
         "ide": obs.ide,
-        "projects": [{"name": n, "terminals": t} for n, t in obs.projects],
+        "projects": projects,
     }
 
 
@@ -191,6 +225,8 @@ def _projects_from_cache(entry: dict[str, Any], host: str, freshness: str) -> li
                 terminals=terminals if isinstance(terminals, int) and not isinstance(terminals, bool) else None,
                 freshness=freshness,
                 observed_at=observed_at,
+                container=_container_value(p.get("container")),
+                ide_enabled=p["ide"] if isinstance(p.get("ide"), bool) else None,
             )
         )
     return out
@@ -226,11 +262,18 @@ def default_probe(host: KnownHost, timeout: float) -> Observation:
     remaining = max(1.0, timeout - (time.monotonic() - started))
     payload = run_remo_host_json(prefix, "projects list", timeout=remaining)
     raw = payload.get("projects", [])
-    projects: list[tuple[str, int | None]] = []
+    projects: list[tuple[Any, ...]] = []
     if isinstance(raw, list):
         for p in raw:
             if isinstance(p, dict) and isinstance(p.get("name"), str):
-                projects.append((p["name"], parse_terminal_count(p.get("terminals"))))
+                projects.append(
+                    ObservedProject(
+                        p["name"],
+                        parse_terminal_count(p.get("terminals")),
+                        _container_value(p.get("container")),
+                        p["ide"] if isinstance(p.get("ide"), bool) else None,
+                    )
+                )
     ide = IDE_AVAILABLE if any(op.startswith("ide.") for op in caps.operations) else IDE_UNAVAILABLE
     return Observation(host_tools_version=caps.host_tools_version or None, ide=ide, projects=tuple(projects))
 
@@ -251,6 +294,25 @@ def _billable(host: KnownHost) -> bool:
     return bool(get_descriptor(host.type).cost_notice)
 
 
+def _startable(host: KnownHost) -> bool:
+    """The provider declares both the read-only state query and the start step."""
+    from remo_cli.core.provider_registry import get_descriptor, is_provider_type
+
+    if not is_provider_type(host.type):
+        return False
+    connection = get_descriptor(host.type).connection
+    return bool(getattr(connection, "state_hook", None) and connection.pre_connect_hook)
+
+
+class _NoAnswer(Exception):
+    """A probe failed; ``state`` is what the provider's read-only query said."""
+
+    def __init__(self, cause: BaseException, state: str) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.state = state
+
+
 def _error_text(exc: BaseException) -> str:
     text = str(exc).strip().splitlines()
     return text[-1] if text else type(exc).__name__
@@ -267,8 +329,15 @@ def collect_inventory(
     warn: Callable[[str], None] | None = None,
     unlisted_entries: int = 0,
     write_cache: bool = True,
+    on_host: Callable[[InventoryHost], None] | None = None,
 ) -> Inventory:
-    """Inventory *hosts*. Bounded: returns within ``timeout + DEADLINE_SLACK_S``."""
+    """Inventory *hosts*. Bounded: returns within ``timeout + DEADLINE_SLACK_S``.
+
+    *on_host*, when given, is called once per host, in completion order, with
+    the host's final result as soon as it is known (spec 042: rows of hosts
+    that answer appear while slower hosts are still being asked). It is called
+    from the collecting thread only.
+    """
     from remo_cli.core.known_hosts import upgrade_command_for
 
     host_list = list(hosts)
@@ -288,7 +357,17 @@ def collect_inventory(
             transport=_transport(host),
             billable=_billable(host),
             state=NOT_PROBED,
+            startable=_startable(host),
         )
+
+    def emit(i: int) -> None:
+        if on_host is None:
+            return
+        try:
+            on_host(results[i])
+        except Exception as e:  # noqa: BLE001 — a consumer's bug never breaks discovery
+            if warn is not None:
+                warn(f"Inventory callback failed for {results[i].name}: {e}")
 
     def from_cache(i: int, freshness: str) -> None:
         host = host_list[i]
@@ -306,6 +385,7 @@ def collect_inventory(
     if offline or not host_list:
         for i in base:
             from_cache(i, CACHED)
+            emit(i)
         return Inventory(generated_at, [results[i] for i in range(len(host_list))], unlisted_entries)
 
     updated = dict(cache)
@@ -315,7 +395,21 @@ def collect_inventory(
 
     def ask(i: int) -> Observation:
         asked.add(i)
-        return probe_fn(host_list[i], timeout)
+        try:
+            return probe_fn(host_list[i], timeout)
+        except HostNeedsUpgrade:
+            raise
+        except Exception as e:
+            # Only a host that did not answer is asked its provider's read-only
+            # state query, inside the same deadline (spec 042 FR-010b). It never
+            # runs a pre-connect step.
+            from remo_cli.core.ssh import run_state_hook
+
+            try:
+                state = run_state_hook(host_list[i])
+            except Exception:  # noqa: BLE001 — run_state_hook never raises; belt and braces
+                state = "unknown"
+            raise _NoAnswer(e, state) from e
 
     futures: dict[Future[Observation], int] = {pool.submit(ask, i): i for i in range(len(host_list))}
     pending = set(futures)
@@ -336,24 +430,42 @@ def collect_inventory(
                     item.state = NEEDS_UPGRADE
                     item.error = str(e)
                     item.remedy = upgrade_command_for(host)
+                    emit(i)
                     continue
                 except Exception as e:  # noqa: BLE001 — one host never breaks another (FR-022)
                     from_cache(i, STALE)
-                    item.state = UNREACHABLE
-                    item.error = _error_text(e)
-                    item.remedy = "check that the host is running and reachable: remo doctor " + item.name
+                    if isinstance(e, _NoAnswer) and e.state == "stopped":
+                        item.state = STOPPED
+                        item.error = "the instance is stopped"
+                        item.remedy = None
+                    else:
+                        item.state = UNREACHABLE
+                        item.error = _error_text(e.cause if isinstance(e, _NoAnswer) else e)
+                        item.remedy = "check that the host is running and reachable: remo doctor " + item.name
+                    emit(i)
                     continue
                 observed_at = now()
                 item.state = REACHABLE
                 item.observed_at = observed_at
                 item.host_tools_version = obs.host_tools_version
                 item.ide = obs.ide
-                item.projects = [
-                    InventoryProject(name=n, host=item.name, terminals=t, freshness=LIVE, observed_at=observed_at)
-                    for n, t in obs.projects
-                ]
+                item.projects = []
+                for raw in obs.projects:
+                    p = ObservedProject(*raw)
+                    item.projects.append(
+                        InventoryProject(
+                            name=p.name,
+                            host=item.name,
+                            terminals=p.terminals,
+                            freshness=LIVE,
+                            observed_at=observed_at,
+                            container=_container_value(p.container),
+                            ide_enabled=p.ide_enabled,
+                        )
+                    )
                 results[i] = item
                 updated[cache_key(host)] = _observation_to_cache(obs, observed_at)
+                emit(i)
     finally:
         # Late hosts are abandoned, not awaited: their subprocess timeouts end
         # them in the background (the probe's own timeout bounds each call).
@@ -370,6 +482,7 @@ def collect_inventory(
                 f"not asked: more than {MAX_CONCURRENT_PROBES} hosts were still answering when time ran out"
             )
         base[i].remedy = "check that the host is running and reachable: remo doctor " + base[i].name
+        emit(i)
 
     if write_cache and updated != cache:
         try:
@@ -406,7 +519,8 @@ def render_text(inventory: Inventory) -> str:
             for p in host.projects:
                 count = "?" if p.terminals is None else str(p.terminals)
                 note = "" if p.freshness == LIVE else f"  ({p.freshness}, seen {p.observed_at or 'unknown'})"
-                lines.append(f"  {p.name:<{width}}  terminals: {count}{note}")
+                container = "" if p.container == CONTAINER_UNKNOWN else f"  container: {p.container}"
+                lines.append(f"  {p.name:<{width}}  terminals: {count}{container}{note}")
         elif host.state == REACHABLE:
             lines.append("  (no projects)")
     if inventory.unlisted_entries:

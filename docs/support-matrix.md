@@ -92,6 +92,8 @@ Full capability table: [transports](transports.md).
 | Browser IDE in the dev container (`remo ide`), remote Linux host | **Preview** | [host and CLI tests](../tests/unit/test_remo_ide_host.py); [role tests](../tests/ansible/test_ide_role.py); [evidence](../specs/032-browser-session/evidence.md); #335 | Offline tests against a fake runtime and a real door. NOT RUN on a live host with a real browser and the real code-server (#335). The code-server release digests have not been compared with the publisher's own (evidence record). `deacon` runtime only (#337). |
 | Browser IDE on this machine (`remo local`), Linux | **Preview** | [loopback door tests](../tests/unit/test_remo_ide_host.py); [local setup test](../tests/unit/test_local_setup_playbook.py); #336 | Needs Caddy 2.11 or later on `PATH` (detected, never installed). No live run recorded (#336). |
 | Browser IDE on this machine (`remo local`), macOS | **Unverified** | NOT RUN — #336 | Reaches the editor through a host-side relay rather than a published port; never run on a Mac. |
+| Home launcher (`remo home`), Linux workstation | **Preview** | `lane:ci#test` ([loopback tests](../tests/integration/test_home_loopback.py)); [evidence](../specs/042-remo-home/evidence.md) | Loopback-only browser list of every host's projects; opens a project in its browser editor through the `remo ide` path. Real hosts and browsers are owner checks (see the evidence file). |
+| Home launcher, macOS workstation | **Unverified** | NOT RUN — #377; [evidence](../specs/042-remo-home/evidence.md) | Written to be platform-neutral; never run on a Mac. |
 | Web console (`web` extra, `remo web`, `remo-web` image) | **Deprecated** | `lane:ci#frontend`, `lane:ci#docker-image`; [console guide](web-session-interface.md) | Frozen: security and breakage fixes only. Removal policy below. |
 
 ## Versions and compatibility
@@ -113,7 +115,10 @@ remo incus upgrade dev1    # a provider-created host: remo <provider> upgrade NA
 Changes inside protocol version 1 are additive: the host's `capabilities`
 answer announces new operations in its `operations` list and new features as
 flags (for example `tmux`, which came with the terminal switch), and the CLI
-checks for one before it uses it.
+checks for one before it uses it. `remo-host projects list --json` gained
+additive per-project `container` and `ide` fields for [`remo home`](home.md)
+under protocol `1`; older consumers ignore them, and a host that predates them
+reports the container state as unknown.
 
 **Plugins.** Each provider plugin declares the provider API version it was
 built for; remo skips one it cannot host and says why in `remo providers`

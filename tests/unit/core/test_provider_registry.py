@@ -238,3 +238,8 @@ def test_post_init_rejects_duplicate_option_names_in_same_command() -> None:
     )
     with pytest.raises(ValueError, match="duplicate option names"):
         _make_descriptor(create_options=dup_options)
+
+
+def test_connection_spec_state_hook_defaults_to_none() -> None:
+    assert ConnectionSpec().state_hook is None
+    assert ConnectionSpec(state_hook="a.b.c").state_hook == "a.b.c"

@@ -120,3 +120,15 @@ COST_NOTICE = (
 )
 if "cost_notice" in getattr(ProviderDescriptor, "__dataclass_fields__", {}):
     DESCRIPTOR = replace(DESCRIPTOR, cost_notice=COST_NOTICE)
+
+#: Read-only instance-state probe for `remo home` (spec 042). Set only when the
+#: installed remo-cli knows the field, so this plugin keeps loading on an older
+#: core that predates it.
+if "state_hook" in ConnectionSpec.__dataclass_fields__:
+    DESCRIPTOR = replace(
+        DESCRIPTOR,
+        connection=replace(
+            DESCRIPTOR.connection,
+            state_hook="remo_provider_ec2.provider.instance_state",
+        ),
+    )
