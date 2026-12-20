@@ -792,6 +792,71 @@ def _ssh_run_on_incus_host(host: str, user: str, command: str) -> subprocess.Com
     )
 
 
+# ---------------------------------------------------------------------------
+# Read-only state query (spec 042 `remo home`)
+# ---------------------------------------------------------------------------
+
+#: SSH connect timeout of the read-only state query (spec 042 FR-010b).
+_STATE_CONNECT_TIMEOUT_S = 3
+#: Wall-clock bound on the whole query, local or over SSH: one short attempt.
+_STATE_QUERY_TIMEOUT_S = 5
+
+
+def instance_state(host: KnownHost) -> str:
+    """Report ``running``, ``stopped`` or ``unknown`` for an Incus container, read-only.
+
+    The descriptor's ``ConnectionSpec.state_hook`` (``remo home`` discovery).
+    Runs one ``incus list NAME --format=json`` on the Incus host (locally for
+    ``localhost``, else over non-interactive SSH: ``BatchMode=yes``, a short
+    connect timeout, no stdin). It never starts, stops or modifies a container
+    and never prompts. ``Running`` maps to ``running``, ``Stopped`` to
+    ``stopped``; anything else (frozen, error, absent, an unreachable Incus
+    host, a timeout) is ``unknown``.
+    """
+    if host.type != "incus" or "/" not in host.name:
+        return "unknown"
+    incus_host, container = host.name.split("/", maxsplit=1)
+    if not incus_host or not container:
+        return "unknown"
+    if incus_host == "localhost":
+        argv = ["incus", "list", container, "--format=json"]
+    else:
+        user = host.instance_id  # the Incus host's SSH user (registry_fields)
+        argv = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            f"ConnectTimeout={_STATE_CONNECT_TIMEOUT_S}",
+            f"{user}@{incus_host}" if user else incus_host,
+            f"incus list {shlex.quote(container)} --format=json",
+        ]
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_STATE_QUERY_TIMEOUT_S,
+        )
+        if result.returncode != 0:
+            return "unknown"
+        listed = json.loads(result.stdout)
+    except Exception:  # noqa: BLE001 - any failure is "unknown", never an error
+        return "unknown"
+    if not isinstance(listed, list):
+        return "unknown"
+    for item in listed:
+        if isinstance(item, dict) and item.get("name") == container:
+            status = item.get("status")
+            if status == "Running":
+                return "running"
+            if status == "Stopped":
+                return "stopped"
+            return "unknown"
+    return "unknown"
+
+
 def _list_snapshots_for_container(host: str, container: str, user: str) -> list[Snapshot]:
     """Return the snapshots of *container* on the Incus host.
 

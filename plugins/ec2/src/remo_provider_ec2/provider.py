@@ -109,6 +109,51 @@ def _wait_for_direct_ssh(access_mode: str, new_ip: str) -> None:
         )
 
 
+#: Connect and read timeout of the read-only state query (spec 042 FR-010b).
+_STATE_QUERY_TIMEOUT_S = 3
+
+
+def instance_state(host: KnownHost) -> str:
+    """Report ``running``, ``stopped`` or ``unknown`` for an EC2 host, read-only.
+
+    The descriptor's ``ConnectionSpec.state_hook`` (``remo home`` discovery).
+    Uses ``describe_instances`` only: it never starts, stops or modifies an
+    instance and never prompts. ``pending``/``running`` map to ``running``,
+    ``stopped``/``stopping`` to ``stopped``, anything else (terminated, absent,
+    missing credentials, SDK errors) to ``unknown``.
+    """
+    if host.type != "ec2" or not host.instance_id:
+        return "unknown"
+    try:
+        import boto3  # noqa: PLC0415
+        from botocore.config import Config  # noqa: PLC0415
+
+        region = get_aws_region(host.name)
+        profile = os.environ.get("AWS_PROFILE") or None
+        # Discovery is bounded (spec 042 FR-013): one short attempt, never the SDK's
+        # default 60 s timeouts with retries, which would outlive the host's budget.
+        ec2 = boto3.Session(region_name=region, profile_name=profile).client(
+            "ec2",
+            config=Config(
+                connect_timeout=_STATE_QUERY_TIMEOUT_S,
+                read_timeout=_STATE_QUERY_TIMEOUT_S,
+                retries={"max_attempts": 1, "mode": "standard"},
+            ),
+        )
+        response = ec2.describe_instances(InstanceIds=[host.instance_id])
+    except Exception:  # noqa: BLE001 - any failure is "unknown", never an error
+        return "unknown"
+    for reservation in response.get("Reservations", []):
+        for inst in reservation.get("Instances", []):
+            name = inst.get("State", {}).get("Name", "")
+            if name in ("pending", "running"):
+                return "running"
+            if name in ("stopped", "stopping"):
+                return "stopped"
+            return "unknown"
+    return "unknown"
+
+
 def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
     """Start an AWS instance if it is stopped, then return the updated host.
 

@@ -16,6 +16,7 @@ from typing import Any
 
 from remo_cli.core.errors import OperationFailedError, PreconditionError
 from remo_cli.core.host_access import get_host_access
+from remo_cli.core import ide as workstation
 from remo_cli.core.ide import validate_door_port, validate_host_id, validate_label, validate_secret
 from remo_cli.core.known_hosts import upgrade_command_for
 from remo_cli.core.remo_host_client import (
@@ -29,11 +30,16 @@ from remo_cli.providers.projects import _host_tools_too_old, resolve_host
 
 __all__ = [
     "IdeStatus",
+    "OpenBlocker",
+    "NeedsRecreate",
     "OpenResult",
+    "ProjectNotFound",
     "enable",
     "ide_unavailable_reason",
     "list_enabled",
+    "local_door_port",
     "logout",
+    "open_blocker",
     "open_editor",
     "resolve_host",
     "status",
@@ -88,6 +94,80 @@ class OpenResult:
     secret: str | None
 
 
+@dataclass(frozen=True)
+class OpenBlocker:
+    """Why a project cannot be opened right now, and the CLI step that fixes it.
+
+    ``kind`` is one of ``no-devcontainer``, ``not-enabled``,
+    ``runtime-unsupported`` or ``needs-recreate``. Decided without prompting:
+    ``remo ide`` asks about the ones a person can answer, ``remo home`` shows
+    the step (spec 042 FR-025).
+    """
+
+    kind: str
+    message: str
+    next_step: str
+
+
+def open_blocker(
+    host: KnownHost, st: IdeStatus, *, require_devcontainer: bool = True
+) -> OpenBlocker | None:
+    """The first thing that stops *st*'s project from opening, or ``None``.
+
+    Order: no dev container, editor not enabled, runtime cannot mount the
+    editor, dev container made before the editor existed. Never changes
+    anything. ``remo ide`` passes ``require_devcontainer=False`` (the host
+    opens a plain project itself where it can); Home requires one (FR-014).
+    """
+    enable_step = f"remo ide {host.name} -p {st.project}"
+    if require_devcontainer and not st.devcontainer:
+        return OpenBlocker(
+            "no-devcontainer",
+            f"'{st.project}' has no dev container, and the browser editor opens projects through one.",
+            f"add a .devcontainer/ to '{st.project}' on '{host.name}', then run: {enable_step}",
+        )
+    if not st.enabled:
+        return OpenBlocker(
+            "not-enabled",
+            f"The browser editor is not enabled for '{st.project}'.",
+            enable_step,
+        )
+    if st.devcontainer and not st.runtime_supported:
+        return OpenBlocker(
+            "runtime-unsupported",
+            f"'{host.name}' runs the reference devcontainer CLI, which cannot mount the editor "
+            "read-only. The editor needs deacon: rebuild the host with --devcontainer-runtime deacon.",
+            "rebuild the host with --devcontainer-runtime deacon",
+        )
+    if st.devcontainer and st.mounted is False and st.container in ("running", "stopped"):
+        return OpenBlocker(
+            "needs-recreate",
+            f"'{st.project}' has a dev container made before the browser editor existed; "
+            "the editor needs it recreated.",
+            enable_step,
+        )
+    return None
+
+
+def local_door_port(host: KnownHost, requested: int | None, running: int | None) -> int:
+    """The local host's door port: the one its running door has, else --port or a free one.
+
+    The host runs one door; a request for another port while it runs would be
+    refused (exit 16), and --port on the running port would fail the bind check."""
+    if running is None:
+        return workstation.choose_port(requested)
+    if requested is not None and requested != running:
+        raise PreconditionError(
+            f"The editor's door on this machine already listens on port {running}. "
+            f"Use --port {running}, or stop it first: remo ide {host.name} --stop"
+        )
+    return running
+
+
+class ProjectNotFound(PreconditionError):
+    """Exit 3: the host has no such project (spec 042 treats it as a changed target)."""
+
+
 class NeedsRecreate(PreconditionError):
     """Exit 15: the container exists without the editor's mounts."""
 
@@ -106,7 +186,7 @@ def _run(host: KnownHost, words: list[str], *, timeout: float = QUICK_TIMEOUT_S)
     except RemoHostCommandError as e:
         text = e.stderr.strip()
         if e.returncode == 3:
-            raise PreconditionError(text or str(e)) from e
+            raise ProjectNotFound(text or str(e)) from e
         if e.returncode in _OPEN_REFUSALS and words[0] == "open":
             stem = _OPEN_REFUSALS[e.returncode]
             if e.returncode == 15:

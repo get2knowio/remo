@@ -22,8 +22,11 @@ unaffected.
 ## Stop versus destroy
 
 - **Stop** (EC2: `remo ec2 stop --name NAME`) ends the compute charge. Disks and
-  snapshots keep billing. `remo shell` starts a stopped EC2 instance again
-  when you connect.
+  snapshots keep billing. `remo shell`, `remo ide` and `remo resume` start a
+  stopped EC2 instance again when you connect: naming the host is the request,
+  so they do not ask. [`remo home`](home.md) names no host for you, so it asks
+  in the page first. Both take the decision and the cost notice from one shared
+  check.
 - **Destroy** (`remo <provider> destroy --name NAME`) deletes the instance and ends
   its charges. Some providers keep a separate home volume unless you ask
   (`--remove-storage` on EC2, `--remove-volume` on Hetzner), so your data
@@ -45,6 +48,10 @@ when the last session of a project ends, remo stops the container if remo
 started it and nothing else is using it — no open terminal, no running
 detached job. The host itself keeps running. The full rule:
 [when remo stops a project's devcontainer](../README.md#when-remo-stops-a-projects-devcontainer).
+
+[`remo home`](home.md) refreshes without starting anything. Its "Start and open"
+starts a stopped host only after you confirm in the page, which first shows the
+provider's cost notice; a host it cannot start is never offered the action.
 
 Automatic idle handling for billable hosts (a notice, or an opt-in stop after
 a period of inactivity) is not offered; it is an open decision.

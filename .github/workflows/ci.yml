@@ -207,6 +207,19 @@ jobs:
           print("OK: ansible playbooks found in installed wheel")
           EOF
 
+      # Spec 042: `remo home` serves its page from package data, so prove the
+      # three static assets ship in the installed wheel and the command loads.
+      - name: Verify the Home page assets and command in the installed wheel
+        run: |
+          /tmp/remo-wheel-test/bin/python - <<'EOF'
+          from importlib.resources import files
+          assets = files("remo_cli.core").joinpath("home_assets")
+          for name in ("index.html", "home.js", "home.css"):
+              assert assets.joinpath(name).is_file(), f"missing {name} in the installed wheel"
+          print("OK: Home assets found in installed wheel")
+          EOF
+          /tmp/remo-wheel-test/bin/remo home --help
+
       # #222: entry-point discovery is package metadata, so prove it on the
       # built wheels (fixture plugin + remo-provider-hetzner), not the tree.
       - name: Verify provider-plugin discovery on the built wheels

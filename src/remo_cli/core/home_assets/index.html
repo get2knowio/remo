@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="remo-home-token" content="__REMO_HOME_TOKEN__">
+<title>remo home</title>
+<link rel="stylesheet" href="/assets/home.css">
+<script src="/assets/home.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>remo home</h1>
+  <input id="search" type="search" placeholder="Search projects or hosts" aria-label="Search projects or hosts" autocomplete="off">
+  <button id="refresh" type="button">Refresh</button>
+  <span id="status" role="status"></span>
+</header>
+<main>
+  <p id="notice" hidden></p>
+  <p id="empty" hidden></p>
+  <div id="list"></div>
+</main>
+<div id="consent" role="dialog" aria-modal="true" aria-labelledby="consent-title" hidden>
+  <div class="panel">
+    <h2 id="consent-title">Start this host?</h2>
+    <p id="consent-message"></p>
+    <p id="consent-notice" class="cost"></p>
+    <p class="actions">
+      <button id="consent-start" type="button">Start</button>
+      <button id="consent-cancel" type="button">Cancel</button>
+    </p>
+  </div>
+</div>
+</body>
+</html>

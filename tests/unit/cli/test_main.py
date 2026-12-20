@@ -115,6 +115,7 @@ class TestSubcommandRegistration:
         "list",
         "jobs",
         "ide",
+        "home",
         "doctor",
         "providers",
         "self-update",

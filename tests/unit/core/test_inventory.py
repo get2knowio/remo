@@ -208,7 +208,10 @@ def test_to_dict_and_text(cache):
         "terminals": 2,
         "freshness": "live",
         "observed_at": T1,
+        "container": "unknown",
+        "ide_enabled": None,
     }
+    assert doc["hosts"][0]["startable"] is False
     text = inv.render_text(result)
     assert "box  [ssh, direct]  reachable" in text and "app  terminals: 2" in text
     assert "provider types that are not installed" in text
@@ -242,7 +245,7 @@ def test_default_probe_uses_only_capabilities_and_projects_list(mocker):
     )
     hook = mocker.patch("remo_cli.core.ssh.run_pre_connect_hook")
     obs = inv.default_probe(BOX, 5)
-    assert obs.projects == (("app", 1),)
+    assert obs.projects == (("app", 1, "unknown", None),)
     verbs = [c.args[1] for c in run.call_args_list]
     assert verbs == ["projects list"]
     hook.assert_not_called()
@@ -259,3 +262,264 @@ def test_default_probe_old_tools_need_upgrade(mocker, rc):
     )
     with pytest.raises(HostNeedsUpgrade):
         inv.default_probe(BOX, 5)
+
+
+# ---------------------------------------------------------------------------
+# spec 042: container state, IDE marker, on_host, stopped hosts
+# ---------------------------------------------------------------------------
+
+
+def test_container_and_ide_fields_are_parsed_from_the_probe(cache):
+    obs = _obs(
+        inv.ObservedProject("app", 2, "running", True),
+        inv.ObservedProject("api", None, "stopped", False),
+        ("old", 1),  # a plain two-field tuple
+    )
+    [box] = _collect([BOX], cache, {"box": obs}).hosts
+    assert [(p.name, p.container, p.ide_enabled) for p in box.projects] == [
+        ("app", "running", True),
+        ("api", "stopped", False),
+        ("old", "unknown", None),
+    ]
+
+
+def test_an_unknown_container_value_reads_as_unknown(cache):
+    obs = _obs(inv.ObservedProject("app", 0, "weird", None))
+    [box] = _collect([BOX], cache, {"box": obs}).hosts
+    assert box.projects[0].container == "unknown"
+
+
+def test_the_cache_round_trips_both_new_keys(cache):
+    _collect([BOX], cache, {"box": _obs(inv.ObservedProject("app", 1, "absent", True))}, now=T0)
+    stored = json.loads(cache.read_text())["hosts"]["ssh/box"]["projects"]
+    assert stored == [{"name": "app", "terminals": 1, "container": "absent", "ide": True}]
+    [box] = _collect([BOX], cache, {"box": OSError("down")}).hosts
+    assert [(p.name, p.container, p.ide_enabled, p.freshness) for p in box.projects] == [
+        ("app", "absent", True, "stale")
+    ]
+
+
+def test_an_old_cache_without_the_new_keys_still_loads(cache):
+    cache.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "hosts": {
+                    "ssh/box": {
+                        "observed_at": T0,
+                        "host_tools_version": "4.4.2",
+                        "ide": "available",
+                        "projects": [{"name": "app", "terminals": 1}],
+                    }
+                },
+            }
+        )
+    )
+    [box] = _collect([BOX], cache, {"box": OSError("down")}).hosts
+    assert [(p.container, p.ide_enabled) for p in box.projects] == [("unknown", None)]
+
+
+def test_a_malformed_cached_value_reads_as_unknown(cache):
+    cache.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "hosts": {"ssh/box": {"projects": [{"name": "app", "container": 7, "ide": "yes"}]}},
+            }
+        )
+    )
+    [box] = _collect([BOX], cache, {"box": OSError("down")}).hosts
+    assert (box.projects[0].container, box.projects[0].ide_enabled) == ("unknown", None)
+
+
+def test_on_host_is_called_once_per_host_in_completion_order(cache):
+    gate = threading.Event()
+
+    def slow():
+        gate.wait(5)
+        return _obs(("s", 0))
+
+    seen: list[tuple[str, str]] = []
+
+    def on_host(h):
+        seen.append((h.name, h.state))
+        if h.name == "other":
+            gate.set()
+
+    table = {
+        "box": slow,
+        "other": _obs(("x", 0)),
+        "local": HostNeedsUpgrade("old"),
+    }
+    _collect([BOX, OTHER, LOCAL], cache, table, on_host=on_host, timeout=3)
+    assert sorted(seen) == [("box", "reachable"), ("local", "needs-upgrade"), ("other", "reachable")]
+    assert seen.index(("other", "reachable")) < seen.index(("box", "reachable"))
+
+
+def test_on_host_gets_unreachable_and_not_asked_results(cache, monkeypatch):
+    monkeypatch.setattr(inv, "MAX_CONCURRENT_PROBES", 1)
+    release = threading.Event()
+    seen = {}
+    try:
+        _collect(
+            [BOX, OTHER],
+            cache,
+            {"box": lambda: release.wait(30), "other": _obs()},
+            on_host=lambda h: seen.__setitem__(h.name, (h.state, h.error)),
+            timeout=0.5,
+        )
+    finally:
+        release.set()
+    assert seen["box"] == ("unreachable", "no answer within 0.5s")
+    assert seen["other"][0] == "unreachable" and "not asked" in seen["other"][1]
+
+
+def test_on_host_is_not_required_and_a_failing_callback_never_breaks_discovery(cache):
+    warnings = []
+
+    def boom(h):
+        raise RuntimeError("ui bug")
+
+    result = _collect([BOX], cache, {"box": _obs(("a", 0))}, on_host=boom, warn=warnings.append)
+    assert result.hosts[0].state == "reachable"
+    assert any("ui bug" in w for w in warnings)
+    assert _collect([BOX], cache, {"box": _obs(("a", 0))}).hosts[0].state == "reachable"
+
+
+def test_offline_calls_on_host_too(cache):
+    seen = []
+    collect_inventory([BOX], cache_file=cache, offline=True, on_host=lambda h: seen.append(h.name))
+    assert seen == ["box"]
+
+
+@pytest.fixture
+def state_hook(monkeypatch):
+    """Patch the provider's state query: a dict host name -> answer or callable."""
+    answers: dict[str, object] = {}
+    calls: list[str] = []
+
+    def fake(host):
+        calls.append(host.name)
+        answer = answers.get(host.name, "unknown")
+        if callable(answer):
+            return answer()
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("remo_cli.core.ssh.run_state_hook", fake)
+    return answers, calls
+
+
+def test_a_silent_host_whose_provider_says_stopped_is_stopped(cache, state_hook):
+    answers, calls = state_hook
+    answers["box"] = "stopped"
+    [box] = _collect([BOX], cache, {"box": OSError("timed out")}).hosts
+    assert box.state == "stopped"
+    assert calls == ["box"]
+
+
+@pytest.mark.parametrize("answer", ["running", "unknown", RuntimeError("no creds")])
+def test_any_other_state_answer_leaves_the_host_unreachable(cache, state_hook, answer):
+    answers, _ = state_hook
+    answers["box"] = answer
+    [box] = _collect([BOX], cache, {"box": OSError("timed out")}).hosts
+    assert box.state == "unreachable" and box.error == "timed out"
+
+
+def test_the_state_query_is_not_asked_of_a_host_that_answered(cache, state_hook):
+    _, calls = state_hook
+    _collect([BOX, OTHER], cache, {"box": _obs(), "other": HostNeedsUpgrade("old")})
+    assert calls == []
+
+
+def test_a_state_hook_still_running_at_the_deadline_is_abandoned(cache, state_hook):
+    answers, _ = state_hook
+    release = threading.Event()
+    answers["box"] = lambda: release.wait(30) and "stopped"
+    started = time.monotonic()
+    try:
+        [box] = _collect([BOX], cache, {"box": OSError("timed out")}, timeout=0.5).hosts
+    finally:
+        release.set()
+    assert time.monotonic() - started < 0.5 + inv.DEADLINE_SLACK_S + 1.0
+    assert box.state == "unreachable"
+
+
+def test_startable_needs_both_the_state_hook_and_the_pre_connect_hook():
+    from remo_cli.core.provider_registry import (
+        ConnectionSpec,
+        NameFormat,
+        ProviderDescriptor,
+        temporary_registration,
+    )
+
+    def descriptor(name, **connection):
+        return ProviderDescriptor(
+            type_name=name,
+            display_name=name,
+            default_instance_name="",
+            name_format=NameFormat.FLAT,
+            registry_fields=(),
+            connection=ConnectionSpec(**connection),
+            implementation="remo_cli.providers._nonexistent",
+        )
+
+    cases = {
+        "both042": ({"state_hook": "a.b", "pre_connect_hook": "a.c"}, True),
+        "state042": ({"state_hook": "a.b"}, False),
+        "start042": ({"pre_connect_hook": "a.c"}, False),
+        "none042": ({}, False),
+    }
+    for name, (connection, expected) in cases.items():
+        with temporary_registration(descriptor(name, **connection)):
+            assert inv._startable(KnownHost(name, "x", "h", "u")) is expected
+    assert inv._startable(BOX) is False  # the ssh pseudo-type
+
+
+def test_the_inventory_marks_startable_hosts(cache):
+    result = _collect([BOX], cache, {"box": _obs()})
+    assert result.hosts[0].startable is False
+
+
+def test_the_probe_asks_only_capabilities_and_projects_list_and_never_a_hook(monkeypatch):
+    from remo_cli.core import host_access, remo_host_client, ssh
+
+    calls: list[str] = []
+
+    class Caps:
+        operations = ("projects.list", "ide.open")
+        host_tools_version = "4.4.2"
+
+    class Access:
+        def command_prefix(self, host, batch=False):
+            return ["ssh"]
+
+    monkeypatch.setattr(host_access, "get_host_access", lambda host: Access())
+    monkeypatch.setattr(remo_host_client, "get_capabilities", lambda prefix, timeout: calls.append("capabilities") or Caps())
+    monkeypatch.setattr(
+        remo_host_client,
+        "run_remo_host_json",
+        lambda prefix, verb, timeout: calls.append(verb)
+        or {"projects": [{"name": "a", "terminals": 1, "container": "stopped", "ide": True}, {"name": "b"}]},
+    )
+    monkeypatch.setattr(ssh, "run_pre_connect_hook", lambda host: pytest.fail("a pre-connect hook ran"))
+    monkeypatch.setattr(ssh, "run_state_hook", lambda host: pytest.fail("the state hook ran for a host that answered"))
+    obs = inv.default_probe(BOX, 5.0)
+    assert calls == ["capabilities", "projects list"]
+    assert [tuple(p) for p in obs.projects] == [("a", 1, "stopped", True), ("b", None, "unknown", None)]
+
+
+def test_render_text_shows_stopped_hosts_and_the_container_state(cache, state_hook):
+    answers, _ = state_hook
+    answers["other"] = "stopped"
+    result = _collect(
+        [BOX, OTHER],
+        cache,
+        {"box": _obs(inv.ObservedProject("app", 1, "running", True), ("old", 0)), "other": OSError("x")},
+    )
+    text = inv.render_text(result)
+    assert "other  [ssh, direct]  stopped" in text
+    assert "container: running" in text
+    old_line = next(line for line in text.splitlines() if line.strip().startswith("old"))
+    assert "container" not in old_line

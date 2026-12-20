@@ -15,6 +15,7 @@ until ``--stop``.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 import click
@@ -108,7 +109,8 @@ def _prepare(host: KnownHost, project: str, yes: bool) -> tuple[bool, int | None
     from remo_cli.providers import ide as provider  # noqa: PLC0415
 
     st = provider.status(host, project)
-    if not st.enabled:
+    blocker = provider.open_blocker(host, st, require_devcontainer=False)
+    if blocker is not None and blocker.kind == "not-enabled":
         if not _ask(
             f"Enable the browser editor for '{project}'? This creates an empty .remo-ide "
             "file in the project (kept out of git where it is a repository).",
@@ -123,12 +125,12 @@ def _prepare(host: KnownHost, project: str, yes: bool) -> tuple[bool, int | None
             print_warning(
                 "The project is not a git repository, or its exclude file could not be written; add .remo-ide to its ignore list."
             )
-    if st.devcontainer and not st.runtime_supported:
-        raise PreconditionError(
-            f"'{host.name}' runs the reference devcontainer CLI, which cannot mount the editor "
-            "read-only. The editor needs deacon: rebuild the host with --devcontainer-runtime deacon."
+        blocker = provider.open_blocker(
+            host, dataclasses.replace(st, enabled=True), require_devcontainer=False
         )
-    if st.devcontainer and st.mounted is False and st.container in ("running", "stopped"):
+    if blocker is not None and blocker.kind == "runtime-unsupported":
+        raise PreconditionError(blocker.message)
+    if blocker is not None and blocker.kind == "needs-recreate":
         return _ask_recreate(host, project, st.terminals, yes), st.door_port
     return False, st.door_port
 
@@ -252,7 +254,7 @@ def _open(
     name = _choose_project(host, project)
     recreate, running_port = _prepare(host, name, yes)
     if local:
-        chosen = _local_door_port(host, port, running_port)
+        chosen = provider.local_door_port(host, port, running_port)
     door = f"tcp:{chosen}" if local else "unix"
     # On stderr: stdout's first line is the address (FR-004).
     click.echo(
@@ -298,24 +300,6 @@ def _open(
             + host.name
             + " --stop"
         )
-
-
-def _local_door_port(host: KnownHost, requested: int | None, running: int | None) -> int:
-    """The local host's door port: the one its running door has, else --port or a free one.
-
-    The host runs one door; a request for another port while it runs would be
-    refused (exit 16), and --port on the running port would fail the bind check."""
-    from remo_cli.core import ide as workstation  # noqa: PLC0415
-    from remo_cli.core.errors import PreconditionError  # noqa: PLC0415
-
-    if running is None:
-        return workstation.choose_port(requested)
-    if requested is not None and requested != running:
-        raise PreconditionError(
-            f"The editor's door on this machine already listens on port {running}. "
-            f"Use --port {running}, or stop it first: remo ide {host.name} --stop"
-        )
-    return running
 
 
 def _finish(

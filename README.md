@@ -584,6 +584,14 @@ remo ide my-env --stop              # stop every editor and the front door on th
 The security boundary (login, cookies, ports, what is mounted) is described in
 the [operator handbook](docs/operator-handbook.md#ide-network-boundary).
 
+### Home
+
+`remo home` opens a page on your own machine (`127.0.0.1` only) that lists the
+projects of every host remo knows about and opens one in its browser editor, the
+same way `remo ide` does. It never starts a host without asking first, and never
+enables, recreates or upgrades anything: it names the command instead. A preview;
+see [docs/home.md](docs/home.md).
+
 ### Version Checking
 
 Remo checks that your local CLI and remote environment are running compatible versions before connecting. If the remote is behind, you'll be prompted to update it. Use `--no-update-check` to skip.
@@ -869,6 +877,8 @@ remo ide my-env -p my-app           # Open it in a browser through an SSH forwar
 remo ide my-env -p my-app --no-open # Print the address only
 remo ide my-env --logout            # Invalidate every editor login
 remo ide my-env --stop              # Stop the editors and the front door
+remo home                           # Browser launcher for every host's projects (loopback only)
+remo home --no-open                 # Print the sign-in link instead of opening a browser
 
 # File transfer
 remo cp ./file.txt :/tmp/           # Upload file
