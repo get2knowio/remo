@@ -24,6 +24,7 @@ from typing import Any
 
 from remo_cli.core import ide as workstation
 from remo_cli.core import inventory as inv
+from remo_cli.core import start_consent
 from remo_cli.core.config import LOCAL_HOST_TYPE
 from remo_cli.core.diagnostics import classify_ssh_error
 from remo_cli.core.errors import (
@@ -55,6 +56,8 @@ JOB_TTL_S = 600.0
 SHUTDOWN_GRACE_S = 5.0
 
 ASKING = "asking"
+#: How a person gives consent to start a billable host in Home (``start_consent``).
+CONFIRM_IN_PAGE = "Confirm in the page to start it"
 
 EMPTY_HINT = (
     "Nothing to open yet. Set up this machine with `remo local setup`, add a host with "
@@ -146,14 +149,6 @@ def start_next_step(host: KnownHost) -> str:
         ):
             return f"remo {host.type} start {host.name}"
     return f"remo shell {host.name}"
-
-
-def _cost_notice(host: KnownHost) -> str:
-    from remo_cli.core.provider_registry import get_descriptor, is_provider_type
-
-    if not is_provider_type(host.type):
-        return ""
-    return get_descriptor(host.type).cost_notice or ""
 
 
 def _ide_value(host: inv.InventoryHost, project: inv.InventoryProject) -> str:
@@ -414,13 +409,9 @@ class HomeService:
             result = self._results.get(record.registry_key)
         stopped = result is not None and result.state == inv.STOPPED
         if action == "start-and-open" and stopped and result is not None and result.startable:
-            notice = _cost_notice(known)
-            if (result.billable or notice) and not confirm_start:
-                raise ConsentRequiredError(
-                    f"Starting '{known.name}' can cost money. Confirm in the page to start it; "
-                    "nothing was started.",
-                    cost_notice=notice,
-                )
+            # The same decision and cost notice `remo shell`/`remo ide` use (#379);
+            # Home names no host on a command line, so only the page's confirmation counts.
+            start_consent.gate_start(known, confirmed=confirm_start, how_to_confirm=CONFIRM_IN_PAGE)
         job = LaunchJob(id="l_" + secrets.token_urlsafe(16), target=target, action=action)
         with self._lock:
             if self._closing:

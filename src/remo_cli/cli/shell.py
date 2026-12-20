@@ -208,15 +208,21 @@ def auto_start_host(host):  # noqa: ANN001, ANN201
     refreshed host (new IP). The provider decides, through its
     ``ConnectionSpec.pre_connect_hook``; a no-op for a provider without one.
 
-    Shared by ``connect_to_host`` and ``remo resume``, which must start the
-    instance *before* its host lookup or the lookup hits a stopped box / stale
-    IP and falls back instead of resuming (spec 028 FR-014).
+    Shared by ``connect_to_host``, ``remo ide`` and ``remo resume``, which must
+    start the instance *before* its host lookup or the lookup hits a stopped
+    box / stale IP and falls back instead of resuming (spec 028 FR-014).
+
+    The decision goes through ``core.start_consent``, the gate ``remo home``
+    uses too (#379). The command names the host, which is the person's request
+    to connect and so to start it: ``confirmed=True``, no prompt, as before.
     """
+    from remo_cli.core import start_consent  # noqa: PLC0415
     from remo_cli.core.errors import ProviderError  # noqa: PLC0415
     from remo_cli.core.output import print_error  # noqa: PLC0415
     from remo_cli.core.ssh import run_pre_connect_hook  # noqa: PLC0415
 
     try:
+        start_consent.gate_start(host, confirmed=True)
         return run_pre_connect_hook(host)
     except ProviderError as e:
         print_error(str(e))

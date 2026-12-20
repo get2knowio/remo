@@ -123,7 +123,7 @@ exited) · `restarting → up` | `restarting → disconnected` (3 failures) ·
 |---|---|---|---|
 | `UnknownTargetError` | `PreconditionError` | `unknown-target` | Identifier not issued by this process. |
 | `TargetChangedError` | `PreconditionError` | `target-changed` | Registry entry gone/changed, project gone, door host id changed. |
-| `ConsentRequiredError` | `PreconditionError` | `consent-required` | Start of a stopped billable host without `confirm_start`. Carries `cost_notice`. |
+| `ConsentRequiredError` | `PreconditionError` | `consent-required` | Start of a stopped billable host without `confirm_start`. Carries `cost_notice`. Raised by `core/start_consent.gate_start`, the decision `remo shell`/`remo ide` auto-start share (#379). |
 
 Existing classes map as: `PreconditionError` → `blocked`; `OperationFailedError`
 → `failed`; `UserAbortedError` → not raised by Home.

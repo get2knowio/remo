@@ -31,7 +31,8 @@ existing one and leaves the shared-helper refactor to #372 (R9).
 instance without a prompt (`cli/ide.py` `_open` → `auto_start_host`); Home
 does not reuse that step and requires consent instead. That is a stricter
 policy for a new surface, not a change to `remo ide`, and needs no owner
-decision.
+decision. Since #379 both surfaces take that decision from one helper,
+`core/start_consent.py` (see R9).
 
 ## Decisions
 
@@ -206,6 +207,17 @@ decision.
     `ForwardPool.ensure(host, door_socket, host_id)` → origin + `login_url`.
   - Home never calls `enable`, `recreate`, `_run_tools_upgrade` or
     `auto_start_host`.
+  - One start decision (#379): `core/start_consent.start_decision(host,
+    confirmed=…)` answers billable (the descriptor's `cost_notice`), startable
+    (`state_hook` and `pre_connect_hook`) and consent required (billable and
+    not confirmed), and carries the cost notice; `gate_start` raises
+    `ConsentRequiredError` with `consent_message(name, how_to_confirm)` and the
+    notice. Home passes the page's `confirm_start`; `cli/shell.auto_start_host`
+    (used by `remo shell`, `remo ide`, `remo resume`) passes `confirmed=True`,
+    because the command names the host, so those commands still start a
+    stopped host without a prompt. `core/inventory` takes `billable` and
+    `startable` from the same helper. It reads descriptors only, so it lives
+    in core.
 - **Rationale**: FR-021–FR-026; one source of truth for the refusal decisions
   so CLI and Home cannot drift.
 - **Alternatives**: calling `cli/ide._open` from Home (rejected: Click layer,

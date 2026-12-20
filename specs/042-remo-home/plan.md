@@ -73,6 +73,7 @@ src/remo_cli/
 │   ├── home_forwards.py     # NEW  ForwardPool / OwnedForward on top of core/ide.Forward; restart 1/3/9 s; summary
 │   ├── home_assets/         # NEW  index.html, home.js, home.css (package data)
 │   ├── inventory.py         # EDIT on_host callback; container/ide_enabled per project; host state `stopped` via state hook; `startable`
+│   ├── start_consent.py     # NEW (#379) one start decision: billable, startable, consent required, cost notice; shared with `remo shell`/`remo ide` auto-start
 │   ├── provider_registry.py # EDIT ConnectionSpec.state_hook
 │   ├── ssh.py               # EDIT run_state_hook()
 │   └── errors.py            # EDIT UnknownTargetError, TargetChangedError, ConsentRequiredError
