@@ -13,8 +13,12 @@ from remo_cli.cli.inventory import complete_host_names
 
 @click.command("doctor")
 @click.argument("names", nargs=-1, shell_complete=complete_host_names)
-@click.option("--all", "all_hosts", is_flag=True, default=False, help="Also check every registered host.")
-@click.option("--json", "as_json", is_flag=True, default=False, help="Print one JSON report on stdout.")
+@click.option(
+    "--all", "all_hosts", is_flag=True, default=False, help="Also check every registered host."
+)
+@click.option(
+    "--json", "as_json", is_flag=True, default=False, help="Print one JSON report on stdout."
+)
 @click.option(
     "--timeout",
     type=click.FloatRange(min=1, max=120),
@@ -39,7 +43,12 @@ def doctor(names: tuple[str, ...], all_hosts: bool, as_json: bool, timeout: floa
     """
     import remo_cli
     from remo_cli.core.config import get_ansible_dir, get_remo_home_readonly
-    from remo_cli.core.diagnostics import DoctorReport, render_text, run_hosts_checks, run_workstation_checks
+    from remo_cli.core.diagnostics import (
+        DoctorReport,
+        render_text,
+        run_hosts_checks,
+        run_workstation_checks,
+    )
     from remo_cli.core.errors import PreconditionError
     from remo_cli.core.known_hosts import match_host_name
     from remo_cli.core.output import emit_json
@@ -55,7 +64,9 @@ def doctor(names: tuple[str, ...], all_hosts: bool, as_json: bool, timeout: floa
         for name in names:
             match = match_host_name(list(hosts), name)
             if match is None:
-                raise PreconditionError(f"No host named '{name}' is registered. List them with: remo list --offline")
+                raise PreconditionError(
+                    f"No host named '{name}' is registered. List them with: remo list --offline"
+                )
             targets.append(match)
     checks += run_hosts_checks(targets, local_version=version, timeout=timeout)
     report = DoctorReport(remo_version=version, checks=checks)

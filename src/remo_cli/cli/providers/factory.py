@@ -196,7 +196,9 @@ def _build_create(descriptor: ProviderDescriptor) -> click.Command:
     )
 
 
-def _resolve_entry_for_destroy(descriptor: ProviderDescriptor, display_name: str, kwargs: dict[str, Any]) -> KnownHost:
+def _resolve_entry_for_destroy(
+    descriptor: ProviderDescriptor, display_name: str, kwargs: dict[str, Any]
+) -> KnownHost:
     """Find *display_name*'s registry entry, or build a minimal stub.
 
     The stub covers destroying an instance that was never synced/registered
@@ -279,7 +281,10 @@ UPGRADE_DRY_RUN = dataclasses.replace(
     DRY_RUN, help="Show the upgrade plan (versions, tools, command) and change nothing."
 )
 JSON_FLAG = OptionSpec(
-    name="--json", param="as_json", is_flag=True, default=False,
+    name="--json",
+    param="as_json",
+    is_flag=True,
+    default=False,
     help="With --dry-run: print the plan as one JSON document on stdout.",
 )
 
@@ -308,7 +313,9 @@ def _build_upgrade(descriptor: ProviderDescriptor) -> click.Command:
     )
 
 
-def _print_upgrade_plan(descriptor: ProviderDescriptor, kwargs: dict[str, Any], *, as_json: bool) -> None:
+def _print_upgrade_plan(
+    descriptor: ProviderDescriptor, kwargs: dict[str, Any], *, as_json: bool
+) -> None:
     """Never touches the provider module: no Ansible, no pre-connect hook (FR-040)."""
     from remo_cli.core.known_hosts import upgrade_command_for
     from remo_cli.core.output import emit_json
@@ -541,7 +548,10 @@ def _build_snapshot_group(descriptor: ProviderDescriptor) -> click.Group:
             getattr(module, f"snapshot_{verb}")(entry, snap_name)
 
         return click.Command(
-            name, help=f"{verb.capitalize()} a snapshot.", params=params, callback=provider_command(run)
+            name,
+            help=f"{verb.capitalize()} a snapshot.",
+            params=params,
+            callback=provider_command(run),
         )
 
     group.add_command(_build_mutating("restore", "restore"))
@@ -558,7 +568,9 @@ def _build_snapshot_group(descriptor: ProviderDescriptor) -> click.Group:
         if instance is not None:
             entry = _with_region_override(_resolve_entry(descriptor, instance), region)
             snaps = module.snapshot_list(entry)
-            click.echo(format_snapshot_table(snaps, show_status=show_status, instance_label=instance))
+            click.echo(
+                format_snapshot_table(snaps, show_status=show_status, instance_label=instance)
+            )
             return None
         all_snapshots, any_failure = list_all_snapshots(descriptor.type_name, module.snapshot_list)
         click.echo(format_snapshot_table(all_snapshots, show_status=show_status))
@@ -636,4 +648,3 @@ def build_deprecated_alias_groups(descriptor: ProviderDescriptor) -> list[click.
         )
         for alias in descriptor.deprecated_cli_aliases
     ]
-

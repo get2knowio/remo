@@ -48,10 +48,11 @@ none is available. `--prerelease` selects a manifest-backed pre-release
 from the same list. Tool releases such as `tmux-3.8-r1` are outside both
 channels.
 
-As of December 12, 2026, the latest stable release is
-[`v4.4.2`](https://github.com/get2knowio/remo/releases/tag/v4.4.2), which
-predates the manifest. Keep an existing stable installation until a stable
-release includes the required assets. Choose `--prerelease` to evaluate an RC.
+The latest stable release at the time of this update is `v4.4.2`, which
+predates the manifest. Check the [latest stable release](https://github.com/get2knowio/remo/releases/latest)
+for `manifest.json` under Assets. Keep an existing stable installation until a
+stable release includes the required assets. Choose `--prerelease` to evaluate
+an RC or use a [source checkout](../README.md#other-ways) for features on `main`.
 
 If a version named with `--version` or `--prerelease <version>` has no
 manifest, the installer stops. `remo self-update` and the passive update

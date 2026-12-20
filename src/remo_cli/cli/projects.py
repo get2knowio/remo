@@ -65,7 +65,9 @@ _JSON_HELP = "Print one JSON document on stdout."
 
 @projects.command("move")
 @click.argument("name")
-@click.option("--to", "to", required=True, shell_complete=complete_host_names, help="Destination host.")
+@click.option(
+    "--to", "to", required=True, shell_complete=complete_host_names, help="Destination host."
+)
 @click.option(
     "--from",
     "from_",
@@ -73,7 +75,9 @@ _JSON_HELP = "Print one JSON document on stdout."
     shell_complete=complete_host_names,
     help="Source host (default: the one other host that lists NAME).",
 )
-@click.option("--path", default=None, help="Folder on the destination (default: its projects folder).")
+@click.option(
+    "--path", default=None, help="Folder on the destination (default: its projects folder)."
+)
 @click.option("--include-ignored", is_flag=True, default=False, help="Also copy files Git ignores.")
 @click.option(
     "--delete-source",
@@ -124,7 +128,8 @@ def move(
             return True
         if as_json:
             click.echo(
-                f"{prompt} — a confirmation is needed and --json never prompts; re-run with --yes.", err=True
+                f"{prompt} — a confirmation is needed and --json never prompts; re-run with --yes.",
+                err=True,
             )
             return False
         return confirm(prompt, yes_flag="--yes")
@@ -189,7 +194,8 @@ def backups_remove(host: str, backup_id: str, yes: bool) -> None:
     target = provider.resolve_host(host)
     backup = provider.find_backup(target, backup_id)
     if not yes and not confirm(
-        f"Delete backup {backup.id} of {backup.project} ({backup.path}) on {target.name}?", yes_flag="--yes"
+        f"Delete backup {backup.id} of {backup.project} ({backup.path}) on {target.name}?",
+        yes_flag="--yes",
     ):
         raise UserAbortedError("Not deleted.")
     provider.remove_backup(target, backup.id)

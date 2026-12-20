@@ -24,9 +24,7 @@ from remo_cli.core.config import LOCAL_HOST_TYPE
 from remo_cli.core.errors import PreconditionError
 from remo_cli.models.host import KnownHost
 
-SETUP_HINT = (
-    "remo local setup has not completed on this machine — run: remo local setup"
-)
+SETUP_HINT = "remo local setup has not completed on this machine — run: remo local setup"
 TUNNEL_REFUSAL = (
     "port tunnels do not apply to the local host: its ports are already on this machine"
 )
@@ -125,9 +123,12 @@ class SshAccess:
 
         ssh_opts, ssh_target = build_ssh_opts(host)
         return [
-            "ssh", *ssh_opts,
-            "-o", "ConnectTimeout=10",
-            "-o", "BatchMode=yes",
+            "ssh",
+            *ssh_opts,
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "BatchMode=yes",
             ssh_target,
             command,
         ]

@@ -335,9 +335,11 @@ uv sync --all-extras && uv run --no-sync pytest plugins/hetzner/tests  # the Het
 uv sync --all-extras && uv run --no-sync pytest plugins/ec2/tests      # the EC2 plugin's suite
 scripts/check_plugin_wheels.sh dist   # after `uv build --wheel --all-packages -o dist`
 
-# Type checking and linting
+# Type checking, linting and formatting
 uv run mypy src/remo_cli
-uv run ruff check src/remo_cli
+uv run ruff check src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
+uv run ruff format --check --exclude src/remo_cli/web \
+  src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
 uv run ruff format --check plugins/hetzner plugins/ec2   # CI-enforced for the plugins (src + tests)
 
 # Regenerate the console's generated API/frame types (feature 020) after a service
@@ -487,8 +489,7 @@ made conditional to get a build green — fix the code or amend the gate by PR.
 | Docs structure | `uv run pytest tests/unit/test_docs_structure.py` | Principle VIII |
 | Schema drift (Python) | `uv run pytest tests/unit/test_schema_drift.py` | Principle IV |
 | Schema drift (Node) | `cd frontend && npm run check:types-fresh` | Principle IV |
-| Lint | `uv run ruff check src/remo_cli` | Code Style |
-| Types | `uv run mypy src/remo_cli` | Code Style |
+| Lint & Types | Ruff lint, Ruff formatting (active CLI and release tools), and mypy | Code Style |
 | Frontend | `cd frontend && npm run lint && npm run test && npm run build` | Code Style |
 | Browser geometry | `cd frontend && npm run test:geometry` | Terminal grid fits its box (jsdom cannot check this) |
 | Host scripts (macOS) | `host-scripts-macos` job: Homebrew bash + tmux + fzf, host-script tests on `macos-latest` | Host scripts run on BSD userland (029) |
@@ -589,8 +590,9 @@ Only the newest three entries live here — `update-agent-context.sh` discards t
 **The in-repo web console is deprecated and frozen** (`web` extra, `src/remo_cli/web/`, `frontend/`,
 `remo web ...`, the `remo-web` image): no new features, only fixes for security problems and
 breakage. It will not be removed before the release after the one that ships a working browser
-IDE for every kind of host remo supports (`remo ide` is planned, not built), and only after a check
-that nothing else depends on it. Do not start new web work; see `docs/web-session-interface.md`.
+IDE for every kind of host remo supports, and only after a check that nothing else depends on it.
+`remo ide` is implemented on `main`. See `docs/support-matrix.md` for host qualification
+and `docs/web-session-interface.md` for the removal policy.
 <!-- MANUAL ADDITIONS END -->
 
 <!-- SPECKIT START -->

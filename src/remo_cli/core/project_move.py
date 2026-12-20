@@ -183,7 +183,8 @@ class Manifest:
             raise MalformedHostAnswer("'digest' is not a SHA-256")
         git = payload.get("git")
         if git is not None and not (
-            isinstance(git, dict) and all(isinstance(git.get(k), str) for k in ("head", "refs_digest", "status_digest"))
+            isinstance(git, dict)
+            and all(isinstance(git.get(k), str) for k in ("head", "refs_digest", "status_digest"))
         ):
             raise MalformedHostAnswer("'git' has the wrong shape")
         return cls(

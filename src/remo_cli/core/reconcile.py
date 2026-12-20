@@ -342,17 +342,13 @@ def render_plan(
     if plan.retained_unmarked:
         names = ", ".join(plan.retained_unmarked)
         entries = _plural(len(plan.retained_unmarked), "entry is", "entries are")
-        print_info(
-            f"{len(plan.retained_unmarked)} retained {entries} not remo-marked: {names}"
-        )
+        print_info(f"{len(plan.retained_unmarked)} retained {entries} not remo-marked: {names}")
         if mark_cmd:
             print_info(f"Mark permanently: {mark_cmd}")
 
     if plan.skipped_unmarked:
         names = ", ".join(plan.skipped_unmarked)
-        print_info(
-            f"Skipped {len(plan.skipped_unmarked)} unmarked instance(s): {names}"
-        )
+        print_info(f"Skipped {len(plan.skipped_unmarked)} unmarked instance(s): {names}")
         print_info("Adopt this run: rerun with --all")
         if mark_cmd:
             print_info(f"Mark permanently: {mark_cmd}")
@@ -425,14 +421,11 @@ def apply_plan(plan: ReconcilePlan) -> None:
         current_in_scope = tuple(h for h in full if plan.scope.in_update_scope(h))
         if _host_fingerprint_set(current_in_scope) != _host_fingerprint_set(plan.baseline):
             raise ReconcileConflictError(
-                f"the registry changed for {plan.scope.describe()} after this "
-                "plan was built"
+                f"the registry changed for {plan.scope.describe()} after this plan was built"
             )
 
         out_of_scope = [h for h in full if not plan.scope.in_update_scope(h)]
-        reconciled = (
-            [after for _before, after in plan.updated] + plan.unchanged + plan.added
-        )
+        reconciled = [after for _before, after in plan.updated] + plan.unchanged + plan.added
         return out_of_scope + reconciled
 
     mutate_registry(_mutator)

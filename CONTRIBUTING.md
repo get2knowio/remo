@@ -72,12 +72,19 @@ uv sync --all-extras
 uv run --no-sync pytest plugins/hetzner/tests
 uv run --no-sync pytest plugins/ec2/tests
 
-# lint and types
-uv run ruff check src/remo_cli && uv run mypy src/remo_cli
+# lint, formatting and types
+uv run ruff check src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
+uv run ruff format --check --exclude src/remo_cli/web \
+  src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
+uv run ruff format --check plugins/ec2 plugins/hetzner
+uv run mypy src/remo_cli
 
 # the docs gates alone (fast)
 uv run --no-sync pytest tests/unit/test_docs_*.py tests/unit/test_architecture.py
 ```
+
+Omit `--check` to apply Ruff formatting. The core formatting scope covers the
+active Python CLI and release tools. The deprecated web console remains frozen.
 
 - The transport tests start a real OpenSSH server on loopback; install
   `openssh-server` and `rsync` and set `REMO_REQUIRE_SSHD_FIXTURE=1` so a

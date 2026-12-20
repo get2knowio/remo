@@ -57,7 +57,9 @@ def host_key_policy_cmd() -> None:
 
 @connector.command("enroll")
 @click.argument("name")
-@click.option("--activation-id", "activation_id", required=True, help="Hybrid activation ID (not a secret).")
+@click.option(
+    "--activation-id", "activation_id", required=True, help="Hybrid activation ID (not a secret)."
+)
 @click.option("--region", required=True, help="AWS region the activation was created in.")
 @click.option(
     "--expose",
@@ -90,7 +92,14 @@ def host_key_policy_cmd() -> None:
     help="PEP 508 / git spec for remo-cli (Constitution IX Tier 1 testing); mutually "
     "exclusive with --remo-version.",
 )
-@click.option("--verbose", "-v", "verbose", is_flag=True, default=False, help="Stream raw ansible-playbook output.")
+@click.option(
+    "--verbose",
+    "-v",
+    "verbose",
+    is_flag=True,
+    default=False,
+    help="Stream raw ansible-playbook output.",
+)
 @provider_command
 def enroll_cmd(
     name: str,
@@ -152,8 +161,15 @@ def status_cmd(name: str) -> int:
 
 @connector.command("unenroll")
 @click.argument("name")
-@click.option("--purge", is_flag=True, default=False, help="Also remove the state dir, install dir, and run-as user.")
-@click.option("--yes", "-y", "assume_yes", is_flag=True, default=False, help="Skip the confirmation prompt.")
+@click.option(
+    "--purge",
+    is_flag=True,
+    default=False,
+    help="Also remove the state dir, install dir, and run-as user.",
+)
+@click.option(
+    "--yes", "-y", "assume_yes", is_flag=True, default=False, help="Skip the confirmation prompt."
+)
 @provider_command
 def unenroll_cmd(name: str, purge: bool, assume_yes: bool) -> int:
     """Stop the agent and remove NAME's local connector registration material."""

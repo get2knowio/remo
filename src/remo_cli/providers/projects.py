@@ -47,9 +47,7 @@ def resolve_host(name: str) -> KnownHost:
     """Resolve *name* exactly as ``remo shell NAME`` does, or raise."""
     host = find_remo_host_by_name(name)
     if host is None:
-        raise PreconditionError(
-            f"No host named '{name}' is registered. List them with: remo shell"
-        )
+        raise PreconditionError(f"No host named '{name}' is registered. List them with: remo shell")
     return host
 
 
@@ -73,9 +71,7 @@ def _run(host: KnownHost, verb: str, **kwargs: str | None) -> dict[str, Any]:
 def add_project(host: KnownHost, path: str, name: str | None = None) -> dict[str, Any]:
     # The local host's PATH is resolved here, against this shell's directory; a
     # remote PATH is sent verbatim and the host expands a leading ``~/``.
-    target = (
-        os.path.abspath(os.path.expanduser(path)) if host.type == LOCAL_HOST_TYPE else path
-    )
+    target = os.path.abspath(os.path.expanduser(path)) if host.type == LOCAL_HOST_TYPE else path
     result = _run(host, "projects add", path=target, name=name)
     print_success(f"Added '{result.get('name', name)}' → {result.get('path', target)}")
     return result
@@ -108,7 +104,15 @@ def render_projects(projects: list[dict[str, Any]], host: KnownHost | None = Non
         if status == "missing":
             status = f"missing — re-add: {add} <new-path> --name {p.get('name', '')}"
         count = parse_terminal_count(p.get("terminals"))
-        rows.append((str(p.get("name", "")), str(p.get("path", "")), source, "?" if count is None else str(count), status))
+        rows.append(
+            (
+                str(p.get("name", "")),
+                str(p.get("path", "")),
+                source,
+                "?" if count is None else str(count),
+                status,
+            )
+        )
     if not rows:
         return f"No projects yet. Add one with: {add} PATH"
     w1 = max(len("NAME"), *(len(r[0]) for r in rows))

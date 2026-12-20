@@ -245,7 +245,9 @@ def repoint(old_host: str, project: str, new_host: str) -> int:
             changed = 0
             for key, rec in list(records.items()):
                 if rec.host == old_host and rec.project == project:
-                    records[key] = TabRecord(host=new_host, project=project, recorded_at=rec.recorded_at)
+                    records[key] = TabRecord(
+                        host=new_host, project=project, recorded_at=rec.recorded_at
+                    )
                     changed += 1
             if changed:
                 _write_all(records)

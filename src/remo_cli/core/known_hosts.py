@@ -43,7 +43,10 @@ def _is_host_scoped_type(type_name: str) -> bool:
     """
     from remo_cli.core.provider_registry import NameFormat, get_descriptor, is_provider_type  # noqa: PLC0415
 
-    return is_provider_type(type_name) and get_descriptor(type_name).name_format is NameFormat.HOST_SCOPED
+    return (
+        is_provider_type(type_name)
+        and get_descriptor(type_name).name_format is NameFormat.HOST_SCOPED
+    )
 
 
 def upgrade_command_for(host: KnownHost, *, host_kind: str | None = None) -> str:
@@ -117,8 +120,7 @@ def _print_migration_notice(report: MigrationReport) -> None:
         for line in report.skipped_lines:
             print_warning(f"  {line!r}")
     print_info(
-        "Note: the next `remo web push` will re-verify all instances (the "
-        "registry format changed)."
+        "Note: the next `remo web push` will re-verify all instances (the registry format changed)."
     )
     _print_tagging_notice(report)
 
@@ -315,9 +317,7 @@ def guard_added_ssh_host_only(name: str) -> KnownHost:
             f"configure over SSH. Refresh its tools with: remo local setup"
         )
 
-    entry = next(
-        (h for h in hosts if h.type == ADDED_HOST_TYPE and h.name == name), None
-    )
+    entry = next((h for h in hosts if h.type == ADDED_HOST_TYPE and h.name == name), None)
     if entry is not None:
         return entry
 

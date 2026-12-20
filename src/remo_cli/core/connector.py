@@ -205,9 +205,7 @@ def decode_target(raw: str) -> TargetV1:
     try:
         text = decoded.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ConnectorRefusal(
-            ErrorCode.BAD_TARGET, "decoded target is not valid UTF-8"
-        ) from exc
+        raise ConnectorRefusal(ErrorCode.BAD_TARGET, "decoded target is not valid UTF-8") from exc
 
     try:
         obj = json.loads(text)
@@ -454,10 +452,15 @@ def connector_attach_argv(host: KnownHost, project: str, state: Path) -> list[st
         use_registry_identity=False,
         multiplex=False,
         ssh_extra_opts=[
-            "-o", "ControlMaster=no",
-            "-o", "ControlPath=none",
-            "-o", "GlobalKnownHostsFile=none",
-            "-o", "HostKeyAlgorithms=ssh-ed25519",
-            "-o", "StrictHostKeyChecking=yes",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "GlobalKnownHostsFile=none",
+            "-o",
+            "HostKeyAlgorithms=ssh-ed25519",
+            "-o",
+            "StrictHostKeyChecking=yes",
         ],
     )

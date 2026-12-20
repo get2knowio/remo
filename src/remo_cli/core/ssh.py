@@ -181,9 +181,12 @@ def build_ssh_opts(
     if multiplex:
         resolved_control_dir = resolve_ssh_control_dir(control_dir)
         ssh_opts += [
-            "-o", "ControlMaster=auto",
-            "-o", f"ControlPath={resolved_control_dir}/remo-%r@%h-%p",
-            "-o", "ControlPersist=60s",
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            f"ControlPath={resolved_control_dir}/remo-%r@%h-%p",
+            "-o",
+            "ControlPersist=60s",
         ]
 
     # ------------------------------------------------------------------
@@ -224,8 +227,10 @@ def build_ssh_opts(
         effective_identity = os.environ.get("REMO_SSH_IDENTITY_FILE") or None
     if effective_identity is not None:
         ssh_opts += [
-            "-o", f"IdentityFile={effective_identity}",
-            "-o", "IdentitiesOnly=yes",
+            "-o",
+            f"IdentityFile={effective_identity}",
+            "-o",
+            "IdentitiesOnly=yes",
         ]
     effective_known_hosts = known_hosts_file or os.environ.get("REMO_SSH_KNOWN_HOSTS_FILE")
     if effective_known_hosts:
@@ -388,14 +393,14 @@ def reset_terminal(saved_attrs: list | None = None) -> None:
     tty settings; otherwise falls back to ``stty sane``.
     """
     sys.stdout.write(
-        "\033[?1000l"   # disable X10 mouse tracking
-        "\033[?1002l"   # disable button-event mouse tracking
-        "\033[?1003l"   # disable any-event mouse tracking
-        "\033[?1006l"   # disable SGR mouse mode
-        "\033[?1049l"   # exit alternate screen buffer
-        "\033[?2004l"   # disable bracketed paste
-        "\033[?1l"      # reset application cursor keys
-        "\033[?25h"     # show cursor
+        "\033[?1000l"  # disable X10 mouse tracking
+        "\033[?1002l"  # disable button-event mouse tracking
+        "\033[?1003l"  # disable any-event mouse tracking
+        "\033[?1006l"  # disable SGR mouse mode
+        "\033[?1049l"  # exit alternate screen buffer
+        "\033[?2004l"  # disable bracketed paste
+        "\033[?1l"  # reset application cursor keys
+        "\033[?25h"  # show cursor
     )
     sys.stdout.flush()
     if saved_attrs is not None:
@@ -728,7 +733,9 @@ def check_local_port(port: int) -> None:
                 f"Local port {port} cannot be bound on this machine (permission denied): "
                 "choose another port"
             ) from exc
-        raise PreconditionError(f"Local port {port} cannot be bound on this machine: {exc}") from exc
+        raise PreconditionError(
+            f"Local port {port} cannot be bound on this machine: {exc}"
+        ) from exc
     finally:
         probe.close()
 
@@ -832,9 +839,12 @@ def shell_connect(
         # flags outright and run the session without them (measured, rc 0):
         # the command-line value beats the config's here too.
         tunnel_opts += [
-            "-o", "ControlPath=none",
-            "-o", "ExitOnForwardFailure=yes",
-            "-o", "ClearAllForwardings=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ClearAllForwardings=no",
         ]
     for tunnel in tunnel_specs:
         tunnel_opts += tunnel.ssh_args()
@@ -980,12 +990,18 @@ def shell_connect(
                 f"~/.local/bin/project-launch --project {shlex.quote(project)} "
                 f"--check-receipt {receipt}"
             )
-            control_opts = ["-o", "BatchMode=yes", "-o", "SendEnv=REMO_TAB_KEY"] if access.remote else []
+            control_opts = (
+                ["-o", "BatchMode=yes", "-o", "SendEnv=REMO_TAB_KEY"] if access.remote else []
+            )
             control = access.interactive_argv(host, command, tty=False, extra_opts=control_opts)
             try:
                 proof = subprocess.run(
-                    control, env=run_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, timeout=5,
+                    control,
+                    env=run_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
                 )
             except (OSError, subprocess.TimeoutExpired):
                 pass  # Preserve the preceding confirmed route if the host is unavailable.

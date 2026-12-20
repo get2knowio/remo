@@ -140,8 +140,7 @@ def get_project_root() -> Path:
         parent = current.parent
         if parent == current:
             raise RuntimeError(
-                "Could not find pyproject.toml walking up from "
-                f"{Path(__file__).resolve()}"
+                f"Could not find pyproject.toml walking up from {Path(__file__).resolve()}"
             )
         current = parent
 

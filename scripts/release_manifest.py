@@ -5,6 +5,7 @@ Stdlib only: it runs in CI before anything is installed, and install.sh parses
 its output with grep/sed, so the line layout is normative
 (contracts/release-manifest.md). The file is still valid JSON.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -33,7 +34,7 @@ def _dumps(value: object) -> str:
 
 def render_manifest(data: dict) -> str:
     head = ",".join(f'"{k}":{_dumps(data[k])}' for k in HEADER_KEYS)
-    lines = [f"{{{head},\"components\":["]
+    lines = [f'{{{head},"components":[']
     comps = data["components"]
     for i, c in enumerate(comps):
         body = ",".join(f'"{k}":{_dumps(c[k])}' for k in KEYS)
@@ -45,8 +46,9 @@ def render_manifest(data: dict) -> str:
 def _wheel_metadata(path: Path) -> tuple[str, str]:
     try:
         with zipfile.ZipFile(path) as zf:
-            names = [n for n in zf.namelist()
-                     if n.endswith(".dist-info/METADATA") and n.count("/") == 1]
+            names = [
+                n for n in zf.namelist() if n.endswith(".dist-info/METADATA") and n.count("/") == 1
+            ]
             if not names:
                 raise ManifestError(f"{path.name}: no *.dist-info/METADATA")
             text = zf.read(names[0]).decode("utf-8", "replace")
@@ -111,13 +113,23 @@ def build(dist: Path, tag: str, channel: str, repo: str) -> dict:
         if n == CLI_DIST:
             name, kind = CLI_DIST, "cli"
         elif n.startswith(PLUGIN_PREFIX) and len(n) > len(PLUGIN_PREFIX):
-            name, kind = n[len(PLUGIN_PREFIX):], "plugin"
+            name, kind = n[len(PLUGIN_PREFIX) :], "plugin"
         else:
             raise ManifestError(
                 f"{whl.name}: unexpected distribution '{dist_name}' "
-                f"(only {CLI_DIST} and {PLUGIN_PREFIX}* are released)")
-        comps.append({"name": name, "dist": n, "version": version, "kind": kind,
-                      "file": whl.name, "url": base + whl.name, "sha256": _sha256(whl)})
+                f"(only {CLI_DIST} and {PLUGIN_PREFIX}* are released)"
+            )
+        comps.append(
+            {
+                "name": name,
+                "dist": n,
+                "version": version,
+                "kind": kind,
+                "file": whl.name,
+                "url": base + whl.name,
+                "sha256": _sha256(whl),
+            }
+        )
     clis = [c for c in comps if c["kind"] == "cli"]
     if len(clis) != 1:
         raise ManifestError(f"expected exactly one {CLI_DIST} wheel in {dist}, found {len(clis)}")
@@ -125,10 +137,17 @@ def build(dist: Path, tag: str, channel: str, repo: str) -> dict:
     if tag != _expected_tag(release, channel):
         raise ManifestError(
             f"tag '{tag}' does not name release {release} "
-            f"(expected '{_expected_tag(release, channel)}')")
+            f"(expected '{_expected_tag(release, channel)}')"
+        )
     comps.sort(key=lambda c: (c["kind"] != "cli", c["name"]))
-    return {"format": 1, "release": release, "tag": tag,
-            "channel": channel, "repo": repo, "components": comps}
+    return {
+        "format": 1,
+        "release": release,
+        "tag": tag,
+        "channel": channel,
+        "repo": repo,
+        "components": comps,
+    }
 
 
 def verify(dist: Path, manifest: Path, tag: str | None) -> None:
@@ -156,7 +175,8 @@ def verify(dist: Path, manifest: Path, tag: str | None) -> None:
     if mtag != _expected_tag(data["release"], data["channel"]):
         raise ManifestError(
             f"tag '{mtag}' does not name release {data['release']} "
-            f"(expected '{_expected_tag(data['release'], data['channel'])}')")
+            f"(expected '{_expected_tag(data['release'], data['channel'])}')"
+        )
     base = f"https://github.com/{repo}/releases/download/{mtag}/"
     seen: set[str] = set()
     listed: set[str] = set()
@@ -172,7 +192,8 @@ def verify(dist: Path, manifest: Path, tag: str | None) -> None:
                 raise ManifestError(f"cli component must be named {CLI_DIST}, got '{n}'")
             if c["version"] != data["release"]:
                 raise ManifestError(
-                    f"cli version {c['version']} differs from release {data['release']}")
+                    f"cli version {c['version']} differs from release {data['release']}"
+                )
         elif c["kind"] == "plugin":
             if n == "web":
                 raise ManifestError("a plugin may not be named 'web' (reserved for the extra)")

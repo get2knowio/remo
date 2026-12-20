@@ -127,8 +127,7 @@ def select_deployment(cache: PushCache, selector: str | None) -> str:
         if len(matches) == 1:
             return matches[0]
         raise DriftError(
-            f"no cached deployment matches {selector!r}; known deployments: "
-            f"{', '.join(ids)}"
+            f"no cached deployment matches {selector!r}; known deployments: {', '.join(ids)}"
         )
     if len(ids) == 1:
         return ids[0]
@@ -165,10 +164,7 @@ def render_drift(report: DriftReport) -> None:
     type_width = max(len(e.type) for e in report.entries)
     for e in report.entries:
         color = _color[e.state]
-        print(
-            f"  {e.name:<{name_width}}  {e.type:<{type_width}}  "
-            f"{color}{e.state.value}{NC}"
-        )
+        print(f"  {e.name:<{name_width}}  {e.type:<{type_width}}  {color}{e.state.value}{NC}")
 
     print(
         f"\n  {len(report.new)} new, {len(report.changed)} changed, "

@@ -136,17 +136,13 @@ def parse_ssh_target(
         host_part = rest[1:closing]
         remainder = rest[closing + 1 :]
         if remainder and not remainder.startswith(":"):
-            raise ValueError(
-                f"'{target}': unexpected characters after ']': {remainder!r}"
-            )
+            raise ValueError(f"'{target}': unexpected characters after ']': {remainder!r}")
         port_str = remainder[1:] if remainder else ""
         if port_str:
             try:
                 embedded_port: int | None = int(port_str)
             except ValueError:
-                raise ValueError(
-                    f"'{target}': port '{port_str}' is not a number"
-                ) from None
+                raise ValueError(f"'{target}': port '{port_str}' is not a number") from None
         else:
             embedded_port = None
     elif rest.count(":") > 1:
@@ -159,9 +155,7 @@ def parse_ssh_target(
         try:
             embedded_port = int(port_str)
         except ValueError:
-            raise ValueError(
-                f"'{target}': port '{port_str}' is not a number"
-            ) from None
+            raise ValueError(f"'{target}': port '{port_str}' is not a number") from None
     else:
         host_part = rest
         embedded_port = None
@@ -222,9 +216,7 @@ def verify_reachable(host: KnownHost, timeout: int = 10) -> tuple[bool, str | No
         "true",
     ]
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout + 5
-        )
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
     except subprocess.TimeoutExpired:
         return False, f"SSH timed out after {timeout + 5}s"
     except OSError as e:
@@ -427,11 +419,7 @@ def configure(
     print_info(f"Checking SSH reachability of {target}...")
     ok, err = verify_reachable(entry)
     if not ok:
-        raise PreconditionError(
-            f"Cannot reach {target}:\n"
-            f"  {err}\n"
-            f"  Nothing was configured."
-        )
+        raise PreconditionError(f"Cannot reach {target}:\n  {err}\n  Nothing was configured.")
 
     print_info(f"Configuring {target}...")
 
@@ -465,7 +453,9 @@ def configure(
         try:
             _reject_unsafe_field("known_hosts path", service_known_hosts)
         except ValueError as e:
-            raise PreconditionError(f"$REMO_SSH_KNOWN_HOSTS_FILE has an unusable value: {e}.") from None
+            raise PreconditionError(
+                f"$REMO_SSH_KNOWN_HOSTS_FILE has an unusable value: {e}."
+            ) from None
         extra_vars.extend(["-e", json.dumps({"remo_ssh_known_hosts_file": service_known_hosts})])
     extra_vars.extend(build_configure_extra_vars(tools_only, tools_skip))
 
@@ -479,9 +469,7 @@ def configure(
         ) from e
 
     if rc != 0:
-        raise OperationFailedError(
-            f"Failed to configure '{name}' (playbook rc={rc})."
-        )
+        raise OperationFailedError(f"Failed to configure '{name}' (playbook rc={rc}).")
 
     print_success(f"Configured '{name}'.")
     print_info(f"Connect with:  remo shell {name}")
@@ -565,9 +553,7 @@ def remove(*, name: str, assume_yes: bool = False, forget: bool = False) -> int:
             return UserAbortedError.exit_code
 
     remove_known_host(ADDED_HOST_TYPE, name)
-    print_success(
-        f"Removed '{name}' from the registry. The remote environment was not modified."
-    )
+    print_success(f"Removed '{name}' from the registry. The remote environment was not modified.")
     return 0
 
 
@@ -579,9 +565,7 @@ def _forget_provider_entry(name: str, matches: list[KnownHost], *, assume_yes: b
     the name is ambiguous across provider types rather than guessing which
     one to drop (FR-010).
     """
-    provider_matches = [
-        h for h in matches if h.type not in (ADDED_HOST_TYPE, LOCAL_HOST_TYPE)
-    ]
+    provider_matches = [h for h in matches if h.type not in (ADDED_HOST_TYPE, LOCAL_HOST_TYPE)]
     types = sorted({h.type for h in provider_matches})
     if len(types) > 1:
         print_error(

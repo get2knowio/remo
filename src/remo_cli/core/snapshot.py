@@ -98,9 +98,7 @@ def handle_destroy_snapshot_cleanup(
     if not snapshots:
         return  # FR-023 — instance has no snapshots; destroy proceeds unchanged.
 
-    print_warning(
-        f"Instance '{instance}' has {len(snapshots)} snapshot(s):"
-    )
+    print_warning(f"Instance '{instance}' has {len(snapshots)} snapshot(s):")
     print(format_snapshot_table(snapshots, show_status=show_status))
     print()
 

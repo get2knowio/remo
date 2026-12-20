@@ -160,14 +160,18 @@ def load_cache(path: Path, warn: Callable[[str], None] | None = None) -> dict[st
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("schema") != CACHE_SCHEMA:
-            raise ValueError(f"unsupported schema {data.get('schema') if isinstance(data, dict) else None!r}")
+            raise ValueError(
+                f"unsupported schema {data.get('schema') if isinstance(data, dict) else None!r}"
+            )
         hosts = data.get("hosts")
         if not isinstance(hosts, dict):
             raise ValueError("'hosts' is not an object")
         return {k: v for k, v in hosts.items() if isinstance(k, str) and isinstance(v, dict)}
     except (OSError, ValueError) as e:
         if warn is not None:
-            warn(f"Ignoring the inventory cache {path} ({e}); it is rebuilt on the next `remo list`.")
+            warn(
+                f"Ignoring the inventory cache {path} ({e}); it is rebuilt on the next `remo list`."
+            )
         return {}
 
 
@@ -175,7 +179,13 @@ def save_cache(path: Path, entries: dict[str, dict[str, Any]]) -> None:
     from remo_cli.core.atomic_file import atomic_write_json
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(path, {"schema": CACHE_SCHEMA, "hosts": entries}, indent=2, trailing_newline=True, mode=0o600)
+    atomic_write_json(
+        path,
+        {"schema": CACHE_SCHEMA, "hosts": entries},
+        indent=2,
+        trailing_newline=True,
+        mode=0o600,
+    )
 
 
 def cached_project_names(host_name: str | None = None, *, path: Path | None = None) -> list[str]:
@@ -201,7 +211,12 @@ def _observation_to_cache(obs: Observation, observed_at: str) -> dict[str, Any]:
     for raw in obs.projects:
         p = ObservedProject(*raw)
         projects.append(
-            {"name": p.name, "terminals": p.terminals, "container": p.container, "ide": p.ide_enabled}
+            {
+                "name": p.name,
+                "terminals": p.terminals,
+                "container": p.container,
+                "ide": p.ide_enabled,
+            }
         )
     return {
         "observed_at": observed_at,
@@ -211,7 +226,9 @@ def _observation_to_cache(obs: Observation, observed_at: str) -> dict[str, Any]:
     }
 
 
-def _projects_from_cache(entry: dict[str, Any], host: str, freshness: str) -> list[InventoryProject]:
+def _projects_from_cache(
+    entry: dict[str, Any], host: str, freshness: str
+) -> list[InventoryProject]:
     observed_at = entry.get("observed_at") if isinstance(entry.get("observed_at"), str) else None
     out = []
     for p in entry.get("projects", []):
@@ -222,7 +239,9 @@ def _projects_from_cache(entry: dict[str, Any], host: str, freshness: str) -> li
             InventoryProject(
                 name=p["name"],
                 host=host,
-                terminals=terminals if isinstance(terminals, int) and not isinstance(terminals, bool) else None,
+                terminals=terminals
+                if isinstance(terminals, int) and not isinstance(terminals, bool)
+                else None,
                 freshness=freshness,
                 observed_at=observed_at,
                 container=_container_value(p.get("container")),
@@ -275,7 +294,9 @@ def default_probe(host: KnownHost, timeout: float) -> Observation:
                     )
                 )
     ide = IDE_AVAILABLE if any(op.startswith("ide.") for op in caps.operations) else IDE_UNAVAILABLE
-    return Observation(host_tools_version=caps.host_tools_version or None, ide=ide, projects=tuple(projects))
+    return Observation(
+        host_tools_version=caps.host_tools_version or None, ide=ide, projects=tuple(projects)
+    )
 
 
 def _transport(host: KnownHost) -> str:
@@ -372,7 +393,9 @@ def collect_inventory(
         entry = cache.get(cache_key(host))
         if entry is not None:
             item.projects = _projects_from_cache(entry, item.name, freshness)
-            item.observed_at = entry.get("observed_at") if isinstance(entry.get("observed_at"), str) else None
+            item.observed_at = (
+                entry.get("observed_at") if isinstance(entry.get("observed_at"), str) else None
+            )
             tv = entry.get("host_tools_version")
             item.host_tools_version = tv if isinstance(tv, str) else None
             ide = entry.get("ide")
@@ -383,7 +406,9 @@ def collect_inventory(
         for i in base:
             from_cache(i, CACHED)
             emit(i)
-        return Inventory(generated_at, [results[i] for i in range(len(host_list))], unlisted_entries)
+        return Inventory(
+            generated_at, [results[i] for i in range(len(host_list))], unlisted_entries
+        )
 
     updated = dict(cache)
     deadline = time.monotonic() + timeout + DEADLINE_SLACK_S
@@ -408,7 +433,9 @@ def collect_inventory(
                 state = "unknown"
             raise _NoAnswer(e, state) from e
 
-    futures: dict[Future[Observation], int] = {pool.submit(ask, i): i for i in range(len(host_list))}
+    futures: dict[Future[Observation], int] = {
+        pool.submit(ask, i): i for i in range(len(host_list))
+    }
     pending = set(futures)
     try:
         while pending:
@@ -438,7 +465,9 @@ def collect_inventory(
                     else:
                         item.state = UNREACHABLE
                         item.error = _error_text(e.cause if isinstance(e, _NoAnswer) else e)
-                        item.remedy = "check that the host is running and reachable: remo doctor " + item.name
+                        item.remedy = (
+                            "check that the host is running and reachable: remo doctor " + item.name
+                        )
                     emit(i)
                     continue
                 observed_at = now()
@@ -475,9 +504,9 @@ def collect_inventory(
         if i in asked:
             base[i].error = f"no answer within {timeout:g}s"
         else:
-            base[i].error = (
-                f"not asked: more than {MAX_CONCURRENT_PROBES} hosts were still answering when time ran out"
-            )
+            base[
+                i
+            ].error = f"not asked: more than {MAX_CONCURRENT_PROBES} hosts were still answering when time ran out"
         base[i].remedy = "check that the host is running and reachable: remo doctor " + base[i].name
         emit(i)
 
@@ -515,8 +544,14 @@ def render_text(inventory: Inventory) -> str:
             width = max(len(p.name) for p in host.projects)
             for p in host.projects:
                 count = "?" if p.terminals is None else str(p.terminals)
-                note = "" if p.freshness == LIVE else f"  ({p.freshness}, seen {p.observed_at or 'unknown'})"
-                container = "" if p.container == CONTAINER_UNKNOWN else f"  container: {p.container}"
+                note = (
+                    ""
+                    if p.freshness == LIVE
+                    else f"  ({p.freshness}, seen {p.observed_at or 'unknown'})"
+                )
+                container = (
+                    "" if p.container == CONTAINER_UNKNOWN else f"  container: {p.container}"
+                )
                 lines.append(f"  {p.name:<{width}}  terminals: {count}{container}{note}")
         elif host.state == REACHABLE:
             lines.append("  (no projects)")

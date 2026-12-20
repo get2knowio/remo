@@ -33,11 +33,11 @@ class SnapshotStatus(str, Enum):
 class Snapshot:
     """A point-in-time capture of an instance's primary storage."""
 
-    provider: str               # "incus" | "proxmox" | "aws" | "hetzner"
-    instance_name: str          # user-facing remo instance name
-    name: str                   # user-facing snapshot name
-    backend_id: str             # provider-native id (snap-xxx, image id, etc.)
-    created_at: datetime        # UTC
-    size_bytes: int | None      # None when the provider doesn't report it
-    description: str            # may be empty
+    provider: str  # "incus" | "proxmox" | "aws" | "hetzner"
+    instance_name: str  # user-facing remo instance name
+    name: str  # user-facing snapshot name
+    backend_id: str  # provider-native id (snap-xxx, image id, etc.)
+    created_at: datetime  # UTC
+    size_bytes: int | None  # None when the provider doesn't report it
+    description: str  # may be empty
     status: SnapshotStatus

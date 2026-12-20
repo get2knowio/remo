@@ -95,9 +95,7 @@ def needs_project_liveness(
         return False
     if lookup_status == "unreachable":
         return False
-    host_named_project = (
-        lookup_status == "ok" and lookup is not None and lookup.project is not None
-    )
+    host_named_project = lookup_status == "ok" and lookup is not None and lookup.project is not None
     return not host_named_project
 
 
@@ -113,7 +111,9 @@ def decide_resume(
 ) -> ResumeDecision:
     # 1
     if not identity_present:
-        return ResumeDecision("shell", requested_name=requested_name, reason=ResumeReason.NO_IDENTITY)
+        return ResumeDecision(
+            "shell", requested_name=requested_name, reason=ResumeReason.NO_IDENTITY
+        )
     # 2
     if record is None:
         return ResumeDecision("shell", requested_name=requested_name, reason=ResumeReason.NO_RECORD)

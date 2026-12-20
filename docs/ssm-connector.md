@@ -75,7 +75,8 @@ a Proxmox host behind home NAT that a workstation cannot). Reaching a host
 more. No browser-direct SSM editor path exists or is assumed: a browser
 data-channel client cannot use an `InteractiveCommands` document today. An
 IDE that connects over SSH tunnelled through SSM is not supported and has not
-been tested. Remo makes no browser-IDE claim for any transport.
+been tested. See the [support matrix](support-matrix.md#optional-components)
+for the status of `remo ide` on other host and transport combinations.
 
 ## The v1 contract
 
@@ -349,5 +350,7 @@ tracked in issue #209.
 
 ## Docker (deferred)
 
-Running the connector itself as a Docker container is not proven by this
-feature; it is explicitly deferred — tracked in issue #208.
+Running the connector itself in Docker is unsupported. The enrollment role
+expects systemd to enable and start `amazon-ssm-agent`, and the node must
+retain its SSM registration across restarts. Use a systemd-based Debian
+or Ubuntu node for enrollment. See the [connector Docker issue](https://github.com/get2knowio/remo/issues/208).

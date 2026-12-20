@@ -104,8 +104,8 @@ disposable Proxmox VE node.
 | info | `lane:smoke-test#hetzner/Test info command`; run 49541303366 | — |
 | snapshot create/list/delete | `lane:smoke-test#hetzner/Snapshot — create (async kickoff)`, `— list shows pending then available`, `— delete`; run 49541303366 | `test_hetzner_snapshot.py` |
 | snapshot restore | NOT RUN — needs Hetzner test project spend (quickstart §3.2) | `test_hetzner_snapshot.py` |
-| resize | `lane:smoke-test#hetzner/Resize — grow volume`, `/Resize from the fresh interpreter` (**new**, NOT RUN until `main`) | `test_hetzner_server_defaults.py` |
-| destroy | `lane:smoke-test#hetzner/Destroy from the fresh interpreter` (**new**, NOT RUN until `main`); `/Teardown`; run 49541303366 | `test_lifecycle.py` |
+| resize | `lane:smoke-test#hetzner/Resize — grow volume`, `/Resize from the fresh interpreter`. Both passed on `main` in [run 50187374363](https://github.com/get2knowio/remo/actions/runs/50187374363/job/154775515463). | `test_hetzner_server_defaults.py` |
+| destroy | `lane:smoke-test#hetzner/Destroy from the fresh interpreter`. Passed on `main` in [run 50187374363](https://github.com/get2knowio/remo/actions/runs/50187374363/job/154775515463). | `test_lifecycle.py` |
 | upgrade, list, tag | no lane step | `plugins/hetzner/tests` |
 | sync | no lane step | `test_hetzner_sync.py` |
 
@@ -145,7 +145,7 @@ unreadable node as "already destroyed". #75 stays open.
 | #12 | Closed by this change |
 | #10 | Closed by this change (auto-start and explicit `start`) |
 | #19 | Closed by this change (already supported; now tested on the PR lane and documented) |
-| #96 | Stays open until the first `main` run passes the new Hetzner steps; then check Spec 019 T059 |
+| #96 | Verified on `main` in run 50187374363. See [Spec 019 T059](../019-hygiene-deps-docs/tasks.md). |
 | #75 | Stays open (REST follow-up; not required for secure support) |
 
 ## Deferred work (filed)
