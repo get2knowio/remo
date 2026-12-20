@@ -74,3 +74,17 @@ COST_NOTICE = (
 )
 if "cost_notice" in getattr(ProviderDescriptor, "__dataclass_fields__", {}):
     DESCRIPTOR = replace(DESCRIPTOR, cost_notice=COST_NOTICE)
+
+#: Read-only server-state query for `remo home` (spec 042), so a powered-off
+#: server shows as stopped rather than unreachable. Hetzner declares no
+#: ``pre_connect_hook`` (remo never powers a server on), so Home never offers
+#: "Start and open" for it. Set only when the installed remo-cli knows the
+#: field, so this plugin keeps loading on an older core that predates it.
+if "state_hook" in ConnectionSpec.__dataclass_fields__:
+    DESCRIPTOR = replace(
+        DESCRIPTOR,
+        connection=replace(
+            DESCRIPTOR.connection,
+            state_hook="remo_provider_hetzner.provider.server_state",
+        ),
+    )

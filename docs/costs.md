@@ -22,8 +22,11 @@ unaffected.
 ## Stop versus destroy
 
 - **Stop** (EC2: `remo ec2 stop --name NAME`) ends the compute charge. Disks and
-  snapshots keep billing. `remo shell` starts a stopped EC2 instance again
-  when you connect.
+  snapshots keep billing. `remo shell`, `remo ide` and `remo resume` start a
+  stopped EC2 instance again when you connect: naming the host is the request,
+  so they do not ask. [`remo home`](home.md) names no host for you, so it asks
+  in the page first. Both take the decision and the cost notice from one shared
+  check.
 - **Destroy** (`remo <provider> destroy --name NAME`) deletes the instance and ends
   its charges. Some providers keep a separate home volume unless you ask
   (`--remove-storage` on EC2, `--remove-volume` on Hetzner), so your data

@@ -47,7 +47,7 @@ The search box filters by project and host name.
 | Action | When | What happens |
 |---|---|---|
 | **Open** | The editor can open the project now | Home opens the editor the way `remo ide` does and then opens a browser tab for it. |
-| **Start and open** | The project's Dev Container is stopped or not yet created, or the host is stopped and its provider can start it | Opening starts the container the way `remo ide` does. A stopped host: Home asks first. For a provider that bills a running host, the page shows the provider's cost notice ([costs](costs.md)) and starts nothing until you confirm. |
+| **Start and open** | The project's Dev Container is stopped or not yet created, or the host is stopped and its provider can start it | Opening starts the container the way `remo ide` does. A stopped host: Home asks first. For a provider that bills a running host, the page shows the provider's cost notice ([costs](costs.md)) and starts nothing until you confirm. The decision (billable, startable, consent needed) and the notice come from the same check `remo shell` and `remo ide` use; those commands name the host, which is the request, so they start it without asking. |
 | A blocked row | Something needs a decision from you | The row names the exact `remo` command to run. |
 
 Home holds one SSH forward per host and reuses it for every project on that
@@ -71,7 +71,7 @@ Home explains and names the command:
 | The host key is unknown or changed | `remo shell HOST` |
 | SSH authentication failed, the host is unreachable, or its name does not resolve | the check the message names |
 | The workspace is not approved for the reference CLI | [workspace trust](workspace-trust.md) |
-| The host is stopped and its provider cannot start it | `remo TYPE start HOST` when the provider has one, else `remo shell HOST` |
+| The host is stopped and its provider cannot start it | `remo TYPE start HOST` when the provider has one, else `remo shell HOST` when connecting starts it; otherwise none: start it with the provider's own tools, then refresh |
 | The project moved or the registry changed since the list was drawn | Refresh the list |
 
 ## Shutdown

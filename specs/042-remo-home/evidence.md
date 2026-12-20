@@ -50,7 +50,7 @@ Unverified until these are recorded.
 
 - #377 — run `remo home` on a macOS workstation (T052, macOS row).
 - #378 — `state_hook` for providers other than EC2.
-- #379 — share one consent gate between `remo home` and `remo ide` auto-start (see also #372).
+- #379 — share one consent gate between `remo home` and `remo ide` auto-start (see also #372). Addressed: `core/start_consent.py` (research R9).
 - #381 — a stopped EC2 host reached by direct SSH can show as unreachable (review).
 - #382 — `remo-host projects list` can overrun the discovery budget (review).
 - #383 — another loopback port can receive the session cookie (review; security, owner decision).

@@ -46,7 +46,7 @@ No new runtime dependency, no registry change, no change to `remo web`.
 | Principle | Status | How |
 |---|---|---|
 | I Layered architecture | PASS | `cli/home.py` (Click only) → `providers/home.py` (orchestration) → `core/home_{security,server,forwards}.py` (mechanics; backend injected through a Protocol, so core never imports providers). `_local_door_port` moves out of `cli/` into `providers/ide.py` (less business logic in `cli/`). |
-| II Providers declared | PASS | Host-level stop detection is a new optional `ConnectionSpec.state_hook` field; core names no provider; the declined-start next step comes from the descriptor's `start` `CommandSpec` when present, else `remo shell HOST`. `test_architecture_provider_literals.py` stays green. |
+| II Providers declared | PASS | Host-level stop detection is a new optional `ConnectionSpec.state_hook` field; core names no provider; the declined-start next step comes from the descriptor's `start` `CommandSpec` when present, else `remo shell HOST` when the descriptor has a `pre_connect_hook`, else no step (a provider that reports state but cannot start, #378). `test_architecture_provider_literals.py` stays green. |
 | III Typed errors | PASS | `UnknownTargetError`, `TargetChangedError`, `ConsentRequiredError` in `core/errors.py`; Home's HTTP layer catches `ProviderError` (a non-CLI consumer, like the web service); `remo home` exits through `json_command`. Every message: what, why, next step. |
 | IV Generated contracts | N/A (justified) | Applies to FastAPI shapes consumed by `frontend/`. Home's page is shipped in the same wheel and pinned by a contract test that reads the shipped script (research R2). |
 | V Ansible defaults | PASS | Template change only in `remo-host.sh.j2` (Bash); no new registered variables. Any role change uses `\| default()`. |
@@ -73,6 +73,7 @@ src/remo_cli/
 │   ├── home_forwards.py     # NEW  ForwardPool / OwnedForward on top of core/ide.Forward; restart 1/3/9 s; summary
 │   ├── home_assets/         # NEW  index.html, home.js, home.css (package data)
 │   ├── inventory.py         # EDIT on_host callback; container/ide_enabled per project; host state `stopped` via state hook; `startable`
+│   ├── start_consent.py     # NEW (#379) one start decision: billable, startable, consent required, cost notice; shared with `remo shell`/`remo ide` auto-start
 │   ├── provider_registry.py # EDIT ConnectionSpec.state_hook
 │   ├── ssh.py               # EDIT run_state_hook()
 │   └── errors.py            # EDIT UnknownTargetError, TargetChangedError, ConsentRequiredError
