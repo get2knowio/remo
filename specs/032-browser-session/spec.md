@@ -443,8 +443,13 @@ check; `projects move` (041) retires a source folder with its own host verbs.
   unavailable there and nothing else changes.
 - `remo ide HOST --stop` and `--logout` skip the pre-connect steps that would
   start a stopped instance.
-- FR-002's upgrade offer reuses `_run_tools_upgrade`; the rest of `remo
-  shell`'s pre-connect block is not literally shared (follow-up #372).
+- FR-002's pre-connect steps are shared code since #372: `remo shell`,
+  `remo resume` and `remo ide` call `cli/preconnect.pre_connect` (instance
+  auto-start through `core/start_consent`), and `remo ide`'s upgrade offer
+  runs `cli/preconnect.upgrade_tools_reporting`, the upgrade and failure line
+  `remo shell` uses. `remo ide` still offers the upgrade only when the host
+  lacks the editor (its capability check), not on every version difference
+  as `remo shell`'s `check_host_tools` does.
 - `projects delete` calls `remo-ide forget`; `projects move` retire does not
   yet (follow-up #371).
 

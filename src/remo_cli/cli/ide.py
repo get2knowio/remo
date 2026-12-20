@@ -37,12 +37,12 @@ def _ask(prompt: str, yes: bool) -> bool:
 def _ensure_capable(host: KnownHost, yes: bool) -> None:
     """FR-002: a host that does not offer the editor needs an upgrade.
 
-    The upgrade is the one `remo shell` offers (same command, same code), and
-    is only offered where remo itself manages the host's tools."""
-    from remo_cli.cli.shell import _run_tools_upgrade, upgrade_command_hint  # noqa: PLC0415
+    The upgrade is the one `remo shell` offers (same command, same code,
+    same failure line: ``cli/preconnect.py``), and is only offered where remo
+    itself manages the host's tools."""
+    from remo_cli.cli.preconnect import upgrade_command_hint, upgrade_tools_reporting  # noqa: PLC0415
     from remo_cli.core.config import LOCAL_HOST_TYPE  # noqa: PLC0415
-    from remo_cli.core.errors import PreconditionError, ProviderError  # noqa: PLC0415
-    from remo_cli.core.output import print_error  # noqa: PLC0415
+    from remo_cli.core.errors import PreconditionError  # noqa: PLC0415
     from remo_cli.providers import ide as provider  # noqa: PLC0415
 
     reason = provider.ide_unavailable_reason(host)
@@ -60,11 +60,7 @@ def _ensure_capable(host: KnownHost, yes: bool) -> None:
         raise PreconditionError(
             f"Host '{host.name}' cannot run the browser editor: {reason}. Run: {command}"
         )
-    try:
-        _run_tools_upgrade(host)
-    except ProviderError as e:
-        print_error(f"Tools upgrade for '{host.name}' failed: {e}")
-        raise
+    upgrade_tools_reporting(host)
     again = provider.ide_unavailable_reason(host)
     if again is not None:
         raise PreconditionError(
@@ -234,7 +230,7 @@ def _stop_or_logout(host: KnownHost, *, stop: bool) -> None:
 def _open(
     host: KnownHost, project: str | None, *, no_open: bool, port: int | None, yes: bool
 ) -> None:
-    from remo_cli.cli.shell import auto_start_host  # noqa: PLC0415
+    from remo_cli.cli.preconnect import pre_connect  # noqa: PLC0415
     from remo_cli.core import ide as workstation  # noqa: PLC0415
     from remo_cli.core.config import LOCAL_HOST_TYPE  # noqa: PLC0415
     from remo_cli.core.errors import OperationFailedError, PreconditionError  # noqa: PLC0415
@@ -249,7 +245,8 @@ def _open(
         chosen = workstation.choose_port(port)
     elif port is not None and not 1 <= port <= 65535:
         raise PreconditionError(f"--port {port}: a port is 1 to 65535")
-    host = auto_start_host(host)
+    # The pre-connect steps `remo shell` takes (spec 032 FR-002, #372).
+    host = pre_connect(host)
     _ensure_capable(host, yes)
     name = _choose_project(host, project)
     recreate, running_port = _prepare(host, name, yes)

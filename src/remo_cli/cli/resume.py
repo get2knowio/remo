@@ -80,12 +80,11 @@ def resume(
 
     import os  # noqa: PLC0415
 
+    from remo_cli.cli.preconnect import pre_connect, upgrade_command_hint  # noqa: PLC0415
     from remo_cli.cli.shell import (  # noqa: PLC0415
-        auto_start_host,
         connect_to_host,
         tab_recorder,
         this_tab_key,
-        upgrade_command_hint,
     )
     from remo_cli.core import tab_records  # noqa: PLC0415
     from remo_cli.core.known_hosts import find_remo_host_by_name, get_known_hosts  # noqa: PLC0415
@@ -141,18 +140,13 @@ def resume(
         and registered is not None
         and (name is None or name == record.host)
     ):
-        if tunnels:
-            from remo_cli.cli.shell import _exit_on_provider_error  # noqa: PLC0415
-            from remo_cli.core.ssh import preflight_tunnels  # noqa: PLC0415
-
-            # The lookup below connects: refuse a bad or taken -L first, as
-            # one line (spec 037 FR-004/FR-006); connect_to_host checks again
-            # for whichever host the decision connects to.
-            _exit_on_provider_error(preflight_tunnels)(registered, tunnels)
-        # Start a stopped instance first, exactly as `remo shell` would, so
-        # the lookup reaches a running box at its current address instead of
-        # timing out into a LOOKUP_FAILED fallback (FR-014).
-        registered = auto_start_host(registered)
+        # The lookup below connects: refuse a bad or taken -L first, as one
+        # line (spec 037 FR-004/FR-006; connect_to_host checks again for
+        # whichever host the decision connects to), then start a stopped
+        # instance, exactly as `remo shell` would, so the lookup reaches a
+        # running box at its current address instead of timing out into a
+        # LOOKUP_FAILED fallback (FR-014).
+        registered = pre_connect(registered, tunnels=tunnels)
         auto_started = True
         lookup, lookup_status = run_lookup(registered, key)
         if needs_project_liveness(lookup=lookup, lookup_status=lookup_status, record=record):

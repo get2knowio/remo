@@ -389,9 +389,9 @@ def test_ten_refreshes_call_only_the_inventory_probe(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(ssh, "run_pre_connect_hook", forbidden("run_pre_connect_hook"))
     for fn in ("open_editor", "enable", "stop", "logout"):
         monkeypatch.setattr(ide_mod, fn, forbidden(fn))
-    import remo_cli.cli.shell as shell
+    import remo_cli.cli.preconnect as preconnect
 
-    monkeypatch.setattr(shell, "_run_tools_upgrade", forbidden("_run_tools_upgrade"))
+    monkeypatch.setattr(preconnect, "run_tools_upgrade", forbidden("run_tools_upgrade"))
     import remo_cli.core.registry as registry
 
     for fn in ("write_registry", "add_host", "remove_host", "update_host"):
@@ -558,13 +558,13 @@ class Env:
                 name,
                 lambda *a, _n=name, **k: pytest.fail(f"Home called providers.ide.{_n}"),
             )
-        import remo_cli.cli.shell as shell
+        import remo_cli.cli.preconnect as preconnect
 
         monkeypatch.setattr(
-            shell, "_run_tools_upgrade", lambda *a, **k: pytest.fail("Home upgraded a host")
+            preconnect, "run_tools_upgrade", lambda *a, **k: pytest.fail("Home upgraded a host")
         )
         monkeypatch.setattr(
-            shell, "auto_start_host", lambda *a, **k: pytest.fail("Home auto-started a host")
+            preconnect, "auto_start_host", lambda *a, **k: pytest.fail("Home auto-started a host")
         )
 
     def rows(self) -> dict[tuple[str, str], dict[str, Any]]:

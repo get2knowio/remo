@@ -373,7 +373,7 @@ class TestConfigureRemediation:
 
     def test_matches_the_shell_prompt_spelling(self):
         # One helper behind both surfaces (#243), so they cannot drift.
-        from remo_cli.cli.shell import upgrade_command_hint
+        from remo_cli.cli.preconnect import upgrade_command_hint
 
         for host in (
             self._host("ssh", "mbp"),
