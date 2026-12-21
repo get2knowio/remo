@@ -20,7 +20,9 @@ thing a caller supplies:
 - ``remo shell`` / ``remo ide`` / ``remo resume`` name the host on the command
   line; connecting to it starts a stopped instance and always has (spec 028
   FR-014). The command is the request, so they pass ``confirmed=True`` and
-  keep starting the instance without a prompt.
+  keep starting the instance without a prompt. They do print the cost notice,
+  on stderr, when a start is about to happen (:func:`notice_before_start`;
+  owner decision 2026-12-21).
 - ``remo home`` lists hosts nobody named; it passes the page's explicit
   confirmation, and an unconfirmed start of a billable host is refused with
   the cost notice so the page can ask (spec 042 FR-024).
@@ -38,6 +40,7 @@ __all__ = [
     "StartDecision",
     "consent_message",
     "gate_start",
+    "notice_before_start",
     "start_decision",
 ]
 
@@ -100,3 +103,31 @@ def gate_start(
             consent_message(host.name, how_to_confirm), cost_notice=decision.cost_notice
         )
     return decision
+
+
+def notice_before_start(decision: StartDecision, host: KnownHost) -> str:
+    """The cost notice to show before a confirmed start of *host*, or ``""``.
+
+    Non-empty only when a start is about to happen: the provider bills
+    (*decision* ``billable``), can start the instance (``startable``) and its
+    read-only ``state_hook`` reports ``"stopped"``. The start itself remains
+    the provider's ``pre_connect_hook``'s call, made a moment later. The text is the provider's
+    ``cost_notice`` verbatim, the same words ``remo home``'s page and
+    ``remo <provider> create`` show.
+
+    The state is queried only for a billable, startable host, so a free or
+    unstartable provider pays no extra round trip. The query is the provider's
+    bounded ``state_hook`` (spec 042: one short attempt), so on a running
+    billable host a connect costs one extra read-only call.
+    """
+    if not (decision.billable and decision.startable):
+        return ""
+    from remo_cli.core.ssh import run_state_hook
+
+    if run_state_hook(host) != "stopped":
+        # "running": nothing will start. "unknown": the query failed or timed
+        # out, and the provider's own pre_connect_hook still decides whether to
+        # start, as before. A notice there would claim a start that may not
+        # happen, so none is shown; the hook says what it does itself.
+        return ""
+    return decision.cost_notice

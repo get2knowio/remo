@@ -76,14 +76,21 @@ def auto_start_host(host):  # noqa: ANN001, ANN201
     The decision goes through ``core.start_consent``, the gate ``remo home``
     uses too (#379). The command names the host, which is the person's request
     to connect and so to start it: ``confirmed=True``, no prompt, as before.
+    When a start is about to happen on a billable host, the provider's cost
+    notice is printed once on stderr first (owner decision 2026-12-21;
+    :func:`~remo_cli.core.start_consent.notice_before_start`).
     """
     from remo_cli.core import start_consent  # noqa: PLC0415
     from remo_cli.core.errors import ProviderError  # noqa: PLC0415
-    from remo_cli.core.output import print_error  # noqa: PLC0415
+    from remo_cli.core.output import print_error, print_warning  # noqa: PLC0415
     from remo_cli.core.ssh import run_pre_connect_hook  # noqa: PLC0415
 
     try:
-        start_consent.gate_start(host, confirmed=True)
+        decision = start_consent.gate_start(host, confirmed=True)
+        notice = start_consent.notice_before_start(decision, host)
+        if notice:
+            # stderr, never stdout; a notice, not a question (spec 039 FR-031).
+            print_warning(notice)
         return run_pre_connect_hook(host)
     except ProviderError as e:
         print_error(str(e))

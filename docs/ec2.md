@@ -186,7 +186,7 @@ Available tools: `docker`, `user_setup`, `nodejs`, `devcontainers`, `github_cli`
 |---------|-------------|
 | **EBS Storage** | `/home/remo` on persistent block volume, survives instance termination |
 | **SSM Access** | Zero-inbound-port access via AWS SSM Session Manager |
-| **Stop/Start** | Pause compute billing without destroying the instance; `remo shell` auto-starts stopped instances. After a start (explicit or automatic), a direct-access instance is given up to 120 s for SSH to answer on its new IP before remo connects; SSM access waits for the agent instead |
+| **Stop/Start** | Pause compute billing without destroying the instance; `remo shell`, `remo ide` and `remo resume` auto-start stopped instances, printing the cost notice on stderr first. After a start (explicit or automatic), a direct-access instance is given up to 120 s for SSH to answer on its new IP before remo connects; SSM access waits for the agent instead |
 | **Spot Instances** | Optional spot pricing for ~70% cost savings |
 | **Browser editor** | `remo ide` ([guide](../README.md#browser-editor)): code-server inside a project's Dev Container, reached through an SSH forward. Installed with the host tools (`--skip ide` leaves it out) |
 | **Multi-user** | Resources namespaced by `--name` for shared AWS accounts |

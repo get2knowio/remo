@@ -170,3 +170,64 @@ def test_inventory_flags_come_from_the_shared_decision() -> None:
         decision = start_consent.start_decision(host, confirmed=True)
         assert inventory._billable(host) is decision.billable is True
         assert inventory._startable(host) is decision.startable is False
+
+
+# ---- the cost notice before a confirmed start (owner decision 2026-12-21) ------
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"), [("stopped", NOTICE), ("running", ""), ("unknown", "")]
+)
+def test_the_notice_is_shown_only_when_a_start_will_happen(
+    mocker,  # noqa: ANN001
+    state: str,
+    expected: str,
+) -> None:
+    query = mocker.patch("remo_cli.core.ssh.run_state_hook", return_value=state)
+    with _provider("bill379", cost_notice=NOTICE):
+        host = _host("bill379")
+        decision = start_consent.start_decision(host, confirmed=True)
+        assert start_consent.notice_before_start(decision, host) == expected
+    query.assert_called_once_with(host)
+
+
+def test_a_free_provider_shows_no_notice_and_is_not_queried(mocker) -> None:  # noqa: ANN001
+    query = mocker.patch("remo_cli.core.ssh.run_state_hook", return_value="stopped")
+    with _provider("free379", cost_notice=None):
+        host = _host("free379")
+        decision = start_consent.start_decision(host, confirmed=True)
+        assert start_consent.notice_before_start(decision, host) == ""
+    query.assert_not_called()
+
+
+@pytest.mark.parametrize(("state", "start"), [(False, True), (True, False), (False, False)])
+def test_an_unstartable_billable_host_shows_no_notice_and_is_not_queried(
+    mocker,  # noqa: ANN001
+    state: bool,
+    start: bool,
+) -> None:
+    query = mocker.patch("remo_cli.core.ssh.run_state_hook", return_value="stopped")
+    with _provider("half379", cost_notice=NOTICE, state=state, start=start):
+        host = _host("half379")
+        decision = start_consent.start_decision(host, confirmed=True)
+        assert start_consent.notice_before_start(decision, host) == ""
+    query.assert_not_called()
+
+
+def test_a_host_of_no_registered_provider_is_not_queried(mocker) -> None:  # noqa: ANN001
+    query = mocker.patch("remo_cli.core.ssh.run_state_hook", return_value="stopped")
+    host = _host("ssh")
+    decision = start_consent.start_decision(host, confirmed=True)
+    assert start_consent.notice_before_start(decision, host) == ""
+    query.assert_not_called()
+
+
+def test_the_notice_is_the_one_home_shows(mocker) -> None:  # noqa: ANN001
+    """Home's page shows the gate's ``cost_notice``; the CLI prints the same words."""
+    mocker.patch("remo_cli.core.ssh.run_state_hook", return_value="stopped")
+    with _provider("bill379", cost_notice=NOTICE):
+        host = _host("bill379")
+        with pytest.raises(ConsentRequiredError) as raised:
+            start_consent.gate_start(host, confirmed=False)
+        decision = start_consent.start_decision(host, confirmed=True)
+        assert start_consent.notice_before_start(decision, host) == raised.value.cost_notice

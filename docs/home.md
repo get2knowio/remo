@@ -49,7 +49,7 @@ The search box filters by project and host name.
 | Action | When | What happens |
 |---|---|---|
 | **Open** | The editor can open the project now | Home opens the editor the way `remo ide` does and then opens a browser tab for it. |
-| **Start and open** | The project's Dev Container is stopped or not yet created, or the host is stopped and its provider can start it | Opening starts the container the way `remo ide` does. A stopped host: Home asks first. For a provider that bills a running host, the page shows the provider's cost notice ([costs](costs.md)) and starts nothing until you confirm. The decision (billable, startable, consent needed) and the notice come from the same check `remo shell` and `remo ide` use; those commands name the host, which is the request, so they start it without asking. |
+| **Start and open** | The project's Dev Container is stopped or not yet created, or the host is stopped and its provider can start it | Opening starts the container the way `remo ide` does. A stopped host: Home asks first. For a provider that bills a running host, the page shows the provider's cost notice ([costs](costs.md)) and starts nothing until you confirm. The decision (billable, startable, consent needed) and the notice come from the same check `remo shell` and `remo ide` use; those commands name the host, which is the request, so they start it without asking, printing the provider's cost notice on stderr first. |
 | A blocked row | Something needs a decision from you | The row names the exact `remo` command to run. |
 
 Home holds one SSH forward per host and reuses it for every project on that

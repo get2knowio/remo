@@ -16,17 +16,29 @@ and does not do — about it.
 
 `remo list` marks hosts whose provider bills (`billable` in the table, `"billable":
 true` in `--json`). Paid providers print a short notice on stderr before
-`create` provisions anything; it is a notice, not a question, so scripts are
-unaffected.
+`create` provisions anything, and before `remo shell`, `remo ide` or
+`remo resume` start a stopped host; it is a notice, not a question, so scripts
+are unaffected.
 
 ## Stop versus destroy
 
 - **Stop** (EC2: `remo ec2 stop --name NAME`) ends the compute charge. Disks and
   snapshots keep billing. `remo shell`, `remo ide` and `remo resume` start a
   stopped EC2 instance again when you connect: naming the host is the request,
-  so they do not ask. [`remo home`](home.md) names no host for you, so it asks
-  in the page first. Both take the decision and the cost notice from one shared
-  check.
+  so they do not ask, but they print the provider's cost notice on stderr
+  first — the same words `create` and Home show. [`remo home`](home.md) names
+  no host for you, so it asks in the page first. Both take the decision and the
+  cost notice from one shared check.
+
+  The notice appears only when a start is about to happen: the provider bills,
+  remo can start its instances, and the provider's read-only state query
+  reports the host stopped. A running host prints nothing. When the state
+  cannot be read (no credentials, a timeout), remo prints no notice and the
+  provider's own start step decides, as before. That state query is one extra
+  bounded call (one attempt, a few seconds at most; EC2: one
+  `describe_instances`) on every `remo shell`, `remo ide` and `remo resume` to
+  a host of a billable provider that remo can start; free providers and
+  providers remo cannot start are never asked. Owner decision, 2026-12-21.
 - **Destroy** (`remo <provider> destroy --name NAME`) deletes the instance and ends
   its charges. Some providers keep a separate home volume unless you ask
   (`--remove-storage` on EC2, `--remove-volume` on Hetzner), so your data

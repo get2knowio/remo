@@ -139,6 +139,187 @@ def test_remo_ide_stop_and_logout_never_take_them(shared, mocker, flag: str) -> 
     shared.assert_not_called()
 
 
+# ---- the cost notice before a start (owner decision 2026-12-21) ----------------
+
+NOTICE = "Running instances bill per hour; stop them when idle."
+
+
+def _fixture_provider(name: str, *, cost_notice: str | None, startable: bool = True):  # noqa: ANN202
+    from remo_cli.core.provider_registry import (
+        ConnectionSpec,
+        NameFormat,
+        ProviderDescriptor,
+        temporary_registration,
+    )
+
+    return temporary_registration(
+        ProviderDescriptor(
+            type_name=name,
+            display_name=name,
+            default_instance_name="",
+            name_format=NameFormat.FLAT,
+            registry_fields=(),
+            connection=ConnectionSpec(
+                state_hook="x.state",
+                pre_connect_hook="x.start" if startable else None,
+            ),
+            implementation="remo_cli.providers._nonexistent",
+            cost_notice=cost_notice,
+        )
+    )
+
+
+def _billable_host(type_: str = "billcli") -> KnownHost:
+    return KnownHost(type_, "vm1", "192.0.2.50", "remo")
+
+
+@pytest.fixture
+def start_seams(mocker):  # noqa: ANN001, ANN201
+    """The state query and the provider's start step, recording their order
+    with every warning printed."""
+    calls: list[str] = []
+    seams = type("Seams", (), {})()
+    seams.calls = calls
+    seams.state = mocker.patch(
+        "remo_cli.core.ssh.run_state_hook",
+        side_effect=lambda host: calls.append("state") or seams.state_value,
+    )
+    seams.state_value = "stopped"
+    seams.start = mocker.patch(
+        "remo_cli.core.ssh.run_pre_connect_hook",
+        side_effect=lambda host: calls.append("start") or host,
+    )
+    from remo_cli.core import output
+
+    real_warning = output.print_warning
+    seams.warning = mocker.patch(
+        "remo_cli.core.output.print_warning",
+        side_effect=lambda msg: calls.append(f"warn:{msg}") or real_warning(msg),
+    )
+    seams.confirm = mocker.patch("remo_cli.core.output.confirm")
+    return seams
+
+
+def test_a_stopped_billable_host_prints_the_notice_once_on_stderr_before_the_start(
+    start_seams,  # noqa: ANN001
+    capsys,  # noqa: ANN001
+) -> None:
+    with _fixture_provider("billcli", cost_notice=NOTICE):
+        host = _billable_host()
+        assert preconnect.auto_start_host(host) is host
+
+    assert start_seams.calls == ["state", f"warn:{NOTICE}", "start"]
+    out, err = capsys.readouterr()
+    assert err.count(NOTICE) == 1
+    assert out == ""
+    start_seams.confirm.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["running", "unknown"])
+def test_no_notice_unless_the_host_reports_stopped(start_seams, capsys, state: str) -> None:  # noqa: ANN001
+    """Running: nothing starts. Unknown: the provider's own start step still
+    decides, as before, so no notice claims a start that may not happen."""
+    start_seams.state_value = state
+    with _fixture_provider("billcli", cost_notice=NOTICE):
+        preconnect.auto_start_host(_billable_host())
+
+    assert start_seams.calls == ["state", "start"]
+    out, err = capsys.readouterr()
+    assert NOTICE not in out + err
+
+
+def test_a_free_provider_prints_no_notice_and_is_not_queried(start_seams, capsys) -> None:  # noqa: ANN001
+    with _fixture_provider("freecli", cost_notice=None):
+        preconnect.auto_start_host(_billable_host("freecli"))
+
+    assert start_seams.calls == ["start"]
+    start_seams.state.assert_not_called()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_an_unstartable_billable_host_is_not_queried(start_seams, capsys) -> None:  # noqa: ANN001
+    with _fixture_provider("halfcli", cost_notice=NOTICE, startable=False):
+        preconnect.auto_start_host(_billable_host("halfcli"))
+
+    start_seams.state.assert_not_called()
+    start_seams.warning.assert_not_called()
+    assert NOTICE not in "".join(capsys.readouterr())
+
+
+def _stop_at_start(start_seams) -> None:  # noqa: ANN001
+    """End the command at the provider's start step, once recorded."""
+    calls = start_seams.calls
+
+    def start(host):  # noqa: ANN001, ANN202
+        calls.append("start")
+        raise _Stop
+
+    start_seams.start.side_effect = start
+
+
+def _assert_notice_then_start(result, start_seams) -> None:  # noqa: ANN001
+    assert isinstance(result.exception, _Stop), result.output
+    assert start_seams.calls == ["state", f"warn:{NOTICE}", "start"]
+    assert result.stderr.count(NOTICE) == 1
+    assert NOTICE not in result.stdout
+
+
+def test_remo_shell_prints_the_notice_before_starting(start_seams, mocker) -> None:  # noqa: ANN001
+    from remo_cli.cli.shell import shell
+
+    _stop_at_start(start_seams)
+    with _fixture_provider("billcli", cost_notice=NOTICE):
+        mocker.patch("remo_cli.core.ssh.resolve_remo_host", return_value=_billable_host())
+        result = CliRunner().invoke(shell, ["vm1"])
+
+    _assert_notice_then_start(result, start_seams)
+
+
+def test_remo_resume_falling_back_to_shell_prints_the_notice(start_seams, mocker) -> None:  # noqa: ANN001
+    from remo_cli.cli.resume import resume
+
+    _stop_at_start(start_seams)
+    mocker.patch("remo_cli.core.tab_identity.detect_tab_identity", return_value=None)
+    with _fixture_provider("billcli", cost_notice=NOTICE):
+        mocker.patch("remo_cli.core.ssh.resolve_remo_host", return_value=_billable_host())
+        result = CliRunner().invoke(resume, ["vm1"])
+
+    _assert_notice_then_start(result, start_seams)
+
+
+def test_remo_ide_prints_the_notice_before_starting(start_seams, mocker) -> None:  # noqa: ANN001
+    from remo_cli.cli.ide import ide
+    from remo_cli.core import ide as workstation
+
+    _stop_at_start(start_seams)
+    mocker.patch.object(workstation, "choose_port", return_value=45678)
+    with _fixture_provider("billcli", cost_notice=NOTICE):
+        mocker.patch("remo_cli.core.ssh.resolve_remo_host", return_value=_billable_host())
+        result = CliRunner().invoke(ide, ["vm1", "-p", "app"])
+
+    _assert_notice_then_start(result, start_seams)
+
+
+@pytest.mark.parametrize("flag", ["--stop", "--logout"])
+def test_remo_ide_stop_and_logout_never_query_start_or_print_the_notice(
+    start_seams,  # noqa: ANN001
+    mocker,  # noqa: ANN001
+    flag: str,
+) -> None:
+    from remo_cli.cli.ide import ide
+    from remo_cli.providers import ide as provider
+
+    mocker.patch.object(provider, "stop", return_value=(0, False))
+    mocker.patch.object(provider, "logout")
+    with _fixture_provider("billcli", cost_notice=NOTICE):
+        mocker.patch("remo_cli.core.ssh.resolve_remo_host", return_value=_billable_host())
+        result = CliRunner().invoke(ide, ["vm1", flag])
+
+    assert result.exit_code == 0, result.output
+    assert start_seams.calls == []
+    assert NOTICE not in result.output + result.stderr
+
+
 # ---- run_tools_upgrade on the local host (spec 043) ----------------------------
 
 
