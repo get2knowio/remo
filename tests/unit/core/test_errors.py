@@ -70,3 +70,13 @@ def test_consent_required_carries_the_cost_notice() -> None:
 
     assert ConsentRequiredError("start?", cost_notice="costs money").cost_notice == "costs money"
     assert ConsentRequiredError("start?").cost_notice == ""
+
+
+def test_prerequisite_install_error_carries_the_command_and_status() -> None:
+    from remo_cli.core.errors import PrerequisiteInstallError
+
+    err = PrerequisiteInstallError("the install command failed", ["brew", "install", "fzf"], 1)
+    assert isinstance(err, OperationFailedError)
+    assert err.exit_code == 1
+    assert err.command == ["brew", "install", "fzf"] and err.exit_status == 1
+    assert str(err) == "the install command failed"

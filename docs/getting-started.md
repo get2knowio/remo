@@ -44,7 +44,7 @@ host as well with `remo doctor NAME` (or every host with `remo doctor --all`).
 ### Path A: this machine
 
 ```bash
-remo local check          # which prerequisites are present
+remo local check          # which prerequisites are present (offers to install missing ones)
 remo local setup          # install remo's host scripts here and register `local`
 remo local add ~/code/app # add an existing checkout, in place
 ```

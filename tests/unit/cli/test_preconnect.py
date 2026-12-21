@@ -137,3 +137,17 @@ def test_remo_ide_stop_and_logout_never_take_them(shared, mocker, flag: str) -> 
 
     assert result.exit_code == 0, result.output
     shared.assert_not_called()
+
+
+# ---- run_tools_upgrade on the local host (spec 043) ----------------------------
+
+
+def test_the_automatic_local_upgrade_grants_no_install_consent(mocker) -> None:  # noqa: ANN001
+    """A yes to "upgrade the tools" is not a yes to installing packages: the
+    upgrade runs `remo local setup`, which must still ask before installing."""
+    from remo_cli.providers import local
+
+    setup = mocker.patch.object(local, "setup")
+    preconnect.run_tools_upgrade(KnownHost("local", "local", "localhost", "dev"))
+    setup.assert_called_once()
+    assert setup.call_args.kwargs.get("install_yes", False) is False

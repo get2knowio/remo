@@ -5,9 +5,11 @@ the CLI layer's one boundary maps them to exit codes.
 
 Setup reuses the very Ansible tasks that provision a remote host's scripts
 (``ansible/local_setup.yml`` -> ``roles/user_setup/tasks/host_scripts.yml``),
-run with a local connection and no privilege escalation. It installs nothing
-system-wide, creates no users and never edits a shell rc file (FR-012);
-prerequisites are *detected*, never installed (FR-011).
+run with a local connection and no privilege escalation. It creates no users
+and never edits a shell rc file (FR-012). Prerequisites are *detected*; the
+ones the machine's own package manager carries are *offered*, and installed
+only after an explicit yes or ``--yes`` (spec 043, :func:`offer_install`; the
+catalog is ``providers/local_packages.py``).
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ from remo_cli.core.errors import (
     MissingDependencyError,
     OperationFailedError,
     PreconditionError,
+    PrerequisiteInstallError,
+    UserAbortedError,
 )
 from remo_cli.core.host_access import (
     local_bin_dir,
@@ -41,9 +45,10 @@ from remo_cli.core.host_access import (
     local_state_dir,
 )
 from remo_cli.core.known_hosts import find_remo_host_by_name, get_known_hosts
-from remo_cli.core.output import confirm, print_info, print_success, print_warning
+from remo_cli.core.output import confirm, print_hint, print_info, print_success, print_warning
 from remo_cli.core.version import get_current_version
 from remo_cli.models.host import KnownHost
+from remo_cli.providers import local_packages as packages
 from remo_cli.providers import projects
 
 Status = Literal["present", "missing", "not_running"]
@@ -56,28 +61,21 @@ DOCKER_INFO_TIMEOUT_S = 10
 BASH_PROBE_TIMEOUT_S = 5
 MIN_BASH_MAJOR = 4
 
-TMUX_URL = "https://github.com/tmux/tmux/wiki/Installing"
 #: remo's tmux configuration and the terminal features it relies on need 3.4 (spec 033, FR-062).
 MIN_TMUX = (3, 4)
 TMUX_PROBE_TIMEOUT_S = 5
 #: The browser editor's door runs on Caddy 2.11 or later (spec 032, FR-062). On a
-#: local machine it is a detected, optional prerequisite: remo never installs it.
+#: local machine it is an optional prerequisite, offered like the rest (spec 043).
 MIN_CADDY = (2, 11)
-CADDY_URL = "https://caddyserver.com/docs/install"
 CADDY_PROBE_TIMEOUT_S = 5
-DEVCONTAINER_URL = "https://containers.dev/supporting#devcontainer-cli"
-DEACON_URL = "https://github.com/get2knowio/deacon"
 ENGINE_START_HINT = "start Docker Desktop / OrbStack / `colima start` / `systemctl start docker`"
 
-#: Name -> (brew, apt, dnf, pacman); ``None`` means "no package: use the URL".
-_PACKAGES: dict[str, tuple[str | None, str | None, str | None, str | None]] = {
-    "bash": ("bash", "bash", "bash", "bash"),
-    "git": ("git", "git", "git", "git"),
-    "fzf": ("fzf", "fzf", "fzf", "fzf"),
-    "tmux": ("tmux", "tmux", "tmux", "tmux"),
-    "gh": ("gh", "gh", "gh", "github-cli"),
-    "caddy": ("caddy", "caddy", "caddy", "caddy"),
-}
+#: ``runner(argv, stdout_to_stderr) -> exit status``; the default runs the
+#: command in the foreground. Tests inject a fake so no package manager runs.
+InstallRunner = Callable[[list[str], bool], int]
+
+Action = Literal["none", "installed", "offered", "declined", "failed", "still_missing", "advice"]
+Outcome = Literal["none", "installed", "declined", "not_asked", "failed"]
 
 
 @dataclass(frozen=True)
@@ -87,6 +85,10 @@ class Prerequisite:
     status: Status
     detail: str
     install_hint: str
+    #: Catalog key (``providers/local_packages.CATALOG``).
+    key: str = ""
+    #: Set only when missing and the detected package manager offers it (spec 043).
+    package: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,43 +102,34 @@ class SetupResult:
 # ---------------------------------------------------------------------------
 
 
-def _linux_family() -> str:
-    """``apt`` | ``dnf`` | ``pacman`` | ``""`` from /etc/os-release ID/ID_LIKE."""
+def _os_release() -> dict[str, str]:
     try:
-        text = OS_RELEASE_PATH.read_text(encoding="utf-8")
+        return packages.parse_os_release(OS_RELEASE_PATH.read_text(encoding="utf-8"))
     except OSError:
-        return ""
-    ids: list[str] = []
-    for line in text.splitlines():
-        key, _, value = line.partition("=")
-        if key in ("ID", "ID_LIKE"):
-            ids += value.strip().strip('"').split()
-    for ident in ids:
-        if ident in ("debian", "ubuntu"):
-            return "apt"
-        if ident in ("fedora", "rhel", "centos"):
-            return "dnf"
-        if ident in ("arch", "manjaro"):
-            return "pacman"
-    return ""
+        return {}
 
 
-def _install_hint(tool: str, url: str) -> str:
-    packages = _PACKAGES.get(tool)
-    if platform.system() == "Darwin":
-        return f"brew install {packages[0]}" if packages and packages[0] else url
-    family = _linux_family()
-    if packages and family:
-        index = {"apt": 1, "dnf": 2, "pacman": 3}[family]
-        package = packages[index]
-        if package:
-            tool_cmd = {
-                "apt": "sudo apt install",
-                "dnf": "sudo dnf install",
-                "pacman": "sudo pacman -S",
-            }[family]
-            return f"{tool_cmd} {package}"
-    return url
+def _platform() -> tuple[str, dict[str, str]]:
+    system = platform.system()
+    return system, (_os_release() if system == "Linux" else {})
+
+
+def current_manager() -> packages.Manager | None:
+    """The one package manager remo may run on this machine (spec 043 FR-002)."""
+    system, os_release = _platform()
+    return packages.detect_manager(system, os_release)
+
+
+def _missing(name: str, key: str, required: bool, detail: str) -> Prerequisite:
+    """A missing row with its hint and, when the detected manager carries it, its package."""
+    system, os_release = _platform()
+    detected = packages.detect_manager(system, os_release)
+    named = packages.hint_manager(system, os_release, detected)
+    # The hint is the documented command; only the batch actually run drops
+    # ``sudo`` when remo already runs as root (:func:`offer_install`).
+    hint = packages.hint_for(key, system, os_release, named)
+    package = packages.package_for(key, detected, os_release)
+    return Prerequisite(name, required, "missing", detail, hint, key=key, package=package)
 
 
 def _bash_candidates() -> list[str]:
@@ -188,11 +181,11 @@ def find_bash() -> tuple[str, str] | None:
     return None
 
 
-def _which_prereq(tool: str, *, required: bool, url: str) -> Prerequisite:
+def _which_prereq(tool: str, *, required: bool) -> Prerequisite:
     found = shutil.which(tool)
     if found:
-        return Prerequisite(tool, required, "present", found, "")
-    return Prerequisite(tool, required, "missing", "not found on PATH", _install_hint(tool, url))
+        return Prerequisite(tool, required, "present", found, "", key=tool)
+    return _missing(tool, tool, required, "not found on PATH")
 
 
 def tmux_version(path: str) -> tuple[int, int] | None:
@@ -224,24 +217,25 @@ def detect_tmux() -> tuple[str, str] | None:
 def _tmux_prereq() -> Prerequisite:
     """tmux >= 3.4 for projects without a dev container (spec 033, FR-062).
 
-    Never installed by remo: the hint says how. Dev containers get remo's own
-    build, so this is only the host-side tmux."""
+    Offered through the package manager unless its package is known to be too
+    old (spec 043). Dev containers get remo's own build, so this is only the
+    host-side tmux."""
+    name = "tmux >= 3.4"
     found = shutil.which("tmux")
-    hint = _install_hint("tmux", TMUX_URL)
     if not found:
-        return Prerequisite("tmux >= 3.4", True, "missing", "not found on PATH", hint)
+        return _missing(name, "tmux", True, "not found on PATH")
     version = tmux_version(found)
     if version is None:
-        return Prerequisite(
-            "tmux >= 3.4", True, "missing", f"{found} did not report a version", hint
-        )
+        return _missing(name, "tmux", True, f"{found} did not report a version")
     if version < MIN_TMUX:
         older = (
             f"{found} is tmux {version[0]}.{version[1]}; 3.4 or later is needed "
             "(Debian 12 and Ubuntu 22.04 ship older: install a newer build)"
         )
-        return Prerequisite("tmux >= 3.4", True, "missing", older, hint)
-    return Prerequisite("tmux >= 3.4", True, "present", f"{found} ({version[0]}.{version[1]})", "")
+        return _missing(name, "tmux", True, older)
+    return Prerequisite(
+        name, True, "present", f"{found} ({version[0]}.{version[1]})", "", key="tmux"
+    )
 
 
 def caddy_version(path: str) -> tuple[int, int] | None:
@@ -271,20 +265,22 @@ def detect_caddy() -> tuple[str, str] | None:
 
 
 def _caddy_prereq() -> Prerequisite:
-    """Caddy >= 2.11 for the browser editor (spec 032, FR-062): optional, never
-    installed by remo; without it ``remo ide`` is unavailable on this machine."""
+    """Caddy >= 2.11 for the browser editor (spec 032, FR-062): optional and
+    offered like the rest (spec 043); without it ``remo ide`` is unavailable on
+    this machine."""
     name = "caddy >= 2.11"
-    hint = _install_hint("caddy", CADDY_URL)
     found = shutil.which("caddy")
     if not found:
-        return Prerequisite(name, False, "missing", "not found on PATH", hint)
+        return _missing(name, "caddy", False, "not found on PATH")
     version = caddy_version(found)
     if version is None:
-        return Prerequisite(name, False, "missing", f"{found} did not report a version", hint)
+        return _missing(name, "caddy", False, f"{found} did not report a version")
     if version < MIN_CADDY:
         older = f"{found} is caddy {version[0]}.{version[1]}; 2.11 or later is needed"
-        return Prerequisite(name, False, "missing", older, hint)
-    return Prerequisite(name, False, "present", f"{found} ({version[0]}.{version[1]})", "")
+        return _missing(name, "caddy", False, older)
+    return Prerequisite(
+        name, False, "present", f"{found} ({version[0]}.{version[1]})", "", key="caddy"
+    )
 
 
 def detect_devcontainer_runtime() -> tuple[str, str] | None:
@@ -302,11 +298,8 @@ def _container_engine() -> Prerequisite:
     name = "container engine"
     docker = shutil.which("docker")
     if not docker:
-        if platform.system() == "Darwin":
-            hint = "brew install --cask docker   (or install OrbStack / colima)"
-        else:
-            hint = "install Docker Engine: https://docs.docker.com/engine/install/"
-        return Prerequisite(name, True, "missing", "docker not found on PATH", hint)
+        # Advice only, on every platform: remo never installs a container engine.
+        return _missing(name, "engine", True, "docker not found on PATH")
     try:
         info = subprocess.run(
             [docker, "info"],
@@ -317,65 +310,58 @@ def _container_engine() -> Prerequisite:
     except (OSError, subprocess.TimeoutExpired):
         running = False
     if running:
-        return Prerequisite(name, True, "present", f"docker ({docker})", "")
+        return Prerequisite(name, True, "present", f"docker ({docker})", "", key="engine")
     return Prerequisite(
         name,
         True,
         "not_running",
         f"installed (docker) but not running — {ENGINE_START_HINT}",
         "",
+        key="engine",
     )
 
 
 def check_prerequisites() -> list[Prerequisite]:
-    """Detect (never install) what local setup needs; pure and PATH-driven."""
+    """Detect what local setup needs; read-only and PATH-driven. Installing is
+    :func:`offer_install`'s job, and only with consent (spec 043)."""
     results: list[Prerequisite] = []
 
     bash = find_bash()
     if bash:
-        results.append(Prerequisite("bash >= 4", True, "present", f"{bash[0]} ({bash[1]})", ""))
-    else:
         results.append(
-            Prerequisite(
-                "bash >= 4",
-                True,
-                "missing",
-                "no bash >= 4 found (macOS ships 3.2)",
-                _install_hint("bash", "https://www.gnu.org/software/bash/"),
-            )
+            Prerequisite("bash >= 4", True, "present", f"{bash[0]} ({bash[1]})", "", key="bash")
         )
+    else:
+        results.append(_missing("bash >= 4", "bash", True, "no bash >= 4 found (macOS ships 3.2)"))
 
-    results.append(_which_prereq("git", required=True, url="https://git-scm.com/downloads"))
+    results.append(_which_prereq("git", required=True))
     results.append(_tmux_prereq())
-    results.append(
-        _which_prereq("fzf", required=True, url="https://github.com/junegunn/fzf#installation")
-    )
+    results.append(_which_prereq("fzf", required=True))
 
     runtime = detect_devcontainer_runtime()
     if runtime:
         results.append(
             Prerequisite(
-                "devcontainer runtime", True, "present", f"{runtime[0]} ({runtime[1]})", ""
+                "devcontainer runtime",
+                True,
+                "present",
+                f"{runtime[0]} ({runtime[1]})",
+                "",
+                key="devcontainer",
             )
         )
     else:
-        hint = (
-            "brew install deacon  (or: npm install -g @devcontainers/cli)"
-            if platform.system() == "Darwin"
-            else f"{DEACON_URL}  (or: npm install -g @devcontainers/cli)"
-        )
         results.append(
-            Prerequisite(
+            _missing(
                 "devcontainer runtime",
+                "devcontainer",
                 True,
-                "missing",
                 "neither deacon nor devcontainer on PATH",
-                hint,
             )
         )
 
     results.append(_container_engine())
-    results.append(_which_prereq("gh", required=False, url="https://cli.github.com"))
+    results.append(_which_prereq("gh", required=False))
     results.append(_caddy_prereq())
     return results
 
@@ -397,6 +383,257 @@ def render_prerequisites(results: list[Prerequisite]) -> str:
     lines = [f"{'TOOL':<{w1}}  {'STATUS':<{w2}}  DETAIL / INSTALL"]
     lines += [f"{a:<{w1}}  {b:<{w2}}  {c}" for a, b, c in rows]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Offering to install what is missing (spec 043)
+# ---------------------------------------------------------------------------
+
+
+#: Actions of a row that was part of the offered batch.
+_OFFERED_ACTIONS = frozenset({"installed", "offered", "declined", "failed", "still_missing"})
+
+
+@dataclass
+class InstallReport:
+    """What the install offer did in this run (contracts/cli-local.md, JSON)."""
+
+    manager: str | None
+    command: list[str] | None
+    asked: bool
+    outcome: Outcome
+    exit_status: int | None
+    #: The detection the offer started from, and the final one (re-detected
+    #: after a successful install, else the same list).
+    before: list[Prerequisite]
+    results: list[Prerequisite]
+    actions: dict[str, Action]
+
+    def to_dict(self) -> dict[str, object]:
+        before = {r.name: r for r in self.before}
+        rows: list[dict[str, object]] = []
+        for r in self.results:
+            first = before.get(r.name, r)
+            action = self.actions.get(r.name, "none")
+            offered = action in _OFFERED_ACTIONS
+            needs_advice = action == "advice"
+            rows.append(
+                {
+                    "name": r.name,
+                    "required": r.required,
+                    "status": r.status,
+                    "detail": r.detail,
+                    "action": action,
+                    "install_command": first.install_hint if offered else None,
+                    "advice": (first.install_hint or first.detail) if needs_advice else None,
+                }
+            )
+        return {
+            "package_manager": self.manager,
+            "install": {
+                "command": self.command,
+                "asked": self.asked,
+                "outcome": self.outcome,
+                "exit_status": self.exit_status,
+            },
+            "prerequisites": rows,
+        }
+
+
+def _install_runner(argv: list[str], stdout_to_stderr: bool) -> int:
+    return packages.run_install(argv, stdout_to_stderr=stdout_to_stderr)
+
+
+def _is_interactive() -> bool:
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _actions(
+    results: list[Prerequisite], offered_names: set[str], offered_action: Action
+) -> dict[str, Action]:
+    actions: dict[str, Action] = {}
+    for r in results:
+        if r.status == "present":
+            actions[r.name] = "none"
+        elif r.name in offered_names:
+            actions[r.name] = offered_action
+        else:
+            actions[r.name] = "advice"
+    return actions
+
+
+def offer_install(
+    results: list[Prerequisite],
+    *,
+    verb: str,
+    install_yes: bool = False,
+    interactive: bool | None = None,
+    json_output: bool = False,
+    runner: InstallRunner | None = None,
+    recheck: Callable[[], list[Prerequisite]] | None = None,
+) -> InstallReport:
+    """Offer the missing prerequisites the package manager carries, as one batch.
+
+    The only place remo installs anything on a local host (spec 043). It runs
+    the command only on an explicit yes at the prompt or *install_yes*
+    (``--yes``); with *json_output* or without a terminal it prints the command
+    and changes nothing. The command is an argument list run in the foreground,
+    so a ``sudo`` prompt is the person's own. After a successful run it detects
+    again (*recheck*). Never raises for a failed run (the report says
+    ``failed``; :func:`require_prerequisites` raises); an interrupted run
+    raises :class:`UserAbortedError`.
+    """
+    manager = current_manager()
+    offered = [r for r in results if r.status == "missing" and r.package]
+    if manager is None or not offered:
+        if manager is None and any(r.status == "missing" for r in results):
+            system, _ = _platform()
+            if system == "Darwin":
+                print_hint(
+                    "remo can install these for you once Homebrew is installed: "
+                    f"{packages.HOMEBREW_URL}"
+                )
+        return InstallReport(
+            manager,
+            None,
+            False,
+            "none",
+            None,
+            results,
+            results,
+            _actions(results, set(), "offered"),
+        )
+
+    names = {r.name for r in offered}
+    argv = packages.install_argv(
+        manager,
+        [r.package for r in offered if r.package],
+        assume_yes=install_yes,
+        root=packages.is_root(),
+    )
+    label = packages.MANAGERS[manager].label
+    print_info(f"remo can install {', '.join(r.name for r in offered)} with {label}:")
+    print_info(f"    {packages.display(argv)}")
+    by_hand = [r for r in results if r.status != "present" and r.name not in names]
+    for r in by_hand:
+        print_info(f"Install by hand: {r.name} — {r.install_hint or r.detail}")
+
+    def report(outcome: Outcome, asked: bool, action: Action) -> InstallReport:
+        return InstallReport(
+            manager, argv, asked, outcome, None, results, results, _actions(results, names, action)
+        )
+
+    asked = False
+    if not install_yes:
+        if json_output:
+            print_warning("Nothing was installed: --json never asks. Re-run with --yes to install.")
+            return report("not_asked", False, "offered")
+        if interactive is None:
+            interactive = _is_interactive()
+        if not interactive:
+            print_warning(
+                "No terminal to ask on: nothing was installed. Run the command above "
+                "yourself, or re-run with --yes."
+            )
+            return report("not_asked", False, "offered")
+        asked = True
+        if not confirm("Install these now?", default=False, yes_flag="--yes"):
+            print_info("Nothing was installed.")
+            return report("declined", True, "declined")
+
+    run = runner or _install_runner
+    try:
+        status = run(argv, json_output)
+    except KeyboardInterrupt as e:
+        raise UserAbortedError(
+            f"The install was interrupted: {packages.display(argv)}."
+            + (" Nothing was registered." if verb == "setup" else "")
+            + f" Re-run: remo local {verb}"
+        ) from e
+    if status != 0:
+        failed = report("failed", asked, "failed")
+        failed.exit_status = status
+        return failed
+
+    print_info("Checking again...")
+    again = (recheck or check_prerequisites)()
+    by_name = {r.name: r for r in again}
+    actions = _actions(again, set(), "offered")
+    for name in names:
+        actions[name] = (
+            "installed"
+            if by_name.get(name) and by_name[name].status == "present"
+            else "still_missing"
+        )
+    return InstallReport(manager, argv, asked, "installed", status, results, again, actions)
+
+
+def require_prerequisites(report: InstallReport, verb: str) -> None:
+    """Raise for what stops *verb*: a failed install, then (setup) a required
+    tool still missing — exit 3 when the person declined the offer (spec 043
+    FR-031), else today's :class:`PreconditionError`."""
+    if report.outcome == "failed" and report.command is not None:
+        status = report.exit_status if report.exit_status is not None else 1
+        stopped = " Nothing was registered." if verb == "setup" else ""
+        raise PrerequisiteInstallError(
+            f"The install command failed (exit status {status}): "
+            f"{packages.display(report.command)}.{stopped} See the package manager's output "
+            f"above, then re-run: remo local {verb}",
+            report.command,
+            status,
+        )
+    if verb != "setup":
+        return
+    absent = missing_required(report.results)
+    if not absent:
+        return
+    names = ", ".join(r.name for r in absent)
+    if report.outcome == "declined":
+        raise UserAbortedError(
+            f"Nothing was installed, and required tools are missing: {names}. Install them "
+            "(see the table above), then re-run: remo local setup"
+        )
+    raise PreconditionError(
+        f"required tools are missing: {names}. Install them (see the table above), then "
+        "re-run: remo local setup"
+    )
+
+
+def ensure_prerequisites(
+    *,
+    verb: str,
+    install_yes: bool = False,
+    interactive: bool | None = None,
+    json_output: bool = False,
+    runner: InstallRunner | None = None,
+    show_table: bool = False,
+) -> InstallReport:
+    """Detect, show, offer, and (after an install) detect again.
+
+    *show_table* (``check``) always prints the table, and prints it again after
+    an install. Without it (``setup``) the table is printed only when there is
+    something to offer or a required tool is missing, as before spec 043.
+    """
+    results = check_prerequisites()
+    offerable = any(r.status == "missing" and r.package for r in results)
+    shown = show_table or offerable or bool(missing_required(results))
+    if shown:
+        print(render_prerequisites(results))
+    report = offer_install(
+        results,
+        verb=verb,
+        install_yes=install_yes,
+        interactive=interactive,
+        json_output=json_output,
+        runner=runner,
+    )
+    if report.outcome == "installed" and (show_table or missing_required(report.results)):
+        print()
+        print(render_prerequisites(report.results))
+    return report
 
 
 # ---------------------------------------------------------------------------
@@ -589,25 +826,51 @@ def setup(
     assume_yes: bool = False,
     verbose: bool = False,
     ssh_resume: bool | None = None,
+    install_yes: bool = False,
+    interactive: bool | None = None,
+    json_output: bool = False,
+    runner: InstallRunner | None = None,
+    on_report: Callable[[InstallReport], None] | None = None,
 ) -> SetupResult:
     """Install the host scripts for this machine and register the local host.
 
     *projects_dir*: ``None`` keeps the registered value (or, with no local
     entry, the folder the scripts were last installed with — see
-    :func:`persisted_projects_dir`), ``""`` clears it, any other value sets it. *assume_yes* is accepted for symmetry with the other
-    upgrade paths; setup asks nothing today (it never escalates privileges).
+    :func:`persisted_projects_dir`), ``""`` clears it, any other value sets it.
+    *assume_yes* is consent for the ``--allow-ssh-resume`` opt-in only.
+    *install_yes* is consent to install missing prerequisites without asking
+    (``--yes`` on the command line, spec 043); it is deliberately separate, so a
+    caller whose yes was for something else (the automatic upgrade offered by
+    ``remo shell``) grants no install. *json_output* never asks. *on_report*
+    receives the prerequisite report as soon as it exists, even when setup then
+    stops.
     """
-    # Setup itself asks nothing and never escalates; *assume_yes* only counts as
-    # consent for the opt-in below, which is the one place sudo is ever used.
-    results = check_prerequisites()
-    absent = missing_required(results)
-    if absent:
-        print(render_prerequisites(results))
+    existing = get_local_host()
+    effective_name = name or (existing.name if existing else DEFAULT_LOCAL_HOST_NAME)
+    clash = find_remo_host_by_name(effective_name)
+    if clash is not None and clash.type != LOCAL_HOST_TYPE:
         raise PreconditionError(
-            "required tools are missing: "
-            + ", ".join(r.name for r in absent)
-            + ". Install them (see the table above), then re-run: remo local setup"
+            f"'{effective_name}' is already registered (type: {clash.type}). "
+            f"Choose a different name: remo local setup --name <name>"
         )
+    if projects_dir == "":
+        effective_projects: str | None = ""
+    elif projects_dir is not None:
+        effective_projects = _normalize_projects_dir(projects_dir)
+    else:
+        effective_projects = None  # resolved after the prerequisites (it may print)
+
+    report = ensure_prerequisites(
+        verb="setup",
+        install_yes=install_yes,
+        interactive=interactive,
+        json_output=json_output,
+        runner=runner,
+    )
+    if on_report is not None:
+        on_report(report)
+    require_prerequisites(report, "setup")
+    results = report.results
     for r in results:
         if r.status == "not_running":
             print_warning(f"{r.name}: {r.detail}")
@@ -621,22 +884,11 @@ def setup(
                 print_warning(f"{r.name} not found — optional; {r.install_hint}")
 
     bash = find_bash()
-    assert bash is not None  # guaranteed by the required-tools gate above
+    if bash is None:  # the required-tools gate above makes this unreachable
+        raise PreconditionError("no bash >= 4 found. Install it, then re-run: remo local setup")
 
-    existing = get_local_host()
-    effective_name = name or (existing.name if existing else DEFAULT_LOCAL_HOST_NAME)
-    clash = find_remo_host_by_name(effective_name)
-    if clash is not None and clash.type != LOCAL_HOST_TYPE:
-        raise PreconditionError(
-            f"'{effective_name}' is already registered (type: {clash.type}). "
-            f"Choose a different name: remo local setup --name <name>"
-        )
-    if projects_dir is None:
+    if effective_projects is None:
         effective_projects = _default_projects_dir(existing)
-    elif projects_dir == "":
-        effective_projects = ""
-    else:
-        effective_projects = _normalize_projects_dir(projects_dir)
 
     runtime = detect_devcontainer_runtime()
     before = _state_signature()
@@ -686,7 +938,10 @@ def setup(
     _note_switch_to_tmux()
     entry_changed = _register(effective_name, effective_projects)
     if ssh_resume is not None:
-        configure_ssh_resume(ssh_resume, assume_yes=assume_yes)
+        if json_output:  # --json never asks, here either
+            configure_ssh_resume(ssh_resume, assume_yes=assume_yes, interactive=False)
+        else:
+            configure_ssh_resume(ssh_resume, assume_yes=assume_yes)
     # A rename leaves no second entry behind: _register replaces the one.
     if scripts_changed or entry_changed:
         print_success(f"Local host '{effective_name}' is set up.")
@@ -907,21 +1162,40 @@ def local_setup_state() -> str:
     return f"Local host: {host.name} (setup complete, scripts {version})"
 
 
+def local_host_summary() -> dict[str, object]:
+    """``local_host`` of ``remo local check --json``: the same facts as :func:`local_setup_state`."""
+    host = get_local_host()
+    marker = Path.home() / ".remo-version"
+    version = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+    set_up = host is not None and bool(version) and local_env_path().is_file()
+    return {
+        "name": host.name if host is not None else None,
+        "set_up": set_up,
+        "scripts_version": version or None,
+    }
+
+
 __all__ = [
+    "InstallReport",
     "Prerequisite",
     "SetupResult",
     "add_project",
     "check_prerequisites",
     "configure_ssh_resume",
+    "current_manager",
     "detect_devcontainer_runtime",
+    "ensure_prerequisites",
     "find_bash",
     "get_local_host",
     "list_projects",
+    "local_host_summary",
     "local_setup_state",
     "missing_required",
+    "offer_install",
     "persisted_projects_dir",
     "remove_project",
     "render_prerequisites",
     "render_projects",
+    "require_prerequisites",
     "setup",
 ]

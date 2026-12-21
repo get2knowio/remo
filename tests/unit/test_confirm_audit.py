@@ -105,6 +105,12 @@ REVIEWED: dict[tuple[str, str], tuple[int, bool, str]] = {
         True,
         "remo local setup --yes",
     ),
+    ("src/remo_cli/providers/local.py", "offer_install"): (
+        1,
+        True,
+        "spec 043: remo local check/setup --yes; the one install prompt, default no, EOF "
+        "declines; never reached without a terminal or with --json",
+    ),
     ("src/remo_cli/providers/proxmox.py", "snapshot_restore_legacy"): (
         1,
         False,

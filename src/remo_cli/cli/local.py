@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import sys
+from typing import Any
+
 import click
 
+from remo_cli.cli._json import json_command
 from remo_cli.cli.providers.factory import provider_command
 
 
@@ -12,9 +17,22 @@ def local() -> None:
     """Use this machine as a remo host — no SSH, no VM.
 
     Run 'remo local setup' once, add existing checkouts with 'remo local add',
-    then work with 'remo shell'. Nothing is installed system-wide and no shell
-    startup file is touched.
+    then work with 'remo shell'. No shell startup file is touched; missing
+    prerequisites are installed only if you agree (or pass --yes).
     """
+
+
+_YES_HELP = (
+    "Do not ask for confirmation: install the missing prerequisites remo can install "
+    "(and, on setup, apply --allow-ssh-resume) without asking."
+)
+_JSON_HELP = "Print one JSON document on stdout; never asks (installs only with --yes)."
+
+
+def _report_document(report: object | None) -> dict[str, Any]:
+    from remo_cli.providers.local import InstallReport  # noqa: PLC0415
+
+    return report.to_dict() if isinstance(report, InstallReport) else {}
 
 
 @local.command("setup")
@@ -25,61 +43,125 @@ def local() -> None:
     metavar="DIR",
     help="A folder whose subfolders are all projects; '' clears it.",
 )
-@click.option(
-    "--yes", "assume_yes", is_flag=True, default=False, help="Do not ask for confirmation."
-)
+@click.option("--yes", "assume_yes", is_flag=True, default=False, help=_YES_HELP)
 @click.option(
     "--allow-ssh-resume/--no-allow-ssh-resume",
     "ssh_resume",
     default=None,
     help=(
         "Let `remo resume` work when this machine is reached over SSH, by adding "
-        "(or, with --no-, removing) an sshd AcceptEnv drop-in. The one step that "
-        "uses sudo; default: SSH configuration is not touched."
+        "(or, with --no-, removing) an sshd AcceptEnv drop-in. Uses sudo; "
+        "default: SSH configuration is not touched."
     ),
 )
 @click.option(
     "--verbose", "-v", is_flag=True, default=False, help="Stream raw ansible-playbook output."
 )
-@provider_command
+@click.option("--json", "as_json", is_flag=True, default=False, help=_JSON_HELP)
+@json_command
 def setup(
     name: str | None,
     projects_dir: str | None,
     assume_yes: bool,
     ssh_resume: bool | None,
     verbose: bool,
-) -> None:
+    as_json: bool,
+) -> int | None:
     """Install remo's host scripts for this machine and register it.
 
-    Detects (never installs) the tools it needs, installs scripts under
-    ~/.local/bin and state under ~/.local/state/remo, and registers the one
-    local host. Safe to re-run: a second run changes nothing.
+    Detects the tools it needs. Missing ones that this machine's package
+    manager (Homebrew, apt, dnf or pacman) carries are offered as one command
+    and installed only if you answer yes (or pass --yes); without a terminal
+    the command is printed and nothing is installed. Then it installs scripts
+    under ~/.local/bin and state under ~/.local/state/remo, and registers the
+    one local host. Safe to re-run: a second run changes nothing.
     """
     from remo_cli.core.validation import validate_name  # noqa: PLC0415
     from remo_cli.providers import local as provider  # noqa: PLC0415
 
+    if as_json and verbose:
+        raise click.UsageError(
+            "--json cannot be combined with --verbose: the verbose play writes to stdout."
+        )
     if name is not None:
         validate_name(name)
-    provider.setup(
-        name=name,
-        projects_dir=projects_dir,
-        assume_yes=assume_yes,
-        verbose=verbose,
-        ssh_resume=ssh_resume,
+    kwargs: dict[str, Any] = {
+        "name": name,
+        "projects_dir": projects_dir,
+        "assume_yes": assume_yes,
+        "verbose": verbose,
+        "ssh_resume": ssh_resume,
+        "install_yes": assume_yes,
+    }
+    if not as_json:
+        provider.setup(**kwargs)
+        return None
+
+    from remo_cli.core.errors import ProviderError  # noqa: PLC0415
+    from remo_cli.core.output import emit_json, json_error_document, print_error  # noqa: PLC0415
+
+    seen: list[object] = []
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            result = provider.setup(**kwargs, json_output=True, on_report=seen.append)
+    except ProviderError as exc:
+        print_error(str(exc))
+        emit_json({**json_error_document(exc), **_report_document(seen[0] if seen else None)})
+        return exc.exit_code
+    emit_json(
+        {
+            **_report_document(seen[0] if seen else None),
+            "setup": {"name": result.name, "changed": result.changed},
+        }
     )
+    return None
 
 
 @local.command("check")
-@provider_command
-def check() -> int:
-    """Report which prerequisites are present. Read-only."""
+@click.option("--yes", "assume_yes", is_flag=True, default=False, help=_YES_HELP)
+@click.option("--json", "as_json", is_flag=True, default=False, help=_JSON_HELP)
+@json_command
+def check(assume_yes: bool, as_json: bool) -> int:
+    """Report which prerequisites are present, and offer to install the missing ones.
+
+    Read-only unless you accept the offered install (or pass --yes); without a
+    terminal, or with --json and no --yes, it only prints the command. Exits 0
+    when every required tool is present, 1 otherwise.
+    """
     from remo_cli.providers import local as provider  # noqa: PLC0415
 
-    results = provider.check_prerequisites()
-    click.echo(provider.render_prerequisites(results))
-    click.echo()
-    click.echo(provider.local_setup_state())
-    return 1 if provider.missing_required(results) else 0
+    if not as_json:
+        report = provider.ensure_prerequisites(
+            verb="check", install_yes=assume_yes, show_table=True
+        )
+        provider.require_prerequisites(report, "check")
+        click.echo()
+        click.echo(provider.local_setup_state())
+        return 1 if provider.missing_required(report.results) else 0
+
+    from remo_cli.core.errors import ProviderError  # noqa: PLC0415
+    from remo_cli.core.output import emit_json, json_error_document, print_error  # noqa: PLC0415
+
+    seen: list[object] = []
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            report = provider.ensure_prerequisites(
+                verb="check", install_yes=assume_yes, json_output=True, show_table=True
+            )
+            seen.append(report)
+            provider.require_prerequisites(report, "check")
+    except ProviderError as exc:
+        print_error(str(exc))
+        emit_json(
+            {
+                **json_error_document(exc),
+                **_report_document(seen[0] if seen else None),
+                "local_host": provider.local_host_summary(),
+            }
+        )
+        return exc.exit_code
+    emit_json({**report.to_dict(), "local_host": provider.local_host_summary()})
+    return 1 if provider.missing_required(report.results) else 0
 
 
 @local.command("add")

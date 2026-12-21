@@ -689,3 +689,74 @@ def test_a_changed_host_info_makes_setup_report_a_change(ready, home):
 
     ready.side_effect = rewrite_host_info
     assert local.setup().changed is True
+
+
+class TestOfferedPackages:
+    """Spec 043: which missing rows carry a package (offered) and which are advice."""
+
+    def test_with_homebrew_missing_tools_are_offered(self, toolbox):
+        _full(toolbox)
+        _shim(toolbox, "brew", "exit 0")
+        for tool in ("fzf", "caddy", "gh"):
+            (toolbox / tool).unlink()
+        rows = _by_name(local.check_prerequisites())
+        assert rows["fzf"].package == "fzf" and rows["fzf"].install_hint == "brew install fzf"
+        assert rows["caddy >= 2.11"].package == "caddy" and rows["gh"].package == "gh"
+        assert local.current_manager() == "brew"
+
+    def test_present_rows_carry_no_package(self, toolbox):
+        _full(toolbox)
+        _shim(toolbox, "brew", "exit 0")
+        assert all(r.package is None for r in local.check_prerequisites())
+
+    def test_macos_without_homebrew_keeps_the_hint_but_offers_nothing(self, toolbox):
+        _full(toolbox)
+        (toolbox / "fzf").unlink()
+        row = _by_name(local.check_prerequisites())["fzf"]
+        assert row.install_hint == "brew install fzf" and row.package is None
+        assert local.current_manager() is None
+
+    def test_too_old_tmux_is_offered_through_homebrew(self, toolbox):
+        _full(toolbox)
+        _shim(toolbox, "brew", "exit 0")
+        _shim(toolbox, "tmux", 'echo "tmux 3.3a"')
+        assert _by_name(local.check_prerequisites())["tmux >= 3.4"].package == "tmux"
+
+    def test_missing_engine_is_advice_even_with_homebrew(self, toolbox):
+        _full(toolbox)
+        _shim(toolbox, "brew", "exit 0")
+        (toolbox / "docker").unlink()
+        row = _by_name(local.check_prerequisites())["container engine"]
+        assert row.package is None and "OrbStack" in row.install_hint
+
+    def _linux(self, toolbox, monkeypatch, tmp_path, os_release: str, manager: str) -> None:
+        release = tmp_path / "os-release"
+        release.write_text(os_release)
+        monkeypatch.setattr(local.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(local, "OS_RELEASE_PATH", release)
+        _shim(toolbox, manager, "exit 0")
+
+    def test_debian_12_apt_tmux_is_advice_fzf_offered(self, toolbox, monkeypatch, tmp_path):
+        _full(toolbox)
+        self._linux(toolbox, monkeypatch, tmp_path, "ID=debian\nVERSION_ID=12\n", "apt")
+        for tool in ("tmux", "fzf", "caddy"):
+            (toolbox / tool).unlink()
+        rows = _by_name(local.check_prerequisites())
+        assert rows["tmux >= 3.4"].package is None and "newer tmux" in rows["tmux >= 3.4"].install_hint
+        assert rows["fzf"].package == "fzf" and rows["fzf"].install_hint == "sudo apt install fzf"
+        assert rows["caddy >= 2.11"].package is None
+        assert "official Caddy packages" in rows["caddy >= 2.11"].install_hint
+
+    def test_linux_without_homebrew_deacon_is_advice(self, toolbox, monkeypatch, tmp_path):
+        _full(toolbox)
+        self._linux(toolbox, monkeypatch, tmp_path, "ID=fedora\n", "dnf")
+        (toolbox / "deacon").unlink()
+        row = _by_name(local.check_prerequisites())["devcontainer runtime"]
+        assert row.package is None and "npm install -g @devcontainers/cli" in row.install_hint
+
+    def test_distribution_program_absent_offers_nothing(self, toolbox, monkeypatch, tmp_path):
+        _full(toolbox)
+        self._linux(toolbox, monkeypatch, tmp_path, "ID=arch\n", "not-pacman")
+        (toolbox / "gh").unlink()
+        row = _by_name(local.check_prerequisites())["gh"]
+        assert row.package is None and row.install_hint == "sudo pacman -S github-cli"
