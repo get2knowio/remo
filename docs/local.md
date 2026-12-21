@@ -64,7 +64,7 @@ Install these now? [y/N]
   any package manager; tmux where the distribution's package is older than 3.4
   (Debian 12, Ubuntu 22.04 and older); Caddy through apt (Debian's and Ubuntu's
   own is older than 2.11); and anything your package manager does not carry
-  (deacon without Homebrew). For these the table says how to get them.
+  (deacon: it has no Homebrew formula yet). For these the table says how to get them.
 
 The table below is generated from remo's own list (`remo local check` uses the
 same one), so the two cannot disagree:
@@ -76,7 +76,7 @@ same one), so the two cannot disagree:
 | git | yes | `brew install git` | `sudo apt install git` | `sudo dnf install git` | `sudo pacman -S git` |
 | tmux 3.4 or newer | yes (for projects without a devcontainer) | `brew install tmux` | `sudo apt install tmux` (Debian 12 and Ubuntu 22.04 ship older: remo does not offer it there; [install a newer one](https://github.com/tmux/tmux/wiki/Installing)) | `sudo dnf install tmux` | `sudo pacman -S tmux` |
 | fzf | yes | `brew install fzf` | `sudo apt install fzf` | `sudo dnf install fzf` | `sudo pacman -S fzf` |
-| devcontainer runtime: `deacon` (preferred) or `devcontainer` | yes | `brew install deacon` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` |
+| devcontainer runtime: `deacon` (preferred) or `devcontainer` | yes | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` |
 | container engine (`docker` on PATH) | yes | advice only: Docker Desktop, OrbStack or Colima (Linux: Docker Engine) | advice only: Docker Engine | advice only: Docker Engine | advice only: Docker Engine |
 | caddy 2.11 or newer (browser editor only) | no | `brew install caddy` | advice only: [the official packages](https://caddyserver.com/docs/install) (Debian's and Ubuntu's own `caddy` is older than 2.11) | `sudo dnf install caddy` | `sudo pacman -S caddy` |
 | gh | no | `brew install gh` | `sudo apt install gh` | `sudo dnf install gh` | `sudo pacman -S github-cli` |

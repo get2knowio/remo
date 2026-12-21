@@ -22,6 +22,10 @@ Answered unattended with the recommended option (the owner was not available). V
 - Q: Does `--json` apply to both commands? → A: Yes, `remo local check --json` and `remo local setup --json`. A `--json` run never prompts (as `remo projects move --json`): it installs only with `--yes`; stdout carries exactly one document; the package manager's and the setup play's output go to stderr; `--json` with `--verbose` on setup is a usage error because the verbose play writes straight to stdout.
 - Q: What if remo itself runs as root (a container, a CI image)? → A: The command drops its leading `sudo` (root needs none, and minimal images often have no `sudo`); otherwise it is unchanged. Homebrew refuses to run as root by itself; remo does not work around that.
 
+### Session 2026-12-21 (review)
+
+- Q: Can remo offer `brew install deacon`? → A: No, not yet. homebrew-core has no `deacon` formula and deacon's own tap is unpublished (deacon README, "Other installation methods"), so the name would fail the whole batch or match an unrelated formula. The devcontainer runtime is advice only on every package manager until the tap is published; it then needs a tap-qualified name, which the package-name check must be widened to allow. This amends FR-003 and research R1 (which assumed Homebrew carries deacon); everything else stands.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Install what is missing in one step during setup (Priority: P1)
@@ -77,7 +81,7 @@ A script or CI job runs `remo local setup` or `check` with no terminal. remo pri
 
 ### User Story 4 - Advice for what remo will not install (Priority: P2)
 
-Some prerequisites are never installed by remo: the container engine (Docker Desktop, OrbStack, Colima, Docker Engine), Homebrew or any package manager itself, tmux where the distribution's package is too old, Caddy through apt, and anything the detected package manager does not carry (deacon on Linux without Homebrew). For those remo keeps today's behavior: it names how to get them and does not offer to run anything.
+Some prerequisites are never installed by remo: the container engine (Docker Desktop, OrbStack, Colima, Docker Engine), Homebrew or any package manager itself, tmux where the distribution's package is too old, Caddy through apt, and anything the detected package manager does not carry (deacon on every platform: it has no Homebrew formula yet, see Clarifications 2026-12-21). For those remo keeps today's behavior: it names how to get them and does not offer to run anything.
 
 **Why this priority**: The boundary of what remo installs must be clear and safe, but it reuses today's advice text.
 

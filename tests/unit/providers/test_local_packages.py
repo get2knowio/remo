@@ -97,8 +97,10 @@ class TestPackageFor:
         for manager in packages.MANAGERS:
             assert packages.package_for("engine", manager, UBUNTU_24) is None
 
-    def test_devcontainer_runtime_only_through_homebrew(self):
-        assert packages.package_for("devcontainer", "brew", {}) == "deacon"
+    def test_devcontainer_runtime_is_never_offered(self):
+        # deacon has no Homebrew formula yet (unpublished tap), so offering
+        # `brew install deacon` would fail the whole batch.
+        assert packages.package_for("devcontainer", "brew", {}) is None
         for manager in ("apt", "dnf", "pacman"):
             assert packages.package_for("devcontainer", manager, FEDORA) is None
 

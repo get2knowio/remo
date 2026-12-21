@@ -723,6 +723,17 @@ class TestOfferedPackages:
         _shim(toolbox, "brew", "exit 0")
         assert all(r.package is None for r in local.check_prerequisites())
 
+    def test_with_homebrew_deacon_is_still_advice(self, toolbox):
+        # No Homebrew formula for deacon yet: never put it in a batch.
+        _full(toolbox)
+        _shim(toolbox, "brew", "exit 0")
+        (toolbox / "deacon").unlink()
+        (toolbox / "fzf").unlink()
+        rows = _by_name(local.check_prerequisites())
+        row = rows["devcontainer runtime"]
+        assert row.package is None and "npm install -g @devcontainers/cli" in row.install_hint
+        assert rows["fzf"].package == "fzf"
+
     def test_macos_without_homebrew_keeps_the_hint_but_offers_nothing(self, toolbox):
         _full(toolbox)
         (toolbox / "fzf").unlink()

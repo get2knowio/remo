@@ -169,14 +169,18 @@ CATALOG: tuple[CatalogEntry, ...] = (
         key="devcontainer",
         label="devcontainer runtime: `deacon` (preferred) or `devcontainer`",
         required="yes",
-        packages={"brew": "deacon"},
+        # Advice only on every manager: deacon has no Homebrew formula yet
+        # (its tap is unpublished and homebrew-core carries none), so a
+        # `brew install deacon` would fail the whole batch. Revisit when the
+        # tap is published (it then needs a tap-qualified name).
+        packages={},
         advice={
             m: f"{DEACON_URL}  (or: npm install -g @devcontainers/cli)"
-            for m in ("apt", "dnf", "pacman")
+            for m in ("brew", "apt", "dnf", "pacman")
         },
         docs_advice={
             m: f"advice only: [deacon]({DEACON_URL}) or `npm install -g @devcontainers/cli`"
-            for m in ("apt", "dnf", "pacman")
+            for m in ("brew", "apt", "dnf", "pacman")
         },
         fallback=f"{DEACON_URL}  (or: npm install -g @devcontainers/cli)",
     ),
