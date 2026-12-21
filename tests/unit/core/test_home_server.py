@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import re
+import socket
+import threading
+import time
 from collections.abc import Iterator
 from importlib import resources
 from typing import Any
@@ -17,7 +20,13 @@ from remo_cli.core.errors import (
     TargetChangedError,
     UnknownTargetError,
 )
-from remo_cli.core.home_server import ACTIONS, ASSETS, HomeServer
+from remo_cli.core.home_server import (
+    ACTIONS,
+    ASSETS,
+    MAX_CONCURRENT_REQUESTS,
+    TOKEN_FRAGMENT_KEY,
+    HomeServer,
+)
 from tests.home_http import INVENTORY, LAUNCH, TARGET, Client, FakeBackend, make_server
 
 LAUNCH_BODY = {"target": TARGET, "action": "open"}
@@ -35,12 +44,66 @@ def home() -> Iterator[tuple[HomeServer, FakeBackend, Client]]:
 # ---------------------------------------------------------------------------
 
 
-def test_the_page_carries_the_token_and_no_placeholder(home) -> None:  # noqa: ANN001
+def test_the_page_never_carries_the_token(home) -> None:  # noqa: ANN001
+    # #383: another 127.0.0.1 port receives the cookie, so a cookie must never fetch the token.
     server, _, client = home
     res = client.request("GET", "/")
     assert res.status == 200 and res.headers["content-type"].startswith("text/html")
-    assert f'content="{server.session.csrf_token}"' in res.text
-    assert "__REMO_HOME_TOKEN__" not in res.text
+    assert server.session.csrf_token not in res.text
+    assert res.raw == ASSET_DIR.joinpath("index.html").read_bytes()  # the same bytes for everyone
+
+
+def test_no_response_a_cookie_alone_can_obtain_carries_the_token(home) -> None:  # noqa: ANN001
+    # What a server on another loopback port can do with the cookie it was sent:
+    # every route, every method, any headers it likes - except the token, which
+    # it does not have. Nothing it gets back may contain the token.
+    server, backend, client = home
+    token = server.session.csrf_token
+    backend.statuses[LAUNCH] = {
+        "launch": LAUNCH,
+        "state": "running",
+        "stage": "opening",
+        "address": None,
+        "url": None,
+        "error": None,
+    }
+    routes = ["/", *ASSETS, "/api/inventory", f"/api/launch/{LAUNCH}", "/login", "/nope"]
+    for method in ("GET", "HEAD", "POST", "OPTIONS"):
+        for path in [*routes, "/api/refresh", "/api/launch"]:
+            body = LAUNCH_BODY if method == "POST" else None
+            for origin in (True, server.session.origin, "http://127.0.0.1:1"):
+                res = client.request(method, path, token=False, origin=origin, body=body)
+                seen = res.text + "".join(f"{k}: {v}" for k, v in res.headers.items())
+                assert token not in seen, (method, path)
+                if path.startswith("/api/"):
+                    assert res.status in (403, 405), (method, path, res.status)
+    assert not [c for c in backend.calls if c[0] in ("inventory", "refresh", "launch")]
+
+
+def test_login_hands_over_the_token_only_in_the_redirect_fragment(home) -> None:  # noqa: ANN001
+    server, _, client = home
+    code = server.session.issue_code()
+    res = client.request("GET", f"/login?c={code}", cookie=False)
+    assert res.status == 303
+    assert res.headers["location"] == f"/#{TOKEN_FRAGMENT_KEY}={server.session.csrf_token}"
+    assert res.raw == b""  # nowhere but the Location the browser keeps to itself
+    assert server.session.csrf_token not in res.headers["set-cookie"]
+
+
+def test_the_sign_in_redirect_never_reaches_the_verbose_log() -> None:
+    sink = io.StringIO()
+    server, _, client = make_server(verbose=True, stderr=sink)
+    try:
+        token = server.session.csrf_token
+        client.sign_in()
+        client.request("GET", "/")
+        client.request("GET", "/api/inventory")
+        client.request("GET", f"/#t={token}")  # as if a client sent the fragment anyway
+    finally:
+        server.stop()
+    log = sink.getvalue()
+    assert "GET /login 303" in log
+    assert token not in log and "#t=" not in log
 
 
 @pytest.mark.parametrize("path", sorted(ASSETS))
@@ -64,7 +127,7 @@ def test_login_redeems_once_and_redirects_home(home) -> None:  # noqa: ANN001
     server, _, client = home
     code = server.session.issue_code()
     ok = client.request("GET", f"/login?c={code}", cookie=False)
-    assert ok.status == 303 and ok.headers["location"] == "/"
+    assert ok.status == 303 and ok.headers["location"].startswith("/#t=")
     assert "HttpOnly" in ok.headers["set-cookie"]
     again = client.request("GET", f"/login?c={code}", cookie=False)
     assert again.status == 401 and "set-cookie" not in again.headers
@@ -348,24 +411,39 @@ def test_the_page_has_no_inline_handlers_scripts_or_external_urls(name: str) -> 
     assert "document.write" not in text
 
 
-def test_the_page_names_its_token_meta_and_header() -> None:
+def test_the_page_takes_its_token_from_the_sign_in_fragment_and_keeps_it_per_tab() -> None:
     html = ASSET_DIR.joinpath("index.html").read_text(encoding="utf-8")
     js = ASSET_DIR.joinpath("home.js").read_text(encoding="utf-8")
-    assert 'name="remo-home-token"' in html and "__REMO_HOME_TOKEN__" in html
-    assert 'meta[name="remo-home-token"]' in js and "X-Remo-Home-Token" in js
+    assert "remo-home-token" not in html and "__REMO_HOME_TOKEN__" not in html  # no token slot
+    assert "X-Remo-Home-Token" in js
+    assert f"#{TOKEN_FRAGMENT_KEY}=" in js and "window.location.hash" in js
+    # kept for this tab only (reload works), and removed from the address bar and history
+    assert "sessionStorage.setItem(TOKEN_KEY" in js and "sessionStorage.getItem(TOKEN_KEY" in js
+    assert "history.replaceState" in js
+    assert js.index("sessionStorage.setItem") < js.index("history.replaceState")
     assert "/assets/home.js" in html and "/assets/home.css" in html
+
+
+def test_a_tab_without_a_token_shows_how_to_sign_in_and_starts_nothing() -> None:
+    html = ASSET_DIR.joinpath("index.html").read_text(encoding="utf-8")
+    js = ASSET_DIR.joinpath("home.js").read_text(encoding="utf-8")
+    signin = html[html.index('<section id="signin" hidden>') :]
+    signin = signin[: signin.index("</section>")]
+    assert "Press Enter in the terminal running <code>remo home</code>" in signin
+    assert "fresh sign-in link" in signin and "new tab" in signin
+    guard = js[js.index("if (!token) {") :]
+    guard = guard[: guard.index("tick();")]
+    assert '$("signin").hidden = false' in guard and "return;" in guard
+    assert "api(" not in guard  # no request without a token
 
 
 def test_the_page_never_shows_or_stores_the_editor_login_url() -> None:
     js = ASSET_DIR.joinpath("home.js").read_text(encoding="utf-8")
-    for storage in (
-        "localStorage",
-        "sessionStorage",
-        "document.cookie",
-        "console.log",
-        "history.pushState",
-    ):
+    for storage in ("localStorage", "document.cookie", "console.log", "history.pushState"):
         assert storage not in js
+    # sessionStorage holds the token under its one key and nothing else
+    uses = re.findall(r"sessionStorage\.(\w+)\(([^,)]*)", js)
+    assert uses and all(key == "TOKEN_KEY" for _, key in uses), uses
     assert "status.address" in js  # the address (no secret) is what is displayed
 
 
@@ -391,3 +469,116 @@ def test_the_consent_dialog_shows_the_cost_notice_and_cancel_sends_nothing() -> 
     assert "cost_notice" in js and "consent-cancel" in js
     cancel = js[js.index('$("consent-cancel").onclick') :]
     assert "api(" not in cancel.split("};")[0]  # the cancel handler makes no request
+
+
+# ---------------------------------------------------------------------------
+# the thread cap (#383)
+# ---------------------------------------------------------------------------
+
+
+class _BlockingBackend(FakeBackend):
+    """``inventory()`` holds its thread until released: a slow request."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Semaphore(0)
+        self.release = threading.Event()
+
+    def inventory(self) -> dict[str, Any]:
+        self.entered.release()
+        self.release.wait(10)
+        return super().inventory()
+
+
+def _raw_get(server: HomeServer, path: str, cookie: str | None) -> bytes:
+    """A raw request over HTTP/1.0; everything the server sent back."""
+    with socket.create_connection(("127.0.0.1", server.port), timeout=5) as sock:
+        headers = f"GET {path} HTTP/1.0\r\nHost: {server.session.host_header}\r\n"
+        if cookie:
+            headers += f"Cookie: {cookie}\r\nX-Remo-Home-Token: {server.session.csrf_token}\r\n"
+        sock.sendall((headers + "\r\n").encode())
+        data = b""
+        try:
+            while chunk := sock.recv(65536):
+                data += chunk
+        except (ConnectionResetError, TimeoutError):
+            pass
+        return data
+
+
+def test_the_default_cap_is_bounded() -> None:
+    assert 1 <= MAX_CONCURRENT_REQUESTS <= 64
+
+
+def test_a_connection_over_the_cap_is_refused_503_without_a_thread() -> None:
+    backend = _BlockingBackend()
+    server, _, client = make_server(backend, max_concurrent_requests=2)
+    workers: list[threading.Thread] = []
+    results: list[int] = []
+    try:
+        for _ in range(2):
+            worker = threading.Thread(
+                target=lambda: results.append(client.request("GET", "/api/inventory").status)
+            )
+            worker.start()
+            workers.append(worker)
+        for _ in range(2):
+            assert backend.entered.acquire(timeout=5)  # both slots are held
+        threads_before = threading.active_count()
+        busy = _raw_get(server, "/api/inventory", client.cookie)
+        assert busy.startswith(b"HTTP/1.0 503 "), busy
+        assert b"Retry-After: 1" in busy and b"Cache-Control: no-store" in busy
+        assert server.session.csrf_token.encode() not in busy
+        assert threading.active_count() == threads_before  # no thread for the refused one
+        assert not backend.entered.acquire(timeout=0.2)  # it reached nothing
+        backend.release.set()
+        for worker in workers:
+            worker.join(5)
+        assert results == [200, 200]  # the held requests finish normally
+        # every slot came back: more requests than the cap, one after another
+        for _ in range(5):
+            assert client.request("GET", "/api/inventory").status == 200
+    finally:
+        backend.release.set()
+        server.stop()
+
+
+def test_refused_and_failed_requests_give_their_slot_back() -> None:
+    server, backend, client = make_server(max_concurrent_requests=1)
+    try:
+
+        def boom() -> dict[str, Any]:
+            raise RuntimeError("x")
+
+        for _ in range(3):
+            assert client.request("GET", "/", cookie=False).status == 401
+            assert client.request("GET", "/nope").status == 404
+            assert client.request("GET", "/api/inventory", token=False).status == 403
+        backend.inventory = boom  # type: ignore[method-assign]
+        for _ in range(3):
+            assert client.request("GET", "/api/inventory").status == 500
+        del backend.inventory
+        assert client.request("GET", "/api/inventory").status == 200
+    finally:
+        server.stop()
+
+
+def test_a_full_server_still_stops_promptly() -> None:
+    backend = _BlockingBackend()
+    server, _, client = make_server(backend, max_concurrent_requests=1)
+    worker = threading.Thread(target=lambda: client.request("GET", "/api/inventory"), daemon=True)
+    worker.start()
+    try:
+        assert backend.entered.acquire(timeout=5)
+        _raw_get(server, "/", client.cookie)  # refused while full
+        started = time.monotonic()
+        server.stop()
+        assert time.monotonic() - started < 3
+    finally:
+        backend.release.set()
+        worker.join(5)
+
+
+def test_a_cap_below_one_is_refused() -> None:
+    with pytest.raises(ValueError):
+        HomeServer(FakeBackend(), max_concurrent_requests=0)

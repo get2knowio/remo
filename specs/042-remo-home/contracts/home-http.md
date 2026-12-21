@@ -9,13 +9,27 @@ a handler. The route table is closed: any other path → 404, any other method
 
 | Method | Path | Session | Token | Origin check | Purpose |
 |---|---|---|---|---|---|
-| GET | `/login?c=CODE` | — | — | — | Redeem a sign-in code → `303 /` with `Set-Cookie`; invalid/used/expired → 401 sign-in page. |
-| GET | `/` | required (else 401 sign-in page) | — | — | The page; embeds the token in `<meta name="remo-home-token">`. |
+| GET | `/login?c=CODE` | — | — | — | Redeem a sign-in code → `303` to `/#t=TOKEN` with `Set-Cookie`; invalid/used/expired → 401 sign-in page. The only response that carries the token. |
+| GET | `/` | required (else 401 sign-in page) | — | — | The page: the same bytes for every session, with no token. |
 | GET | `/assets/home.js`, `/assets/home.css` | required | — | — | Static assets from package data. |
 | GET | `/api/inventory` | required | required | — | Current rows. |
 | POST | `/api/refresh` | required | required | required | Start a new discovery (a running one is reused). |
 | POST | `/api/launch` | required | required | required | Start or join a launch job. |
 | GET | `/api/launch/<id>` | required | required | — | Poll a launch job. |
+
+The token never appears in a response the cookie alone can obtain (#383):
+cookies are not scoped by port, so any other server on `127.0.0.1` the browser
+visits receives Home's cookie. The sign-in redirect carries it in the URL
+fragment, which the browser never sends to a server or in a `Referer`; the page
+stores it in that tab's `sessionStorage` (Home's exact origin) under
+`remo-home-token`, removes it from the address with `history.replaceState`, and
+sends it as `X-Remo-Home-Token`. A tab with no stored token shows the sign-in
+guidance (Enter in Home's terminal for a fresh link) and makes no API request;
+a reload of a signed-in tab keeps working.
+
+At most 32 requests are handled at once; a connection beyond that gets a fixed
+`503` (`Retry-After: 1`, `Cache-Control: no-store`) from the accept loop, with
+no thread and no data.
 
 Refusals before the handler: 421 wrong `Host`; 401 no/invalid session; 403
 missing/wrong token or foreign/missing `Origin` or `Sec-Fetch-Site` other than

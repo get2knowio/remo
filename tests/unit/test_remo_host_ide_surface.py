@@ -101,7 +101,7 @@ def test_an_unknown_ide_verb_is_exit_4(tmp_path: Path) -> None:
 
 
 def test_forget_is_not_a_protocol_verb(tmp_path: Path) -> None:
-    # `forget` is remo-host's own internal call from `projects delete`, never offered.
+    # `forget` is remo-host's own internal call (`projects delete`, `move retire`), never offered.
     result = _run_remo_host(_host(tmp_path, with_ide_parts=True), tmp_path, "ide", "forget")
     assert result.returncode == 4
     assert not (tmp_path / "ide.calls").exists()
@@ -137,3 +137,11 @@ def test_a_failing_forget_does_not_fail_the_delete(tmp_path: Path) -> None:
     result = _run_remo_host(script, tmp_path, "projects", "delete", "--project", "alpha", "--json")
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / "projects" / "alpha").exists()
+
+
+@pytest.mark.parametrize("verb", ["launch", "watch"])
+def test_the_launchers_internal_verbs_are_not_protocol_verbs(tmp_path: Path, verb: str) -> None:
+    # An editor's supervisor and its watchdog are started by remo-ide itself (#373).
+    result = _run_remo_host(_host(tmp_path, with_ide_parts=True), tmp_path, "ide", verb)
+    assert result.returncode == 4
+    assert not (tmp_path / "ide.calls").exists()

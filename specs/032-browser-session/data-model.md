@@ -88,4 +88,6 @@ container user (uid = remo user's), or on the host for a plain project. It is
 an exec session of the container, so the stop rule keeps the container up
 while it runs (FR-050). States: *starting* (socket in the socket folder) →
 *serving* (socket adopted) → *stopped* (idle timeout, `--stop`, or exit; the
-launcher removes the adopted socket and runs the stop rule).
+launcher removes the adopted socket and runs the stop rule). A launcher killed
+with SIGKILL is noticed within a second by its watchdog, which does the same
+(#373).

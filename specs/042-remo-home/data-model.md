@@ -13,7 +13,7 @@ change.
 | `port` | int | 1–65535; the bound loopback port. |
 | `origin` | str | Exactly `http://127.0.0.1:<port>`. |
 | `host_header` | str | Exactly `127.0.0.1:<port>`. |
-| `csrf_token` | str | 256-bit `secrets.token_urlsafe`; one per run; compared with `hmac.compare_digest`. |
+| `csrf_token` | str | 256-bit `secrets.token_urlsafe`; one per run; compared with `hmac.compare_digest`. Sent only in the sign-in redirect's fragment, never in a page or other response (#383). |
 | `cookie_name` | str | `remo_home_<port>`. |
 | `codes` | dict[str, float] | Sign-in code → expiry (monotonic). Issued codes valid ≤ 300 s; removed on first use or expiry. At most 8 outstanding (oldest dropped). |
 | `sessions` | set[str] | Session ids (256-bit) created by a successful sign-in; valid until exit. |

@@ -818,3 +818,97 @@ def test_a_leftover_delete_folder_that_cannot_go_is_reported(src: Host, tmp_path
     assert trash.exists()
     # The rest of the cleanup is done, and a rerun can retry the delete.
     assert "app" not in src.index_names()
+
+
+# ---------------------------------------------------------------------------
+# move retire and the browser editor (spec 032, #371)
+# ---------------------------------------------------------------------------
+
+
+def _remo_ide(src: Host, *, exit_code: int = 0) -> Path:
+    """A recording stand-in for remo-ide beside remo-host (its own `forget` is
+    tested in test_remo_ide_host.py); returns the file its calls go to."""
+    calls = src.root / "ide.calls"
+    stand_in = src.bin / "remo-ide"
+    stand_in.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{calls}"\nexit {exit_code}\n')
+    stand_in.chmod(0o755)
+    return calls
+
+
+def _calls(path: Path) -> list[str]:
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_retire_forgets_the_editor_and_keeps_the_marker_in_the_backup(src: Host) -> None:
+    repo = src.make_repo()
+    (repo / ".remo-ide").write_text("")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text(".remo-ide\n")
+    calls = _remo_ide(src)
+    assert _retire(src, _source_manifest(src)["digest"]).returncode == 0
+    assert _calls(calls) == ["forget --project app"]
+    # The backup is the checkout as it was, marker included: restoring it
+    # restores the enablement; the editor's host-side data starts fresh.
+    assert (src.projects / f".remo-backup.app.{MOVE_ID}" / ".remo-ide").is_file()
+
+
+def test_retire_with_delete_forgets_the_editor(src: Host) -> None:
+    src.make_repo()
+    calls = _remo_ide(src)
+    assert _retire(src, _source_manifest(src)["digest"], "--delete").returncode == 0
+    assert _calls(calls) == ["forget --project app"]
+
+
+def test_a_retire_rerun_forgets_the_editor_the_killed_run_did_not(src: Host, tmp_path: Path) -> None:
+    folder = tmp_path / "code" / "app"
+    folder.mkdir(parents=True)
+    src.json("projects", "add", "--path", str(folder), "--json")
+    backup = folder.parent / f".remo-backup.app.{MOVE_ID}"
+    folder.rename(backup)
+    (src.state_dir / "moves" / "retired").mkdir(parents=True)
+    (src.state_dir / "moves" / "retired" / "app").write_text(f"{MOVE_ID}\t{folder}\t{backup}\t1\t\n")
+    calls = _remo_ide(src)
+    assert json.loads(_retire(src, "0" * 64).stdout)["already"] is True
+    assert _calls(calls) == ["forget --project app"]
+
+
+def test_a_retire_rerun_leaves_a_new_project_of_the_same_name_its_editor(src: Host, tmp_path: Path) -> None:
+    """After this move retired `app`, another folder took the name: finishing the
+    old move's cleanup must not take the new project's editor data."""
+    folder = tmp_path / "code" / "app"
+    backup = folder.parent / f".remo-backup.app.{MOVE_ID}"
+    backup.mkdir(parents=True)
+    (src.state_dir / "moves" / "retired").mkdir(parents=True)
+    (src.state_dir / "moves" / "retired" / "app").write_text(f"{MOVE_ID}\t{folder}\t{backup}\t1\t\n")
+    other = tmp_path / "elsewhere" / "app"
+    other.mkdir(parents=True)
+    src.json("projects", "add", "--path", str(other), "--json")
+    calls = _remo_ide(src)
+    assert json.loads(_retire(src, "0" * 64).stdout)["already"] is True
+    assert _calls(calls) == []
+    assert "app" in src.index_names()
+
+
+def test_a_failing_forget_does_not_fail_the_retire(src: Host) -> None:
+    src.make_repo()
+    calls = _remo_ide(src, exit_code=9)
+    result = _retire(src, _source_manifest(src)["digest"])
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["retired"] is True
+    assert _calls(calls) == ["forget --project app"]
+
+
+def test_a_refused_retire_leaves_the_editor_alone(src: Host) -> None:
+    repo = src.make_repo()
+    digest = _source_manifest(src)["digest"]
+    (repo / "notes.txt").write_text("edited after the copy\n")
+    calls = _remo_ide(src)
+    assert _retire(src, digest).returncode == 3
+    assert _calls(calls) == []
+
+
+def test_retire_without_remo_ide_still_retires(src: Host) -> None:
+    repo = src.make_repo()
+    assert not (src.bin / "remo-ide").exists()
+    assert _retire(src, _source_manifest(src)["digest"]).returncode == 0
+    assert not repo.exists()

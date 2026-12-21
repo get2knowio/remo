@@ -118,7 +118,8 @@ A developer installs remo from a release wheel and follows the documentation to 
 - **Second Home**: a second `remo home` while one runs gets its own port, sign-in, identifiers and forwards; it never shares or takes over the first one's forwards, and there is no lock file.
 - **Older host tools**: a host whose `projects list` lacks the `container` and `ide` fields shows both as unknown; its projects can still be opened (the launch re-check asks the host directly).
 - **No browser**: when the default browser cannot be opened (or `--no-open` is given), Home prints its address and a single-use sign-in link to the terminal and keeps running.
-- **Sign-in link used or expired**: the link works once and expires five minutes after it is issued; pressing Enter in Home's terminal prints a fresh one. An already signed-in browser keeps its session until Home exits.
+- **Sign-in link used or expired**: the link works once and expires five minutes after it is issued; pressing Enter in Home's terminal prints a fresh one. An already signed-in tab keeps its session until Home exits, including across reloads.
+- **Another server on the loopback address** (for example a project's dev server forwarded to a `127.0.0.1` port): cookies are not scoped by port, so it receives Home's session cookie. The anti-forgery token is therefore in no response a cookie alone can fetch: it is handed to the browser only at sign-in and kept per tab, so a new tab, or Home's page reopened from history, shows how to get a fresh link instead of a working page (#383).
 - **Home restarted**: every sign-in, anti-forgery token and target identifier of the previous run is invalid; an old tab is told to sign in again.
 - **Same name on two hosts**: rows are keyed by host and project, never by name alone; search shows both.
 - **Host listed twice under different names** (two registry entries for one machine): each entry is its own row, as `remo list` does.
@@ -179,7 +180,7 @@ A developer installs remo from a release wheel and follows the documentation to 
 **Keeping Home local**
 
 - **FR-040**: Home MUST reject any request whose `Host` header is not Home's own loopback address and port.
-- **FR-041**: Every state-changing request (launch, start, refresh) MUST use a non-GET method, MUST carry Home's per-run anti-forgery token, and MUST come from Home's own `Origin`; a missing or foreign `Origin` — including any project IDE origin — MUST be refused. Read requests MUST require the session cookie and MUST NOT be readable cross-origin.
+- **FR-041**: Every state-changing request (launch, start, refresh) MUST use a non-GET method, MUST carry Home's per-run anti-forgery token, and MUST come from Home's own `Origin`; a missing or foreign `Origin` — including any project IDE origin — MUST be refused. Read requests MUST require the session cookie and MUST NOT be readable cross-origin. The anti-forgery token MUST NOT appear in any response obtainable with the session cookie alone (#383).
 - **FR-042**: Home MUST accept only known target identifiers and a closed set of actions from the browser. It MUST NOT accept commands, paths, URLs, host addresses or SSH options from the browser.
 - **FR-043**: Home's pages MUST forbid framing and set a restrictive content policy so no other page can embed or script them.
 - **FR-044**: Home's output and logs MUST redact sign-in codes, editor login secrets and credentials, and inventory data shown or cached by Home MUST contain none (on-disk state: FR-033).

@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="remo-home-token" content="__REMO_HOME_TOKEN__">
 <title>remo home</title>
 <link rel="stylesheet" href="/assets/home.css">
 <script src="/assets/home.js" defer></script>
@@ -15,6 +14,11 @@
   <button id="refresh" type="button">Refresh</button>
   <span id="status" role="status"></span>
 </header>
+<section id="signin" hidden>
+  <h2>Sign in to this tab</h2>
+  <p>This tab is not signed in to Home. Each sign-in link signs in one tab: a new tab, or a page reopened from history, needs a fresh link.</p>
+  <p>Press Enter in the terminal running <code>remo home</code> for a fresh sign-in link, or start <code>remo home</code> again.</p>
+</section>
 <main>
   <p id="notice" hidden></p>
   <p id="empty" hidden></p>

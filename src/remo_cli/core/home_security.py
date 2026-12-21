@@ -26,7 +26,9 @@ CODE_TTL_S = 300.0
 #: At most this many codes are outstanding; the oldest is dropped (data-model.md).
 MAX_CODES = 8
 
-_QUERY_SECRET = re.compile(r"(?i)\b([cs])=[^&\s\"'<>]+")
+#: ``c=`` (sign-in code), ``s=`` (editor login secret), ``t=`` (the token in the
+#: sign-in redirect's fragment, #383).
+_QUERY_SECRET = re.compile(r"(?i)\b([cst])=[^&\s\"'<>]+")
 
 
 def redact(text: str, *, token: str | None = None) -> str:
@@ -34,7 +36,8 @@ def redact(text: str, *, token: str | None = None) -> str:
 
     Layered on top of ``core.diagnostics.sanitize`` (which Home also applies to
     every message): this hides the ``c=`` and ``s=`` query values of the two
-    kinds of link Home handles, and the anti-forgery token when given."""
+    kinds of link Home handles, the ``t=`` fragment value of the sign-in
+    redirect, and the anti-forgery token when given."""
     from remo_cli.core.diagnostics import sanitize
 
     out = _QUERY_SECRET.sub(lambda m: f"{m.group(1)}=[redacted]", text)
@@ -154,7 +157,15 @@ class HomeSession:
     def check_origin(self, origin: str | None, sec_fetch_site: str | None) -> bool:
         """For state-changing requests: ``Origin`` is Home's own and ``Sec-Fetch-Site``,
         when sent, says ``same-origin``. A missing, ``null`` or foreign Origin
-        (including any project IDE origin) is refused (FR-041)."""
+        (including any project IDE origin) is refused (FR-041).
+
+        Same origin, not same site: a page on another ``127.0.0.1`` port is
+        same-site with Home (sites ignore the port), so ``same-site`` is refused
+        and the Origin must match scheme, host and port exactly. A browser always
+        sends its page's true Origin on a POST, so a missing ``Sec-Fetch-Site``
+        with Home's exact Origin can only be Home's page in a browser without
+        Fetch metadata. A non-browser client can forge both headers; it is kept
+        out by the token, which it cannot obtain with the cookie alone (#383)."""
         if origin != self.origin:
             return False
         return sec_fetch_site is None or sec_fetch_site == "same-origin"

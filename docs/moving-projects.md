@@ -90,6 +90,14 @@ remo projects backups remove HOST ID       # asks first; --yes to skip the quest
 A backup is never removed on its own. To use one again, add its folder back
 under a name of your choice: `remo projects add HOST PATH --name NAME`.
 
+The browser editor (`remo ide`) keeps per-project data on the host — its
+settings, extensions and open-editor state — outside the checkout. When the
+source copy is retired, that data is removed from the source and any editor
+still running for the project is stopped, exactly as `remo projects delete`
+does. The backup is the checkout as it was, so a project you had enabled for
+the editor keeps its `.remo-ide` marker: a restored backup is still enabled
+and starts with fresh editor data.
+
 ## When a move stops part-way
 
 A move that fails or is interrupted says which stage it reached, what is on
@@ -129,3 +137,7 @@ approvals; revoke the old path there by hand if you approved it
   network carries the data twice.
 - Copying the same project again restarts from the beginning; an interrupted
   copy is not resumed part-way.
+- The browser editor's per-project data stays behind (and is removed from the
+  source). In a Git checkout its `.remo-ide` marker is a file Git ignores, so
+  without `--include-ignored` the project arrives not enabled for the editor;
+  `remo ide` asks to enable it again on the destination.

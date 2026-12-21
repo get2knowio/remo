@@ -100,3 +100,7 @@ T002–T009 before Phase 3. T010 before T011–T015. T016–T022 after T011. Pol
   ownership test that times out here) 7 failed / ~4720 passed, the 7 being the baseline above;
   all other test directories 348 passed / 42 skipped; real-sshd move integration test passes as
   root (fails as `nobody` for the same environmental reason as the existing transport tests).
+
+## Follow-up (#371, 2026-12-20)
+
+- [X] T050 [US1] Retirement forgets the project's browser-editor data on the source (spec 041 R5): `move retire` calls `remo-ide forget --project NAME` through the `remo_ide_forget` helper shared with `projects delete`, on the first run and on a rerun, only while NAME names no other project; the `.remo-ide` marker stays in the backup (ansible/roles/user_setup/templates/remo-host.sh.j2, tests/unit/test_host_move_verbs.py, docs/moving-projects.md)

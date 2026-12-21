@@ -97,11 +97,12 @@ class World:
         self.open_results = [_opened()]
         mocker.patch("remo_cli.core.ssh.resolve_remo_host", return_value=host)
         mocker.patch(
-            "remo_cli.cli.shell.auto_start_host",
+            "remo_cli.cli.preconnect.auto_start_host",
             side_effect=lambda h: self.started_hosts.append(h) or h,
         )
         mocker.patch(
-            "remo_cli.cli.shell._run_tools_upgrade", side_effect=lambda h: self.upgrades.append(h)
+            "remo_cli.cli.preconnect.run_tools_upgrade",
+            side_effect=lambda h: self.upgrades.append(h),
         )
         mocker.patch.object(
             provider,
@@ -373,7 +374,7 @@ def test_a_failed_upgrade_stops_the_command(world: World, mocker) -> None:
     from remo_cli.core.errors import OperationFailedError as Failed
 
     world.reasons = ["not installed"]
-    mocker.patch("remo_cli.cli.shell._run_tools_upgrade", side_effect=Failed("playbook rc=2"))
+    mocker.patch("remo_cli.cli.preconnect.run_tools_upgrade", side_effect=Failed("playbook rc=2"))
     result = run("box", "-p", "app", "--yes")
     assert result.exit_code == 1
     assert "Tools upgrade for 'box' failed" in result.output

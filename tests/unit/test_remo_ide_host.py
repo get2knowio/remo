@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import re
 import socket
 import stat
@@ -927,3 +928,440 @@ def test_the_in_container_scripts_are_fixed_and_take_values_as_arguments() -> No
         )
         for forbidden in ("$OPEN_", "$L_", "$name", "$REMO_IDE"):
             assert forbidden not in m.group(1), (name, forbidden)
+
+
+# ------------------------------------------------------------------ ide_lock (#375)
+
+
+def _lock_script(body: str) -> str:
+    """The launcher's own ide_lock/ide_unlock, followed by BODY."""
+    code = _render("remo-ide.sh.j2")
+    funcs = code[code.index("ide_lock() {") : code.index("has_devcontainer() {")]
+    return funcs + "\n" + body
+
+
+def _run_lock(
+    host: IdeHost, body: str, *args: str, timeout: float = 30
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [BASH or "bash", "-c", _lock_script(body), "lock", *args],
+        capture_output=True,
+        text=True,
+        env=host.env(),
+        timeout=timeout,
+    )
+
+
+def _held(path: Path) -> bool:
+    """True while some process holds the lock on PATH."""
+    import fcntl
+
+    with path.open("a") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return False
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+@pytest.mark.parametrize("left", ["dead-pid-record", "empty-and-old", "garbage"])
+def test_a_live_lock_is_never_broken_whatever_its_file_says(
+    host: IdeHost, tmp_path: Path, left: str
+) -> None:
+    """The exact state #375 broke: the lock was re-taken by a live holder whose
+    lock still looks stale (the dead holder's pid in it, or no pid and old). A
+    waiter must wait for it, never take it from under the holder."""
+    lock = tmp_path / "x.flock"
+    holder = _run_lock_holder(host, lock)
+    try:
+        if left == "dead-pid-record":
+            lock.write_text(f"{_dead_pid()}\t1\n")
+        elif left == "garbage":
+            lock.write_text("not a pid\n")
+        old = time.time() - 7200
+        os.utime(lock, (old, old))
+        r = _run_lock(host, 'ide_lock "$1" 1 9 || exit 7; echo took', str(lock))
+        assert r.returncode == 7, r.stdout + r.stderr
+        assert "took" not in r.stdout
+        assert holder.poll() is None and _held(lock)
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def _run_lock_holder(host: IdeHost, lock: Path) -> subprocess.Popen[str]:
+    """A launcher that took LOCK and then hangs (as an `open` waiting on its editor)."""
+    proc = subprocess.Popen(
+        [
+            BASH or "bash",
+            "-c",
+            _lock_script('ide_lock "$1" 5 9 || exit 7; echo held; exec sleep 300'),
+            "lock",
+            str(lock),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        env=host.env(),
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_a_holder_killed_with_sigkill_releases_its_lock_at_once(
+    host: IdeHost, tmp_path: Path
+) -> None:
+    lock = tmp_path / "x.flock"
+    holder = _run_lock_holder(host, lock)
+    holder.kill()
+    holder.wait()
+    started = time.monotonic()
+    r = _run_lock(host, 'ide_lock "$1" 5 9 || exit 7; echo took', str(lock))
+    assert r.returncode == 0 and r.stdout.strip() == "took"
+    assert time.monotonic() - started < 3  # no minute-long stale-holder wait
+
+
+def test_waiters_on_a_lock_whose_holder_died_take_it_one_at_a_time(
+    host: IdeHost, tmp_path: Path
+) -> None:
+    """The race itself: several waiters find the holder gone at the same moment.
+    Exactly one holds the lock at any time; each in turn takes it."""
+    lock = tmp_path / "x.flock"
+    log = tmp_path / "log"
+    holder = _run_lock_holder(host, lock)
+    body = (
+        'ide_lock "$1" 20 9 || exit 7\n'
+        'echo "in $2" >>"$3"; sleep 0.3; echo "out $2" >>"$3"\n'
+        "ide_unlock 9\n"
+    )
+    waiters = [
+        subprocess.Popen(
+            [BASH or "bash", "-c", _lock_script(body), "lock", str(lock), str(i), str(log)],
+            env=host.env(),
+        )
+        for i in range(6)
+    ]
+    time.sleep(0.5)  # every waiter is polling the lock now
+    assert not log.exists()
+    holder.kill()
+    holder.wait()
+    assert [w.wait(timeout=30) for w in waiters] == [0] * 6
+    lines = log.read_text().splitlines()
+    assert len(lines) == 12
+    for i in range(0, 12, 2):
+        assert lines[i].startswith("in ") and lines[i + 1] == "out " + lines[i][3:], lines
+
+
+def test_an_unknown_lock_descriptor_is_refused(host: IdeHost, tmp_path: Path) -> None:
+    r = _run_lock(host, 'ide_lock "$1" 1 5 || exit 7; echo took', str(tmp_path / "x.flock"))
+    assert r.returncode == 7
+
+
+def test_a_lock_file_that_cannot_be_opened_fails_the_take(host: IdeHost, tmp_path: Path) -> None:
+    r = _run_lock(
+        host, 'ide_lock "$1" 1 9 || exit 7; echo took', str(tmp_path / "nope" / "x.flock")
+    )
+    assert r.returncode == 7
+
+
+def test_no_process_open_starts_holds_its_locks(host: IdeHost) -> None:
+    """The door helper, Caddy and the editor's supervisor run on after `open`
+    exits; none of them may keep the lock `open` held while starting them."""
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    procs = host.ide_state / "procs"
+    assert host.procs()  # the supervisor, the helper and Caddy run on
+    assert not _held(procs / "door.flock")
+    assert not _held(procs / "editors" / f"{_label(host, 'alpha')}.flock")
+
+
+def test_every_detached_start_closes_the_lock_descriptors() -> None:
+    code = _code()
+    starts = [ln for ln in code.splitlines() if "remo_detach " in ln and ln.rstrip().endswith("&")]
+    assert starts
+    for line in starts:
+        assert "8>&- 9>&-" in line, line
+
+
+# ------------------------------------------------------------------ a supervisor killed with SIGKILL (#373)
+
+
+def _supervisor(host: IdeHost, label: str) -> int:
+    return int((host.ide_state / "procs" / "editors" / label).read_text().split("\t")[0])
+
+
+def _tree(host: IdeHost, label: str) -> dict[str, int]:
+    out = {}
+    for line in (host.ide_state / "procs" / "editors" / f"{label}.tree").read_text().splitlines():
+        key, _, rest = line.partition("\t")
+        if key in ("editor", "bridge"):
+            out[key] = int(rest.split("\t")[0])
+    return out
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def _watchdog(host: IdeHost, label: str) -> int:
+    out = subprocess.run(
+        ["pgrep", "-f", f"{host.script} watch --label {label}"], capture_output=True, text=True
+    ).stdout.split()
+    assert len(out) == 1, out
+    return int(out[0])
+
+
+def _gone_within(seconds: float, *checks) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if all(not c() for c in checks):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_host_editor_ends_when_its_supervisor_is_killed_with_sigkill(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    assert _alive(editor)
+    sock = host.ide_state / "door" / "upstream" / f"{label}.sock"
+    pidfile = host.ide_state / "procs" / "editors" / label
+    os.kill(_supervisor(host, label), 9)
+    # Promptly, not at the 1800 s idle timeout.
+    assert _gone_within(10, lambda: _alive(editor), sock.exists, pidfile.exists)
+    assert not Path(f"{pidfile}.tree").exists()
+    log = (host.ide_state / "logs" / f"{label}.log").read_text()
+    assert "ended without its clean-up" in log
+    assert host.json(host.run("status", "--project", "alpha", "--json"))["editor"] is False
+
+
+def test_a_container_editor_ends_when_its_supervisor_is_killed_with_sigkill(
+    host: IdeHost,
+) -> None:
+    host.project("alpha", devcontainer=True)
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor_pid = host.ide_state / "run" / label / "editor.pid"
+    editor = int(editor_pid.read_text())
+    assert _alive(editor)
+    os.kill(_supervisor(host, label), 9)
+    # The editor's tree is ended by the fixed in-container script, through the runtime.
+    assert _gone_within(15, lambda: _alive(editor), editor_pid.exists)
+    assert 'for i in $ids; do kill -TERM "$i"' in host.log.read_text()
+    assert _gone_within(5, (host.ide_state / "procs" / "editors" / label).exists)
+
+
+def test_a_watchdog_lets_a_supervisor_that_ends_normally_clean_up_alone(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    watchdog = _watchdog(host, label)
+    host.json(host.run("stop", "--json"))
+    assert _gone_within(5, lambda: _alive(watchdog))
+    assert (
+        "ended without its clean-up" not in (host.ide_state / "logs" / f"{label}.log").read_text()
+    )
+
+
+@pytest.mark.parametrize("verb", ["open", "stop"])
+def test_an_orphan_whose_watchdog_died_too_is_ended_by_the_next_verb(
+    host: IdeHost, verb: str
+) -> None:
+    """Belt and braces: the supervisor and its watchdog both killed (say, by an
+    out-of-memory killer). The next `open` of the project or `stop` ends the
+    editor they left."""
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    watchdog = _watchdog(host, label)
+    os.kill(watchdog, 9)
+    os.kill(_supervisor(host, label), 9)
+    time.sleep(1.5)
+    assert _alive(editor)  # nobody reaped it yet
+    if verb == "open":
+        assert host.json(host.open("alpha"))["editors"] == 1
+        assert _tree(host, label)["editor"] != editor
+    else:
+        assert host.json(host.run("stop", "--json"))["editors_stopped"] == 0
+    assert _gone_within(5, lambda: _alive(editor))
+
+
+def test_a_supervisor_stop_had_to_kill_is_reaped(host: IdeHost) -> None:
+    """A supervisor that ignores TERM past the grace period is sent SIGKILL by
+    `forget`; its editor is ended all the same."""
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    sup = _supervisor(host, label)
+    os.kill(sup, signal.SIGSTOP)  # TERM stays pending; only KILL ends it
+    script = host.script.read_text().replace(
+        'while recorded_alive "$file" && [[ "$waited" -lt 150 ]]',
+        'while recorded_alive "$file" && [[ "$waited" -lt 1 ]]',
+    )
+    host.script.write_text(script)
+    r = host.run("forget", "--project", "alpha")
+    assert r.returncode == 0, r.stderr
+    assert _gone_within(10, lambda: _alive(editor), lambda: _alive(sup))
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["watch"],
+        ["watch", "--label", "nope", "--pid", "1"],
+        ["watch", "--label", "p0123456789ab", "--pid", "x"],
+        ["watch", "--label", "p0123456789ab", "--pid", "1", "--bogus"],
+    ],
+)
+def test_the_watchdog_refuses_bad_arguments(host: IdeHost, argv: list[str]) -> None:
+    assert host.run(*argv).returncode == 2
+
+
+def test_a_watchdog_for_a_supervisor_another_has_replaced_does_nothing(host: IdeHost) -> None:
+    host.project("alpha")
+    host.json(host.open("alpha"))
+    label = _label(host, "alpha")
+    editor = _tree(host, label)["editor"]
+    r = host.run("watch", "--label", label, "--pid", str(_dead_pid()), timeout=30)
+    assert r.returncode == 0
+    assert _alive(editor)
+
+
+def test_a_macos_bridge_ends_when_its_supervisor_is_killed_with_sigkill(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+    host.json(host.open("alpha", "--door", f"tcp:{host.free_port()}"))
+    label = _label(host, "alpha")
+    bridge = _tree(host, label)["bridge"]
+    sock = host.ide_state / "door" / "upstream" / f"{label}.sock"
+    assert _alive(bridge) and sock.is_socket()
+    os.kill(_supervisor(host, label), 9)
+    assert _gone_within(15, lambda: _alive(bridge), sock.exists)
+
+
+# ------------------------------------------------------------------ macOS: ready only once the editor answers (#374)
+
+
+def _as_mac(host: IdeHost) -> None:
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+
+
+def test_a_macos_editor_is_ready_once_it_answers_http_through_the_bridge(host: IdeHost) -> None:
+    """A slow start is waited for: `open` returns only after code-server has
+    answered an HTTP request through the bridge and the relay."""
+    host.project("alpha", devcontainer=True)
+    _as_mac(host)
+    payload = host.json(
+        host.open(
+            "alpha", "--door", f"tcp:{host.free_port()}", extra_env={"FAKE_EDITOR_HTTP_DELAY": "2"}
+        )
+    )
+    assert payload["secret"]
+    label = _label(host, "alpha")
+    assert (host.ide_state / "procs" / "editors" / f"{label}.ready").exists()
+    # The probe went through the bridge's socket: it answers HTTP now.
+    probe = subprocess.run(
+        [
+            "python3",
+            str(host.ide / "door" / "remo_ide_bridge.py"),
+            "--probe",
+            "--socket",
+            str(host.ide_state / "door" / "upstream" / f"{label}.sock"),
+        ],
+        env=host.env(),
+        timeout=30,
+    )
+    assert probe.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "why"),
+    [
+        ({"FAKE_EDITOR_EXIT": "3"}, "the editor exited before it was serving"),
+        ({"FAKE_EDITOR_HTTP": "silent"}, "did not answer through the exec bridge within 3 seconds"),
+        ({"FAKE_EDITOR_HTTP": "closed"}, "did not answer through the exec bridge within 3 seconds"),
+    ],
+    ids=["crashed", "mute", "hangs-up"],
+)
+def test_a_macos_editor_that_does_not_answer_fails_open_and_mints_nothing(
+    host: IdeHost, extra: dict[str, str], why: str
+) -> None:
+    host.project("alpha", devcontainer=True)
+    _as_mac(host)
+    started = time.monotonic()
+    r = host.open(
+        "alpha",
+        "--door",
+        f"tcp:{host.free_port()}",
+        extra_env={**extra, "REMO_IDE_START_SECONDS": "3"},
+    )
+    assert r.returncode == 5, r.stdout + r.stderr
+    assert "the editor failed to start" in r.stderr and why in r.stderr
+    assert r.stdout == ""  # no login minted for an editor that does not answer
+    assert time.monotonic() - started < 40
+    label = _label(host, "alpha")
+    editors = host.ide_state / "procs" / "editors"
+    assert not (editors / f"{label}.ready").exists()
+    # The supervisor ended what it started: no bridge socket is left for the door.
+    assert _gone_within(15, (host.ide_state / "door" / "upstream" / f"{label}.sock").exists)
+    assert _gone_within(15, (editors / label).exists)
+
+
+def test_the_bridge_ending_before_the_editor_answers_fails_open(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    _as_mac(host)
+    # A bridge that listens and then dies at once, as one that crashed would.
+    bridge = host.ide / "door" / "remo_ide_bridge.py"
+    real = bridge.read_text()
+    bridge.write_text(
+        real.replace(
+            "    signal.signal(signal.SIGTERM, _stop)\n",
+            "    if os.environ.get('FAKE_BRIDGE_DIES'):\n"
+            "        time.sleep(1)\n"
+            "        os._exit(1)\n"
+            "    signal.signal(signal.SIGTERM, _stop)\n",
+            1,
+        )
+    )
+    r = host.open(
+        "alpha",
+        "--door",
+        f"tcp:{host.free_port()}",
+        extra_env={"FAKE_BRIDGE_DIES": "1", "FAKE_EDITOR_HTTP_DELAY": "3"},
+    )
+    assert "FAKE_BRIDGE_DIES" in bridge.read_text()
+    assert r.returncode == 5
+    assert "the exec bridge ended" in r.stderr
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "08", "601", "-5"])
+def test_an_unusable_start_time_limit_falls_back_to_the_default(host: IdeHost, value: str) -> None:
+    host.project("alpha")
+    assert (
+        host.json(host.open("alpha", extra_env={"REMO_IDE_START_SECONDS": value}))["editors"] == 1
+    )

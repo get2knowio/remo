@@ -106,7 +106,7 @@ def test_the_gate_passes_a_confirmed_start_and_a_free_one() -> None:
 
 
 def test_auto_start_takes_its_decision_from_the_shared_gate_and_still_starts(mocker) -> None:  # noqa: ANN001
-    from remo_cli.cli import shell
+    from remo_cli.cli import preconnect
 
     calls: list[str] = []
     gate = mocker.patch(
@@ -122,7 +122,7 @@ def test_auto_start_takes_its_decision_from_the_shared_gate_and_still_starts(moc
     )
     confirm = mocker.patch("remo_cli.core.output.confirm")
     with _provider("bill379", cost_notice=NOTICE):
-        assert shell.auto_start_host(_host("bill379")) is refreshed
+        assert preconnect.auto_start_host(_host("bill379")) is refreshed
     assert calls == ["gate", "start"]
     assert gate.call_args.kwargs == {"confirmed": True}
     confirm.assert_not_called()
@@ -131,7 +131,7 @@ def test_auto_start_takes_its_decision_from_the_shared_gate_and_still_starts(moc
 def test_auto_start_exits_with_the_code_of_a_gate_refusal(mocker) -> None:  # noqa: ANN001
     """The gate's refusal ends like any provider refusal on the CLI: one line,
     its exit code, and the host is never started."""
-    from remo_cli.cli import shell
+    from remo_cli.cli import preconnect
 
     mocker.patch(
         "remo_cli.core.start_consent.gate_start",
@@ -140,7 +140,7 @@ def test_auto_start_exits_with_the_code_of_a_gate_refusal(mocker) -> None:  # no
     hook = mocker.patch("remo_cli.core.ssh.run_pre_connect_hook")
     printed = mocker.patch("remo_cli.core.output.print_error")
     with pytest.raises(SystemExit) as raised:
-        shell.auto_start_host(_host("bill379"))
+        preconnect.auto_start_host(_host("bill379"))
     assert raised.value.code == ConsentRequiredError("x").exit_code
     printed.assert_called_once_with("Starting 'vm1' can cost money.")
     hook.assert_not_called()

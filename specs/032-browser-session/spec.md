@@ -443,10 +443,17 @@ check; `projects move` (041) retires a source folder with its own host verbs.
   unavailable there and nothing else changes.
 - `remo ide HOST --stop` and `--logout` skip the pre-connect steps that would
   start a stopped instance.
-- FR-002's upgrade offer reuses `_run_tools_upgrade`; the rest of `remo
-  shell`'s pre-connect block is not literally shared (follow-up #372).
-- `projects delete` calls `remo-ide forget`; `projects move` retire does not
-  yet (follow-up #371).
+- FR-002's pre-connect steps are shared code since #372: `remo shell`,
+  `remo resume` and `remo ide` call `cli/preconnect.pre_connect` (instance
+  auto-start through `core/start_consent`), and `remo ide`'s upgrade offer
+  runs `cli/preconnect.upgrade_tools_reporting`, the upgrade and failure line
+  `remo shell` uses. `remo ide` still offers the upgrade only when the host
+  lacks the editor (its capability check), not on every version difference
+  as `remo shell`'s `check_host_tools` does.
+- `projects delete` calls `remo-ide forget`, and so does `projects move`'s
+  retire step (spec 041 R5; resolved 2026-12-20, #371). The `.remo-ide`
+  marker stays in the retired backup, so a restored backup is still enabled
+  and starts from fresh editor data.
 
 **Rulings** (questions the spec and contracts left open; each takes the most
 conservative option consistent with the security requirements)
@@ -457,7 +464,10 @@ conservative option consistent with the security requirements)
    runtime's `exec` against a fixed command) connects the door to it. A
    published container port, as the open question OQ-2 phrased it, would let
    anything on the machine reach an editor started with authentication off,
-   bypassing the door. Not verified on a Mac (T064).
+   bypassing the door. The editor counts as started only once it answers an
+   HTTP request through that relay (`remo_ide_bridge.py --probe`), within the
+   start limit (60 s); a crashed or mute editor fails `open` with status 5 and
+   mints no login (#374). Not verified on a Mac (T064).
 2. **One door mode per host**: unix socket (remote) or loopback TCP (local),
    never both; a mismatch is refused (open exit status 16).
 3. **Enablement** is the `.remo-ide` marker, created by the host's `enable`
@@ -471,8 +481,14 @@ conservative option consistent with the security requirements)
    entrypoint and the engine socket is never mounted.
 6. **No `--json` on `remo ide`**: it is a foreground command; its machine
    surface is the host protocol.
-7. **Known limitation**: a SIGKILL of the host supervisor leaves the editor
-   running until its idle timeout (#373).
+7. **A supervisor killed with SIGKILL** (#373): each supervisor starts a
+   watchdog in its own session that polls it every second; when the
+   supervisor has ended without its clean-up (its pid file still names it),
+   the watchdog, under the editor's lock, ends what it recorded in a
+   host-private tree file (the editor's tree on the host, or the fixed
+   in-container kill script through the runtime; the bridge; the sockets) and
+   runs the stop rule. Should the watchdog die too, the project's next `open`
+   or any `stop` does the same.
 8. **Pins**: the code-server digests are committed but not yet compared with
    the publisher's; the owner does that before merge ([evidence](evidence.md)).
 

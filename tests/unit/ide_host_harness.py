@@ -8,6 +8,14 @@ that reports the container state the test sets; a fake ``code-server`` that
 opens the socket it is told to; a fake ``caddy`` that opens the door's socket or
 port. The door helper is the REAL ``remo_ide_door.py``.
 
+On a macOS host (a test's ``uname`` shim) the editor listens on the
+container's loopback port: the fake code-server listens on a free port of this
+machine instead, records it in ``editor_port``, and answers HTTP the way
+``FAKE_EDITOR_HTTP`` says (``ok``, the default; ``silent``: accepts and never
+answers; ``closed``: accepts and hangs up), after ``FAKE_EDITOR_HTTP_DELAY``
+seconds. The fake deacon's ``exec`` of the editor's node relay is a relay to
+that port, so the launcher's HTTP probe goes through the real bridge.
+
 Everything lives in a short folder under ``/tmp`` (unix socket paths have a
 length limit) and every process a test started is ended in :meth:`close`.
 """
@@ -72,6 +80,31 @@ if "--socket" in a:
     s.bind(path)
     os.chmod(path, 0o600)
     s.listen(4)
+elif "--bind-addr" in a:
+    time.sleep(float(os.environ.get("FAKE_EDITOR_HTTP_DELAY", "0")))
+    mode = os.environ.get("FAKE_EDITOR_HTTP", "ok")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(8)
+    port_file = os.path.join(os.environ["FAKE_ROOT"], "editor_port")
+    with open(port_file + ".tmp", "w") as f:
+        f.write(str(s.getsockname()[1]))
+    os.rename(port_file + ".tmp", port_file)
+    note("code-server http " + mode)
+    held = []
+    while True:
+        c, _ = s.accept()
+        if mode == "silent":
+            held.append(c)
+            continue
+        if mode == "ok":
+            try:
+                c.settimeout(5)
+                c.recv(4096)
+                c.sendall(b"HTTP/1.1 302 Found\\r\\nLocation: ./\\r\\nContent-Length: 0\\r\\n\\r\\n")
+            except OSError:
+                pass
+        c.close()
 while True:
     time.sleep(0.2)
 """
@@ -151,6 +184,33 @@ if args[0] == "exec":
             env[k] = v
     if rest == ["pwd"]:
         print("/workspaces/" + os.path.basename(args[i + 1]))
+        sys.exit(0)
+    if len(rest) >= 4 and rest[0].endswith("/code-server/lib/node") and rest[1] == "-e":
+        # The editor's node relay to the container's loopback port: here, to
+        # the port the fake code-server recorded.
+        import socket, threading
+        try:
+            port = int(open(os.path.join(root, "editor_port")).read())
+            conn = socket.create_connection(("127.0.0.1", port), timeout=5)
+        except (OSError, ValueError):
+            sys.exit(1)
+        conn.settimeout(None)
+        def upstream():
+            while True:
+                data = os.read(0, 65536)
+                if not data:
+                    try:
+                        conn.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    return
+                conn.sendall(data)
+        threading.Thread(target=upstream, daemon=True).start()
+        while True:
+            data = conn.recv(65536)
+            if not data:
+                break
+            os.write(1, data)
         sys.exit(0)
     if rest[:2] == ["sh", "-c"]:
         script = rest[2]
