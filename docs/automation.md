@@ -27,8 +27,9 @@ contains escape sequences.
 ## JSON output
 
 Commands with `--json`: `remo list`, `remo doctor`, `remo jobs list`,
-`remo jobs show`, `remo projects move`, `remo projects backups list`, and
-`--dry-run` on `remo configure` and every provider's `upgrade`.
+`remo jobs show`, `remo projects move`, `remo projects backups list`,
+`remo local check`, `remo local setup`, and `--dry-run` on `remo configure`
+and every provider's `upgrade`.
 
 Every document is one object with `"schema": 1` at the top. Fields are only
 ever added within a schema version; a removal or change of meaning raises it.
@@ -51,7 +52,16 @@ unknown option) happen before the command runs and print no document.
 | `remo jobs show HOST ID --json` | `{"schema", "host", "job": {… as above, plus "log_tail"}}` |
 | `remo projects move NAME --to HOST --json` | `{"schema", "move": {"project", "from", "to", "move_id", "outcome", "path", "backup": {"host", "path"} \| null, "source_deleted", "verified": {"files", "bytes", "digest"} \| null, "tab_records_repointed", "trust_revoked", "next"}}` — `outcome` is `moved` or `already-moved` |
 | `remo projects backups list HOST --json` | `{"schema", "host", "backups": [{"id", "project", "path", "moved_to", "created_at", "status"}]}` |
+| `remo local check --json` | `{"schema", "package_manager", "install": {"command", "asked", "outcome", "exit_status"}, "prerequisites": [{"name", "required", "status", "detail", "action", "install_command", "advice"}], "local_host": {"name", "set_up", "scripts_version"}}` |
+| `remo local setup --json` | as `check` without `local_host`, plus `"setup": {"name", "changed"}`; a failure keeps the report beside `error` |
 | `… --dry-run --json` | `{"schema", "plan": {"host", "type", "reachable", "current_version", "target_version", "tools_only", "tools_skip", "command", "error", "recovery"}}` |
+
+`remo local` `install.outcome` is `none` (nothing to offer), `installed`,
+`declined`, `not_asked` (no terminal, or `--json` without `--yes`) or `failed`;
+each prerequisite's `action` is `none`, `installed`, `offered`, `declined`,
+`failed`, `still_missing` (installed, but still missing or too old when checked
+again) or `advice` (remo does not install it). The package manager's own
+output goes to stderr.
 
 `remo list` host `state` is one of `reachable`, `unreachable`,
 `needs-upgrade` or `not-probed` (`--offline`). Registered hosts whose provider
@@ -79,6 +89,11 @@ observation shown) or `cached` (`--offline`).
   stderr (naming `--yes` where the command has it) and exits 3.
   Pass `--yes` to proceed without asking. `remo projects move --json` never
   prompts: a move that needs a confirmation declines unless `--yes` is given.
+- **Nothing is installed without a yes.** `remo local check` and
+  `remo local setup` offer to install missing prerequisites only on a terminal;
+  without one, or with `--json`, they print the command and install nothing
+  unless `--yes` is given (setup then fails, exit 1, if a required tool is
+  still missing). A declined offer of a required tool ends setup with exit 3.
 - **No password or host-key prompts on background checks.** `remo list`,
   `remo doctor` and `--dry-run` use non-interactive SSH: a host that would need
   a password or an unknown-host-key answer is reported, not prompted for.

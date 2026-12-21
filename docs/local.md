@@ -2,8 +2,10 @@
 
 `remo local` makes the machine you are sitting at a remo host: the same project
 menu, tmux sessions and devcontainers as a remote host, with **no SSH server,
-no VM and no root**. Nothing is installed system-wide, no user is created and no
-shell startup file (`~/.zshrc`, `~/.bashrc`, `~/.profile` …) is touched.
+no VM and no root**. No user is created and no shell startup file (`~/.zshrc`,
+`~/.bashrc`, `~/.profile` …) is touched. remo's own files go under your home
+directory; the only system-wide change it can make is installing a missing
+prerequisite through your package manager, and only after you say yes.
 
 It is built for a Mac that already has Docker Desktop or OrbStack, but works on
 any Linux workstation too.
@@ -11,8 +13,8 @@ any Linux workstation too.
 ## Install
 
 ```bash
-remo local check     # which prerequisites are present (read-only)
-remo local setup     # install the host scripts and register the host
+remo local check     # which prerequisites are present; offers to install missing ones
+remo local setup     # the same offer, then install the host scripts and register the host
 ```
 
 `remo local setup` is safe to re-run: a second run changes nothing and says
@@ -30,20 +32,55 @@ The folder is also recorded in `~/.local/state/remo/local.env`, so after
 
 ### Prerequisites
 
-remo **detects** these; it never installs them. A missing required tool makes
-`remo local setup` stop, name it with the install command for your platform,
-and register nothing.
+remo detects these and **offers to install the missing ones, always asking
+first**. `remo local check` and `remo local setup` show the table, then one
+command for everything this machine's package manager can install, and ask
+once:
 
-| Tool | Required | macOS | Debian/Ubuntu | Fedora | Arch |
-|------|----------|-------|---------------|--------|------|
+```text
+remo can install fzf, caddy >= 2.11 with Homebrew:
+    brew install fzf caddy
+Install these now? [y/N]
+```
+
+- **Default no.** Pressing Enter, answering anything but yes, or end of input
+  installs nothing. Declining an optional tool (caddy, gh) is not an error;
+  declining a required one stops setup (exit status 3) and registers nothing.
+- **One package manager**: Homebrew when `brew` is on your `PATH` (macOS, and
+  Linux when you have it), otherwise your distribution's `apt`, `dnf` or
+  `pacman`. remo never installs Homebrew or any package manager itself.
+- **Your terminal, your `sudo`.** The command runs in the foreground exactly as
+  shown, so `sudo` asks for your password in your terminal; remo never reads,
+  stores or passes a password. When remo itself runs as root the command has no
+  `sudo`.
+- **After installing**, remo checks again and carries on in the same run. If the
+  command fails, remo shows it with its exit status and stops before
+  registering anything.
+- **No terminal** (a script, CI): remo prints the command and changes nothing,
+  as before. `--yes` installs without asking, adding the package manager's own
+  "don't ask" flag (`-y`, or `--noconfirm` for pacman) to the command it shows
+  and runs. `--json` never asks (see [automation](automation.md)).
+- **Advice only**, never installed by remo: the container engine; Homebrew or
+  any package manager; tmux where the distribution's package is older than 3.4
+  (Debian 12, Ubuntu 22.04 and older); Caddy through apt (Debian's and Ubuntu's
+  own is older than 2.11); and anything your package manager does not carry
+  (deacon: it has no Homebrew formula yet). For these the table says how to get them.
+
+The table below is generated from remo's own list (`remo local check` uses the
+same one), so the two cannot disagree:
+
+<!-- local-prereqs:start (generated from providers/local_packages.py; test_docs_local_prereqs.py) -->
+| Tool | Required | Homebrew (macOS; Linux when installed) | Debian/Ubuntu (apt) | Fedora (dnf) | Arch (pacman) |
+|------|------|------|------|------|------|
 | bash 4 or newer (macOS ships 3.2) | yes | `brew install bash` | `sudo apt install bash` | `sudo dnf install bash` | `sudo pacman -S bash` |
 | git | yes | `brew install git` | `sudo apt install git` | `sudo dnf install git` | `sudo pacman -S git` |
-| tmux 3.4 or newer | yes (for projects without a devcontainer) | `brew install tmux` | `sudo apt install tmux` (Debian 12 and Ubuntu 22.04 ship older: [install a newer one](https://github.com/tmux/tmux/wiki/Installing)) | `sudo dnf install tmux` | `sudo pacman -S tmux` |
+| tmux 3.4 or newer | yes (for projects without a devcontainer) | `brew install tmux` | `sudo apt install tmux` (Debian 12 and Ubuntu 22.04 ship older: remo does not offer it there; [install a newer one](https://github.com/tmux/tmux/wiki/Installing)) | `sudo dnf install tmux` | `sudo pacman -S tmux` |
 | fzf | yes | `brew install fzf` | `sudo apt install fzf` | `sudo dnf install fzf` | `sudo pacman -S fzf` |
-| devcontainer runtime: `deacon` (preferred) or `devcontainer` | yes | `brew install deacon` or `npm install -g @devcontainers/cli` | same | same | same |
-| container engine (`docker` on PATH) | yes | Docker Desktop, OrbStack or Colima | Docker Engine | Docker Engine | Docker Engine |
-| caddy 2.11 or newer (browser editor only) | no | `brew install caddy` | `sudo apt install caddy` (or [the official packages](https://caddyserver.com/docs/install)) | `sudo dnf install caddy` | `sudo pacman -S caddy` |
+| devcontainer runtime: `deacon` (preferred) or `devcontainer` | yes | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` | advice only: [deacon](https://github.com/get2knowio/deacon) or `npm install -g @devcontainers/cli` |
+| container engine (`docker` on PATH) | yes | advice only: Docker Desktop, OrbStack or Colima (Linux: Docker Engine) | advice only: Docker Engine | advice only: Docker Engine | advice only: Docker Engine |
+| caddy 2.11 or newer (browser editor only) | no | `brew install caddy` | advice only: [the official packages](https://caddyserver.com/docs/install) (Debian's and Ubuntu's own `caddy` is older than 2.11) | `sudo dnf install caddy` | `sudo pacman -S caddy` |
 | gh | no | `brew install gh` | `sudo apt install gh` | `sudo dnf install gh` | `sudo pacman -S github-cli` |
+<!-- local-prereqs:end -->
 
 If the engine is installed but not running, setup warns and carries on; the
 project session then falls back to your login shell with a hint to start it
@@ -90,7 +127,9 @@ which is why no rc file needs to change. Review the checkout and grant any neede
 
 - **Your tmux is only the host-side one.** remo uses the tmux it detects (3.4 or
   newer; `remo local check` says which) for projects *without* a devcontainer.
-  It never installs or upgrades it. It runs that tmux with **its own socket and
+  If it is missing or too old, setup offers to install it through your package
+  manager (with your yes; not on Debian 12 or Ubuntu 22.04, whose package is
+  too old). It runs that tmux with **its own socket and
   its own configuration** (`~/.local/state/remo/tmux/`, remo's `tmux.conf`), so your
   own tmux, its sessions and your `~/.tmux.conf` are never read, changed or
   listed (this closes #298's concern about a shared default socket). Inside a
@@ -101,9 +140,10 @@ which is why no rc file needs to change. Review the checkout and grant any neede
   for the containers (digest-checked against a SHA-256 committed in remo) into
   `~/.local/share/remo/container-tools/<release>/`, together with remo's tmux
   configuration and `remo-term`. Spec 029's statement that remo never installs
-  anything locally is therefore amended: it still installs nothing system-wide,
-  needs no root, and writes only under `~/.local/{bin,share,state}`, `~/.config/remo`
-  and `~/.remo-version`. Deacon can mount those tools read-only. The reference
+  anything locally is therefore amended: this download needs no root and writes
+  only under `~/.local/{bin,share,state}`, `~/.config/remo` and `~/.remo-version`.
+  (Spec 043 amends it again: missing prerequisites are offered through your
+  package manager, installed only after your yes.) Deacon can mount those tools read-only. The reference
   Dev Containers CLI copies them into the container through `tar`, which must
   be available in the image.
 - **Migration.** A machine whose own Zellij sessions run projects defers the
@@ -121,9 +161,10 @@ which apply to every remo host alike.
 `remo ide local -p PROJECT` opens the project's browser editor
 ([guide](../README.md#browser-editor)). On this machine there is no SSH hop and
 no remote install: remo uses the Caddy it detected on `PATH`
-(`remo local check` shows `caddy >= 2.11`; remo never installs it, and
-`remo local setup` records its path in `~/.local/state/remo/local.env`).
-Without Caddy, `remo ide` says so and everything else keeps working.
+(`remo local check` shows `caddy >= 2.11` and, when it is missing, offers to
+install it like any other prerequisite; `remo local setup` records its path in
+`~/.local/state/remo/local.env`). Without Caddy, `remo ide` says so and
+everything else keeps working.
 
 - The editor and its login door run on this machine; the door listens on a
   `127.0.0.1` port that `remo ide` chooses, and the browser opens
@@ -233,7 +274,11 @@ project by project:
 ## Troubleshooting
 
 - `remo local setup has not completed on this machine` — run `remo local setup`.
-- `required tools are missing` — install what the table lists, then re-run.
+- `required tools are missing` — accept the offered install, or install what the
+  table lists by hand, then re-run.
+- `The install command failed (exit status N)` — the package manager's own output
+  above says why (for apt, a stale package list: `sudo apt update`); fix it and
+  re-run.
 - A project shows `missing` — the folder moved; re-add it with the new path.
 - Sessions that start in a plain shell instead of the devcontainer — start the
   container engine; `remo shell` prints the hint.

@@ -51,7 +51,7 @@ def _ensure_capable(host: KnownHost, yes: bool) -> None:
     if host.type == LOCAL_HOST_TYPE:
         raise PreconditionError(
             f"The browser editor is unavailable on this machine: {reason}. Run: remo local setup "
-            "(it needs Caddy 2.11 or later on PATH; remo never installs it)"
+            "(it needs Caddy 2.11 or later on PATH and offers to install it)"
         )
     command = upgrade_command_hint(host)
     if not _ask(

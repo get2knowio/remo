@@ -46,6 +46,7 @@ The machine a project runs on.
 | This machine as a host, Linux (`remo local`) | **Supported** | `lane:ci#test` ([local setup play test](../tests/unit/test_local_setup_playbook.py)); [local guide](local.md) | Setup runs end to end in a temporary home in CI. |
 | This machine as a host, macOS (`remo local`) | **Preview** | `lane:ci#host-scripts-macos`; #278 | Host scripts are tested on BSD userland; a live session inside a devcontainer on macOS has not been run. |
 | This machine as a host, WSL2 | **Unverified** | NOT RUN — #342 | |
+| Installing missing prerequisites on this machine (`remo local check`/`setup`, through Homebrew, apt, dnf or pacman) | **Preview** | [offer tests](../tests/unit/providers/test_local_install_offer.py); [catalog tests](../tests/unit/providers/test_local_packages.py); [evidence](../specs/043-local-prereq-install/evidence.md) | Asks first (or `--yes`); package managers are faked in tests. No real install has been run on any platform yet (owner checks in the evidence file). |
 
 ## Container engine and devcontainer runtime
 
@@ -90,7 +91,7 @@ Full capability table: [transports](transports.md).
 |---|---|---|---|
 | SSM connector (reach an exposed project through AWS Systems Manager) | **Preview** | [what has been verified](ssm-connector.md#what-has-been-verified); #207, #331 | Verified live once, for one deployment shape, before the switch to tmux. Shell only. |
 | Browser IDE in the dev container (`remo ide`), remote Linux host | **Preview** | [host and CLI tests](../tests/unit/test_remo_ide_host.py); [role tests](../tests/ansible/test_ide_role.py); [evidence](../specs/032-browser-session/evidence.md); #335 | Offline tests against a fake runtime and a real door. NOT RUN on a live host with a real browser and the real code-server (#335). The code-server release digests have not been compared with the publisher's own (evidence record). `deacon` runtime only (#337). |
-| Browser IDE on this machine (`remo local`), Linux | **Preview** | [loopback door tests](../tests/unit/test_remo_ide_host.py); [local setup test](../tests/unit/test_local_setup_playbook.py); #336 | Needs Caddy 2.11 or later on `PATH` (detected, never installed). No live run recorded (#336). |
+| Browser IDE on this machine (`remo local`), Linux | **Preview** | [loopback door tests](../tests/unit/test_remo_ide_host.py); [local setup test](../tests/unit/test_local_setup_playbook.py); #336 | Needs Caddy 2.11 or later on `PATH` (detected; `remo local setup` offers to install it with consent, not through apt). No live run recorded (#336). |
 | Browser IDE on this machine (`remo local`), macOS | **Unverified** | NOT RUN — #336 | Reaches the editor through a host-side relay rather than a published port; never run on a Mac. |
 | Home launcher (`remo home`), Linux workstation | **Preview** | `lane:ci#test` ([loopback tests](../tests/integration/test_home_loopback.py)); [evidence](../specs/042-remo-home/evidence.md) | Loopback-only browser list of every host's projects; opens a project in its browser editor through the `remo ide` path. Real hosts and browsers are owner checks (see the evidence file). |
 | Home launcher, macOS workstation | **Unverified** | NOT RUN — #377; [evidence](../specs/042-remo-home/evidence.md) | Written to be platform-neutral; never run on a Mac. |

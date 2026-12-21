@@ -81,3 +81,16 @@ class ConsentRequiredError(PreconditionError):
     def __init__(self, message: str, cost_notice: str = "") -> None:
         super().__init__(message)
         self.cost_notice = cost_notice
+
+
+class PrerequisiteInstallError(OperationFailedError):
+    """``remo local``: the package-manager command the person agreed to failed (spec 043).
+
+    ``command`` is the argument list that ran and ``exit_status`` its status
+    (127 when the program was not found). Nothing was registered.
+    """
+
+    def __init__(self, message: str, command: list[str], exit_status: int) -> None:
+        super().__init__(message)
+        self.command = list(command)
+        self.exit_status = exit_status

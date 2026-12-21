@@ -42,8 +42,10 @@ what to attach instead.
 ## Local provisioning
 
 Your own machine can be a host: no VM, no SSH server. remo detects the
-prerequisites and never installs them; setup writes only under your home
-directory and is safe to re-run.
+prerequisites and offers to install the missing ones through your package
+manager, asking first (`--yes` for scripts; without a terminal it only prints
+the command). Setup's own files go only under your home directory, and it is
+safe to re-run.
 
 ```bash
 remo local check

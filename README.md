@@ -576,8 +576,8 @@ remo ide my-env --stop              # stop every editor and the front door on th
 - **Stops**: the editor stops by itself after 30 minutes with no browser
   connected; `remo ide HOST --stop` stops everything now. Closing `remo ide`
   (Ctrl-C) only closes the forward.
-- **Your own machine** (`remo local`) needs Caddy 2.11 or later on `PATH`.
-  Local Linux is in preview and local macOS is unverified. See
+- **Your own machine** (`remo local`) needs Caddy 2.11 or later on `PATH`;
+  `remo local setup` offers to install it (asking first). Local Linux is in preview and local macOS is unverified. See
   [local setup](docs/local.md#browser-editor) and the
   [support matrix](docs/support-matrix.md#optional-components).
 
@@ -896,8 +896,8 @@ remo configure NAME --skip docker   # Skip a tool (repeatable; --only is the inv
 remo remove NAME [--yes]            # Deregister an added host (local-only)
 
 # This machine as a host (no SSH — see docs/local.md)
-remo local check                    # Detect prerequisites (read-only)
-remo local setup [--name N] [--projects-dir DIR]   # Install scripts under ~/.local, register `local`
+remo local check [--yes] [--json]   # Detect prerequisites; offer to install missing ones (asks first)
+remo local setup [--name N] [--projects-dir DIR] [--yes] [--json]   # Same offer, then scripts under ~/.local, register `local`
 remo local add PATH [--name N]      # Add an existing checkout in place
 remo local remove NAME              # Drop it from the list (files untouched)
 remo local list                     # Projects on this machine
