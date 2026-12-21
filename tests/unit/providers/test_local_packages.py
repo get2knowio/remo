@@ -111,7 +111,10 @@ class TestPackageFor:
     @pytest.mark.parametrize(
         ("os_release", "offered"),
         [(DEBIAN_12, False), (UBUNTU_22, False), (MINT_JAMMY, False), (DEBIAN_13, True),
-         (UBUNTU_24, True), ({"ID": "debian"}, True)],
+         (UBUNTU_24, True), ({"ID": "debian"}, True),
+         # A derivative of Ubuntu 23.10 (tmux 3.3a) and of Debian 11.
+         ({"ID": "pop", "ID_LIKE": "ubuntu debian", "UBUNTU_CODENAME": "mantic"}, False),
+         ({"ID": "raspbian", "ID_LIKE": "debian", "VERSION_CODENAME": "bullseye"}, False)],
     )
     def test_tmux_through_apt_only_where_the_package_is_new_enough(self, os_release, offered):
         assert (packages.package_for("tmux", "apt", os_release) == "tmux") is offered

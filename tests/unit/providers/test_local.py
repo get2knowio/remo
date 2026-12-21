@@ -35,6 +35,8 @@ def toolbox(tmp_path, monkeypatch):
     monkeypatch.delenv("HOMEBREW_PREFIX", raising=False)
     monkeypatch.setattr(local.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(local, "OS_RELEASE_PATH", tmp_path / "no-os-release")
+    # Hints drop `sudo` as root (spec 043 FR-005); these tests may run as root.
+    monkeypatch.setattr(local.packages, "is_root", lambda: False)
     # The two absolute Homebrew candidates must not leak the host's own bash.
     monkeypatch.setattr(
         local, "_bash_candidates",
@@ -206,6 +208,18 @@ class TestCheckPrerequisites:
         monkeypatch.setattr(local.platform, "system", lambda: "Linux")
         monkeypatch.setattr(local, "OS_RELEASE_PATH", release)
         assert _by_name(local.check_prerequisites())["git"].install_hint == expected
+
+    def test_hint_as_root_has_no_sudo(self, toolbox, monkeypatch, tmp_path):
+        """The row's hint is the command remo would run for that tool, and as root
+        that has no `sudo` (minimal images often have none; spec 043 FR-005)."""
+        _full(toolbox)
+        (toolbox / "git").unlink()
+        release = tmp_path / "os-release"
+        release.write_text("ID=fedora\n")
+        monkeypatch.setattr(local.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(local, "OS_RELEASE_PATH", release)
+        monkeypatch.setattr(local.packages, "is_root", lambda: True)
+        assert _by_name(local.check_prerequisites())["git"].install_hint == "dnf install git"
 
     def test_tmux_hint_on_debian_names_the_package(self, toolbox, monkeypatch, tmp_path):
         _full(toolbox)

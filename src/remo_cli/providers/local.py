@@ -125,9 +125,9 @@ def _missing(name: str, key: str, required: bool, detail: str) -> Prerequisite:
     system, os_release = _platform()
     detected = packages.detect_manager(system, os_release)
     named = packages.hint_manager(system, os_release, detected)
-    # The hint is the documented command; only the batch actually run drops
-    # ``sudo`` when remo already runs as root (:func:`offer_install`).
-    hint = packages.hint_for(key, system, os_release, named)
+    # The hint is the command remo would run for this one tool: without
+    # ``sudo`` when remo already runs as root, like the batch (FR-005).
+    hint = packages.hint_for(key, system, os_release, named, root=packages.is_root())
     package = packages.package_for(key, detected, os_release)
     return Prerequisite(name, required, "missing", detail, hint, key=key, package=package)
 
@@ -517,7 +517,7 @@ def offer_install(
     label = packages.MANAGERS[manager].label
     print_info(f"remo can install {', '.join(r.name for r in offered)} with {label}:")
     print_info(f"    {packages.display(argv)}")
-    by_hand = [r for r in results if r.status != "present" and r.name not in names]
+    by_hand = [r for r in results if r.status == "missing" and r.name not in names]
     for r in by_hand:
         print_info(f"Install by hand: {r.name} — {r.install_hint or r.detail}")
 
@@ -541,7 +541,7 @@ def offer_install(
             return report("not_asked", False, "offered")
         asked = True
         if not confirm("Install these now?", default=False, yes_flag="--yes"):
-            print_info("Nothing was installed.")
+            print_warning("Nothing was installed.")
             return report("declined", True, "declined")
 
     run = runner or _install_runner

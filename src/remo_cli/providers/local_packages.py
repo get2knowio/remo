@@ -65,7 +65,29 @@ DOCS_COLUMNS: tuple[tuple[Manager, str], ...] = (
 
 #: Debian and Ubuntu releases whose own tmux is older than 3.4 (spec 033 FR-062),
 #: by codename, for derivatives that carry one of these as their base.
-OLD_TMUX_CODENAMES = frozenset({"buster", "bullseye", "bookworm", "bionic", "focal", "jammy"})
+OLD_TMUX_CODENAMES = frozenset(
+    {
+        # Debian 9 to 12.
+        "stretch",
+        "buster",
+        "bullseye",
+        "bookworm",
+        # Ubuntu 16.04 to 23.10 (23.10 still ships 3.3a).
+        "xenial",
+        "bionic",
+        "cosmic",
+        "disco",
+        "eoan",
+        "focal",
+        "groovy",
+        "hirsute",
+        "impish",
+        "jammy",
+        "kinetic",
+        "lunar",
+        "mantic",
+    }
+)
 
 
 @dataclass(frozen=True)

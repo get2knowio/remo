@@ -118,8 +118,12 @@ class TestOfferGate:
         assert runner.calls == []
         assert report.outcome == "declined" and report.asked
         assert report.actions["fzf"] == "declined"
+        captured = capsys.readouterr()
+        # contracts/cli-local.md: the decline line is on stderr.
+        assert "Nothing was installed." in captured.err
+        assert "Nothing was installed." not in captured.out
         if reply is None:  # end of input names the flag (spec 039)
-            assert "--yes" in capsys.readouterr().err
+            assert "--yes" in captured.err
 
     def test_install_yes_runs_without_asking_with_the_assume_yes_form(self, monkeypatch):
         monkeypatch.setattr(local, "current_manager", lambda: "apt")
@@ -219,6 +223,18 @@ class TestOfferGate:
         assert runner.calls[0][0] == ["brew", "install", "fzf"]
         assert report.actions["container engine"] == "advice"
         assert "Install by hand: container engine — install Docker Desktop" in capsys.readouterr().out
+
+    def test_an_engine_that_is_not_running_is_not_install_by_hand(
+        self, brew, monkeypatch, capsys
+    ):
+        """It is installed; only a missing advice row gets an "Install by hand" line."""
+        _answer(monkeypatch, "n")
+        rows = [
+            _offered("fzf", "fzf"),
+            P("container engine", True, "not_running", "installed (docker) but not running", ""),
+        ]
+        local.offer_install(rows, verb="check", interactive=True, runner=FakeRunner())
+        assert "Install by hand" not in capsys.readouterr().out
 
     def test_failure_is_reported_not_raised(self, brew, monkeypatch):
         _answer(monkeypatch, "y")

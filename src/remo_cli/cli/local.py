@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
+from collections.abc import Iterator
 from typing import Any
 
 import click
@@ -33,6 +35,39 @@ def _report_document(report: object | None) -> dict[str, Any]:
     from remo_cli.providers.local import InstallReport  # noqa: PLC0415
 
     return report.to_dict() if isinstance(report, InstallReport) else {}
+
+
+@contextlib.contextmanager
+def _stdout_to_stderr() -> Iterator[None]:
+    """Keep stdout for the one JSON document while the provider runs (spec 043 FR-024).
+
+    Python-level output is redirected, and so is file descriptor 1 itself where
+    there is one, so a child process that writes to the inherited stdout (the
+    package manager, an Ansible play passed through by ``REMO_VERBOSE=1``,
+    ``sudo``) lands on stderr too.
+    """
+    saved: int | None = None
+    out_fd = -1
+    try:
+        sys.stdout.flush()
+        out_fd = sys.stdout.fileno()
+        err_fd = sys.stderr.fileno()
+        saved = os.dup(out_fd)
+        os.dup2(err_fd, out_fd)
+    except (AttributeError, OSError, ValueError):
+        # No real descriptor (a test runner's buffer): Python-level only.
+        if saved is not None:
+            os.close(saved)
+        saved = None
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        if saved is not None:
+            with contextlib.suppress(OSError, ValueError):
+                sys.stderr.flush()
+            os.dup2(saved, out_fd)
+            os.close(saved)
 
 
 @local.command("setup")
@@ -102,7 +137,7 @@ def setup(
 
     seen: list[object] = []
     try:
-        with contextlib.redirect_stdout(sys.stderr):
+        with _stdout_to_stderr():
             result = provider.setup(**kwargs, json_output=True, on_report=seen.append)
     except ProviderError as exc:
         print_error(str(exc))
@@ -144,7 +179,7 @@ def check(assume_yes: bool, as_json: bool) -> int:
 
     seen: list[object] = []
     try:
-        with contextlib.redirect_stdout(sys.stderr):
+        with _stdout_to_stderr():
             report = provider.ensure_prerequisites(
                 verb="check", install_yes=assume_yes, json_output=True, show_table=True
             )

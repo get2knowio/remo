@@ -361,3 +361,52 @@ class TestSetupOffer:
         assert result.exit_code == 2
         _one_document(result.stdout)
         assert played.call_count == 0
+
+
+# ---- --json keeps file descriptor 1 for the document (spec 043 FR-024) ----------
+
+_CHILD_WRITES_TO_STDOUT = r"""
+import json, subprocess, sys
+from remo_cli.cli.local import local
+from remo_cli.providers import local as provider
+
+def child():
+    # A child process inherits file descriptor 1, not Python's sys.stdout: an
+    # Ansible play passed through by REMO_VERBOSE=1, sudo, a package manager.
+    subprocess.run([sys.executable, "-c", "print('LEAKED-FROM-A-CHILD')"], check=True)
+
+def setup(**kwargs):
+    child()
+    return provider.SetupResult("local", False)
+
+def ensure_prerequisites(**kwargs):
+    child()
+    return provider.InstallReport("brew", None, False, "none", None, [], [], {})
+
+provider.setup = setup
+provider.ensure_prerequisites = ensure_prerequisites
+provider.local_host_summary = lambda: {"name": None, "set_up": False}
+try:
+    local.main(sys.argv[1:], standalone_mode=False)
+except SystemExit:
+    pass
+"""
+
+
+@pytest.mark.parametrize("verb", ["setup", "check"])
+def test_json_child_process_output_goes_to_stderr(verb: str, tmp_path) -> None:
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-c", _CHILD_WRITES_TO_STDOUT, verb, "--json"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        timeout=60,
+        check=False,
+    )
+    assert "LEAKED-FROM-A-CHILD" in done.stderr, done.stderr
+    assert "LEAKED-FROM-A-CHILD" not in done.stdout
+    doc = json.loads(done.stdout)  # exactly one document, nothing else
+    assert doc["schema"] == 1
