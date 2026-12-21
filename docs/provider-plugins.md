@@ -64,8 +64,10 @@ Rules the built-ins follow and plugins must too:
 - `cost_notice` (optional) is one or two sentences saying what keeps billing
   (running compute, disks, snapshots) and which command ends it. Declare it
   when your instances cost money while they exist; `remo <type> create` prints
-  it on stderr before calling your `create`, without asking anything, and
-  `remo list` marks your hosts `billable`. Leave it `None` for hosts on the
+  it on stderr before calling your `create`, without asking anything,
+  `remo shell`/`remo ide`/`remo resume` print it before your `pre_connect_hook`
+  starts a host your `state_hook` reports stopped, and `remo list` marks your
+  hosts `billable`. Leave it `None` for hosts on the
   user's own hardware. To keep loading on a remo-cli that predates the field,
   set it with `dataclasses.replace` only when
   `"cost_notice" in ProviderDescriptor.__dataclass_fields__` (the first-party
@@ -140,7 +142,10 @@ connection=ConnectionSpec(
   instance, never prompt — and may raise (treated as `"unknown"`).
   [`remo home`](home.md) calls it only for a host that did not answer its probe,
   and offers "Start and open" only for a provider that declares both
-  `state_hook` and `pre_connect_hook`. Declare it with the same guarded
+  `state_hook` and `pre_connect_hook`. When your provider also declares a
+  `cost_notice`, `remo shell`, `remo ide` and `remo resume` call it once before
+  your `pre_connect_hook` on every connect, and print the notice only on
+  `"stopped"` — so its bound is latency every connect pays. Declare it with the same guarded
   assignment as `cost_notice`, so the plugin still loads on an older core:
 
   ```python

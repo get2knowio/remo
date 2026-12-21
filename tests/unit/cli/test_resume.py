@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from click.testing import CliRunner
 
+from remo_cli.cli.preconnect import auto_start_host as _real_auto_start_host
 from remo_cli.cli.resume import resume
 from remo_cli.cli.shell import connect_to_host as _real_connect_to_host
 from remo_cli.core import tab_records
@@ -96,6 +97,60 @@ class TestResumeSuccess:
         assert args[0] is started
         assert kwargs["auto_started"] is True
         assert kwargs["project"] == "A"
+
+    def test_starting_a_stopped_billable_host_prints_the_cost_notice_once(
+        self, runner, world, mocker
+    ):
+        """Owner decision 2026-12-21: resume's own start shows the provider's
+        cost notice on stderr, before the start, and connect_to_host does not
+        start (or notify) a second time."""
+        from remo_cli.core import output
+        from remo_cli.core.provider_registry import (
+            ConnectionSpec,
+            NameFormat,
+            ProviderDescriptor,
+            temporary_registration,
+        )
+
+        notice = "Running instances bill per hour; stop them when idle."
+        billable = KnownHost(type="billresume", name="H", host="1.1.1.1", user="remo")
+        world.hosts = [billable]
+        world.autostart.side_effect = _real_auto_start_host
+        order: list[str] = []
+        real_warning = output.print_warning
+        mocker.patch(
+            "remo_cli.core.output.print_warning",
+            side_effect=lambda msg: order.append(f"warn:{msg}") or real_warning(msg),
+        )
+        mocker.patch(
+            "remo_cli.core.ssh.run_state_hook",
+            side_effect=lambda h: order.append("state") or "stopped",
+        )
+        mocker.patch(
+            "remo_cli.core.ssh.run_pre_connect_hook",
+            side_effect=lambda h: order.append("start") or h,
+        )
+        world.lookup.side_effect = lambda h, k: (
+            order.append("lookup") or (TabLookup("A", 1, ZellijState.ACTIVE), "ok")
+        )
+        tab_records.record(world.key, "H", None)
+        descriptor = ProviderDescriptor(
+            type_name="billresume",
+            display_name="billresume",
+            default_instance_name="",
+            name_format=NameFormat.FLAT,
+            registry_fields=(),
+            connection=ConnectionSpec(state_hook="x.state", pre_connect_hook="x.start"),
+            implementation="remo_cli.providers._nonexistent",
+            cost_notice=notice,
+        )
+        with temporary_registration(descriptor):
+            result = runner.invoke(resume, [])
+        assert result.exit_code == 0, result.output
+        assert order == ["state", f"warn:{notice}", "start", "lookup"]
+        assert result.stderr.count(notice) == 1
+        assert notice not in result.stdout
+        assert world.connect.call_args.kwargs["auto_started"] is True
 
     def test_shell_fallback_leaves_auto_start_to_connect(self, runner, world):
         result = runner.invoke(resume, [])  # no record -> remo shell

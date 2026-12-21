@@ -420,6 +420,11 @@ smoke on the per-PR lane.
 - **FR-031**: A provider MUST be able to declare an ongoing-cost notice;
   `create` for such a provider MUST print it to stderr before provisioning
   without adding a prompt; providers without one show nothing.
+  *Amended 2026-12-21 (owner decision):* `remo shell`, `remo ide` and
+  `remo resume` MUST also print it to stderr, once and without a prompt, before
+  they start a stopped host — only when the provider is startable and its
+  read-only state query reports the host stopped (none for a running or
+  unknown state). See spec 042 `contracts/provider-state-hook.md`.
 - **FR-032**: The first-party paid provider plugins MUST declare their notices;
   the built-in local-hypervisor providers MUST NOT.
 - **FR-033**: The inventory MUST mark hosts whose provider declares an ongoing

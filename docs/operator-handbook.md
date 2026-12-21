@@ -74,8 +74,9 @@ remo did not create.
 ## Costs
 
 Cloud hosts bill while they exist, and some storage bills after the host is
-gone. remo prints a cost notice when it creates a billable host, never stops
-or destroys anything on a timer, and leaves the decision to you.
+gone. remo prints a cost notice when it creates a billable host or starts a
+stopped one, never stops or destroys anything on a timer, and leaves the
+decision to you.
 
 What costs money, stop versus destroy, and how to keep the bill down:
 [costs](costs.md).

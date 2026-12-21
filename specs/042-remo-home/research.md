@@ -225,7 +225,10 @@ decision. Since #379 both surfaces take that decision from one helper,
     notice. Home passes the page's `confirm_start`; `cli/shell.auto_start_host`
     (used by `remo shell`, `remo ide`, `remo resume`) passes `confirmed=True`,
     because the command names the host, so those commands still start a
-    stopped host without a prompt. `core/inventory` takes `billable` and
+    stopped host without a prompt. (Amended 2026-12-21, owner decision: they
+    print the cost notice on stderr before such a start, decided by
+    `start_consent.notice_before_start`; see
+    `contracts/provider-state-hook.md`.) `core/inventory` takes `billable` and
     `startable` from the same helper. It reads descriptors only, so it lives
     in core.
 - **Rationale**: FR-021–FR-026; one source of truth for the refusal decisions
