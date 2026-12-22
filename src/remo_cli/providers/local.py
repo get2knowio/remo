@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -89,6 +89,9 @@ class Prerequisite:
     key: str = ""
     #: Set only when missing and the detected package manager offers it (spec 043).
     package: str | None = None
+    #: Present but too old, and Homebrew itself installed it: offered as
+    #: ``brew upgrade`` (``brew install`` leaves an outdated formula alone).
+    upgrade: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,6 +133,20 @@ def _missing(name: str, key: str, required: bool, detail: str) -> Prerequisite:
     hint = packages.hint_for(key, system, os_release, named, root=packages.is_root())
     package = packages.package_for(key, detected, os_release)
     return Prerequisite(name, required, "missing", detail, hint, key=key, package=package)
+
+
+def _too_old(name: str, key: str, required: bool, detail: str) -> Prerequisite:
+    """A tool that is installed but too old: a missing row, offered as
+    ``brew upgrade`` when Homebrew is the package manager and installed it
+    (spec 043 T022). apt, dnf and pacman keep their ``install`` command, which
+    already upgrades an installed package."""
+    row = _missing(name, key, required, detail)
+    if row.package is None or current_manager() != "brew":
+        return row
+    if not packages.brew_installed(row.package):
+        return row
+    hint = packages.display(packages.upgrade_argv("brew", [row.package]))
+    return replace(row, install_hint=hint, upgrade=True)
 
 
 def _bash_candidates() -> list[str]:
@@ -232,7 +249,7 @@ def _tmux_prereq() -> Prerequisite:
             f"{found} is tmux {version[0]}.{version[1]}; 3.4 or later is needed "
             "(Debian 12 and Ubuntu 22.04 ship older: install a newer build)"
         )
-        return _missing(name, "tmux", True, older)
+        return _too_old(name, "tmux", True, older)
     return Prerequisite(
         name, True, "present", f"{found} ({version[0]}.{version[1]})", "", key="tmux"
     )
@@ -277,7 +294,7 @@ def _caddy_prereq() -> Prerequisite:
         return _missing(name, "caddy", False, f"{found} did not report a version")
     if version < MIN_CADDY:
         older = f"{found} is caddy {version[0]}.{version[1]}; 2.11 or later is needed"
-        return _missing(name, "caddy", False, older)
+        return _too_old(name, "caddy", False, older)
     return Prerequisite(
         name, False, "present", f"{found} ({version[0]}.{version[1]})", "", key="caddy"
     )
@@ -408,6 +425,12 @@ class InstallReport:
     before: list[Prerequisite]
     results: list[Prerequisite]
     actions: dict[str, Action]
+    #: Every command offered, in the order they run: the install batch, then
+    #: (Homebrew only) ``brew upgrade`` for outdated formulae it installed.
+    #: ``command`` is the first, or on failure the one that failed; the JSON
+    #: document keeps its one ``command`` and each row's ``install_command``
+    #: names the command that row is in.
+    commands: list[list[str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
         before = {r.name: r for r in self.before}
@@ -508,22 +531,46 @@ def offer_install(
         )
 
     names = {r.name for r in offered}
-    argv = packages.install_argv(
-        manager,
-        [r.package for r in offered if r.package],
-        assume_yes=install_yes,
-        root=packages.is_root(),
-    )
+    to_install = [r for r in offered if not r.upgrade]
+    to_upgrade = [r for r in offered if r.upgrade]
     label = packages.MANAGERS[manager].label
-    print_info(f"remo can install {', '.join(r.name for r in offered)} with {label}:")
-    print_info(f"    {packages.display(argv)}")
+    commands: list[list[str]] = []
+    if to_install:
+        commands.append(
+            packages.install_argv(
+                manager,
+                [r.package for r in to_install if r.package],
+                assume_yes=install_yes,
+                root=packages.is_root(),
+            )
+        )
+        print_info(f"remo can install {', '.join(r.name for r in to_install)} with {label}:")
+        print_info(f"    {packages.display(commands[-1])}")
+    if to_upgrade:
+        commands.append(
+            packages.upgrade_argv(manager, [r.package for r in to_upgrade if r.package])
+        )
+        print_info(
+            f"remo can upgrade {', '.join(r.name for r in to_upgrade)} with {label} "
+            "(installed but too old):"
+        )
+        print_info(f"    {packages.display(commands[-1])}")
+    argv = commands[0]
     by_hand = [r for r in results if r.status == "missing" and r.name not in names]
     for r in by_hand:
         print_info(f"Install by hand: {r.name} — {r.install_hint or r.detail}")
 
     def report(outcome: Outcome, asked: bool, action: Action) -> InstallReport:
         return InstallReport(
-            manager, argv, asked, outcome, None, results, results, _actions(results, names, action)
+            manager,
+            argv,
+            asked,
+            outcome,
+            None,
+            results,
+            results,
+            _actions(results, names, action),
+            commands,
         )
 
     asked = False
@@ -545,18 +592,21 @@ def offer_install(
             return report("declined", True, "declined")
 
     run = runner or _install_runner
-    try:
-        status = run(argv, json_output)
-    except KeyboardInterrupt as e:
-        raise UserAbortedError(
-            f"The install was interrupted: {packages.display(argv)}."
-            + (" Nothing was registered." if verb == "setup" else "")
-            + f" Re-run: remo local {verb}"
-        ) from e
-    if status != 0:
-        failed = report("failed", asked, "failed")
-        failed.exit_status = status
-        return failed
+    status = 0
+    for argv in commands:
+        try:
+            status = run(argv, json_output)
+        except KeyboardInterrupt as e:
+            raise UserAbortedError(
+                f"The install was interrupted: {packages.display(argv)}."
+                + (" Nothing was registered." if verb == "setup" else "")
+                + f" Re-run: remo local {verb}"
+            ) from e
+        if status != 0:
+            failed = report("failed", asked, "failed")
+            failed.command = argv
+            failed.exit_status = status
+            return failed
 
     print_info("Checking again...")
     again = (recheck or check_prerequisites)()
@@ -568,7 +618,9 @@ def offer_install(
             if by_name.get(name) and by_name[name].status == "present"
             else "still_missing"
         )
-    return InstallReport(manager, argv, asked, "installed", status, results, again, actions)
+    return InstallReport(
+        manager, commands[0], asked, "installed", status, results, again, actions, commands
+    )
 
 
 def require_prerequisites(report: InstallReport, verb: str) -> None:

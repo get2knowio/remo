@@ -374,6 +374,49 @@ def install_argv(
     return base + (list(spec.assume_yes) if assume_yes else []) + ordered
 
 
+#: A package manager's own "upgrade this installed package" command. Only
+#: Homebrew's is needed: its ``install`` leaves an installed-but-outdated
+#: formula alone (spec 043 T022), while apt, dnf and pacman install the newest
+#: packaged version through ``install`` itself.
+UPGRADE_BASE: dict[Manager, tuple[str, ...]] = {"brew": ("brew", "upgrade")}
+BREW_LIST_TIMEOUT_S = 15
+
+
+def upgrade_argv(manager: Manager, packages: list[str]) -> list[str]:
+    """``brew upgrade NAME...``: for formulae Homebrew itself installed and that are
+    too old. Refused for any other manager (their ``install`` already upgrades)."""
+    base = UPGRADE_BASE.get(manager)
+    if base is None:
+        raise ValueError(f"{manager} has no separate upgrade command")
+    return list(base) + install_argv(manager, packages)[len(MANAGERS[manager].base) :]
+
+
+def brew_installed(
+    formula: str,
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> bool:
+    """Whether Homebrew itself installed *formula* (``brew list --versions``
+    prints it and exits 0). Read-only; any failure reads as no."""
+    if not PACKAGE_NAME.match(formula):
+        return False
+    brew = which("brew")
+    if not brew:
+        return False
+    try:
+        done = run(
+            [brew, "list", "--versions", formula],
+            capture_output=True,
+            text=True,
+            timeout=BREW_LIST_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0 and bool(done.stdout.strip())
+
+
 def display(argv: list[str]) -> str:
     return shlex.join(argv)
 
@@ -471,6 +514,7 @@ __all__ = [
     "CatalogEntry",
     "Manager",
     "apt_tmux_too_old",
+    "brew_installed",
     "detect_manager",
     "display",
     "entry",
@@ -483,4 +527,5 @@ __all__ = [
     "parse_os_release",
     "render_docs_table",
     "run_install",
+    "upgrade_argv",
 ]
