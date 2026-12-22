@@ -126,9 +126,14 @@ decision. Since #379 both surfaces take that decision from one helper,
 - **Decision**: `ConnectionSpec` gains `state_hook: str | None = None`, a
   dotted path to `(KnownHost) -> str` returning `"running"`, `"stopped"` or
   `"unknown"` and never starting anything. `core/ssh.run_state_hook(host)`
-  imports and calls it like the other hooks. Discovery calls it only for a
-  host that did not answer, inside the same per-host budget; `"stopped"` turns
-  the host's state into `stopped`. The `ec2` plugin declares it
+  imports and calls it like the other hooks. Discovery calls it inside the
+  same per-host budget and uses its answer only for a host that did not
+  answer; `"stopped"` turns the host's state into `stopped`. **Amended
+  2026-12-22 (#381):** the query now starts alongside the probe for every host
+  whose provider declares it, not after the probe fails, because a stopped
+  instance reached by direct SSH makes the probe hang to its full timeout and
+  left a sequential query only the deadline slack (see
+  `contracts/provider-state-hook.md`). The `ec2` plugin declares it
   (`describe_instances` only), guarded like `cost_notice` so the plugin keeps
   loading on an older core. `PROVIDER_API_VERSION` stays `1` (additive field
   with a default). "Start and open" at host level is offered only when the

@@ -82,6 +82,21 @@ def run_pre_connect_hook(host: KnownHost) -> KnownHost:
 HOST_STATE_VALUES = ("running", "stopped", "unknown")
 
 
+def declares_state_hook(host: KnownHost) -> bool:
+    """*host*'s provider declares a ``ConnectionSpec.state_hook`` (spec 042).
+
+    Reads the descriptor only; imports no provider module and calls nothing.
+    ``False`` for the ``ssh`` pseudo-type and an unregistered type.
+    """
+    if host.type == "ssh":
+        return False
+    from remo_cli.core.provider_registry import get_descriptor, is_provider_type
+
+    if not is_provider_type(host.type):
+        return False
+    return bool(getattr(get_descriptor(host.type).connection, "state_hook", None))
+
+
 def run_state_hook(host: KnownHost) -> str:
     """Ask *host*'s provider whether its instance is stopped (spec 042).
 
