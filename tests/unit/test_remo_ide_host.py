@@ -630,6 +630,26 @@ def test_a_container_user_with_another_uid_is_exit_13(host: IdeHost) -> None:
     assert _count(host, "code-server serve") == 0
 
 
+def test_a_macos_container_user_with_another_uid_is_still_bridged(host: IdeHost) -> None:
+    """On a Mac the container user's uid is never updated (the spec does that
+    on Linux only) and the editor is reached through the exec bridge, not a
+    shared socket: a uid that differs from the Mac user's is not an error
+    (found on a real Mac with 5.0.0rc7: exit 13 for uid 1000 vs 501)."""
+    host.project("alpha", devcontainer=True)
+    (host.shims / "uname").write_text(
+        '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || /usr/bin/uname "$@"\n'
+    )
+    (host.shims / "uname").chmod(0o755)
+    mine = os.getuid()
+    port = host.free_port()
+    r = host.open("alpha", "--door", f"tcp:{port}", extra_env={"FAKE_IMAGE_OUT": f"glibc 2.36\n{mine + 1}"})
+    payload = host.json(r)
+    assert payload["door_port"] == port
+    assert _count(host, "code-server serve") == 1
+    host.json(host.run("stop", "--json"))
+    assert host.procs() == []
+
+
 def test_an_unreadable_uid_is_exit_5(host: IdeHost) -> None:
     host.project("alpha", devcontainer=True)
     r = host.open("alpha", extra_env={"FAKE_IMAGE_OUT": "glibc 2.36\nroot"})
