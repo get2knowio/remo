@@ -62,6 +62,25 @@ def _sha256_tool() -> list[str]:
     raise AssertionError("no SHA-256 tool (sha256sum or shasum) on this host")
 
 
+def _records(root: Path) -> list[bytes]:
+    """The manifest's records for ROOT, one per file or symlink, in C order."""
+    paths: list[bytes] = []
+    for dirpath, dirnames, filenames in os.walk(os.fsencode(root)):
+        for name in [*dirnames, *filenames]:
+            paths.append(os.path.relpath(os.path.join(dirpath, name), os.fsencode(root)))
+    records: list[bytes] = []
+    for rel in sorted(set(paths)):
+        full = os.path.join(os.fsencode(root), rel)
+        if os.path.islink(full):
+            records.append(b"l\0" + rel + b"\0-\0" + os.readlink(full) + b"\0")
+        elif os.path.isfile(full):
+            x = b"x" if os.access(full, os.X_OK) else b"-"
+            with open(full, "rb") as fh:
+                h = hashlib.sha256(fh.read()).hexdigest().encode()
+            records.append(b"f\0" + rel + b"\0" + x + b"\0" + h + b"\0")
+    return records
+
+
 def _expected_manifest(root: Path) -> tuple[int, str]:
     """(files, digest) by the definition in remo-lib.sh's remo_move_manifest.
 
@@ -69,24 +88,8 @@ def _expected_manifest(root: Path) -> tuple[int, str]:
     regular file contributes ``f NUL path NUL x|- NUL sha256 NUL``, a symlink
     ``l NUL path NUL - NUL target NUL``; the digest is the SHA-256 of them all.
     """
-    paths: list[bytes] = []
-    for dirpath, dirnames, filenames in os.walk(os.fsencode(root)):
-        for name in [*dirnames, *filenames]:
-            paths.append(os.path.relpath(os.path.join(dirpath, name), os.fsencode(root)))
-    records = b""
-    files = 0
-    for rel in sorted(set(paths)):
-        full = os.path.join(os.fsencode(root), rel)
-        if os.path.islink(full):
-            files += 1
-            records += b"l\0" + rel + b"\0-\0" + os.readlink(full) + b"\0"
-        elif os.path.isfile(full):
-            files += 1
-            x = b"x" if os.access(full, os.X_OK) else b"-"
-            with open(full, "rb") as fh:
-                h = hashlib.sha256(fh.read()).hexdigest().encode()
-            records += b"f\0" + rel + b"\0" + x + b"\0" + h + b"\0"
-    return files, hashlib.sha256(records).hexdigest()
+    records = _records(root)
+    return len(records), hashlib.sha256(b"".join(records)).hexdigest()
 
 
 def _make_tree(folder: Path) -> Path:
@@ -243,6 +246,11 @@ def test_a_copy_between_tar_implementations_verifies(src: Host, dst: Host, pack_
     assert (staging / "sub" / "empty").is_dir()
     source = _manifest(src, "--project", "app")
     copy = _manifest(dst, "--staging", MOVE_ID, "--name", "app")
+    # Name the entries that differ before comparing digests, so a failure on
+    # a platform we cannot run here (macOS) says what the copy changed.
+    only_source = sorted(set(_records(folder)) - set(_records(staging)))
+    only_copy = sorted(set(_records(staging)) - set(_records(folder)))
+    assert (only_source, only_copy) == ([], []), (only_source, only_copy)
     assert (copy["files"], copy["digest"]) == (source["files"], source["digest"])
     assert (copy["files"], copy["digest"]) == _expected_manifest(folder)
 
