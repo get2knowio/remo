@@ -131,7 +131,15 @@ remo configure mybox --skip docker      # leave one tool as it is
   interrupted run is recovered by running the same command again.
 - Connecting never upgrades a host behind your back: `remo shell` offers the
   upgrade and waits for your answer (no answer counts as no).
-- `remo self-update` updates remo itself on your workstation.
+- `remo self-update` updates remo itself on your workstation. It does not
+  refresh the scripts on your hosts: after an upgrade, run the host's upgrade
+  (`remo local setup` on this machine, `remo configure NAME` for an added host,
+  `remo TYPE upgrade NAME` for a provider host). Until you do, remo prints one
+  warning on stderr naming the host, both versions and that command, then
+  carries on: on this machine for every command that runs its scripts, and on
+  another host for the commands that already ask it what it supports
+  (`remo ide`, `remo projects move`, `remo projects backups`). `remo shell`
+  offers the upgrade instead.
 
 When something is off, start with `remo doctor NAME`. Scripting remo (JSON,
 exit codes, no prompts): [automation](automation.md).

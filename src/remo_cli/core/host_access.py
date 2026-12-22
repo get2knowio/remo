@@ -167,10 +167,14 @@ class LocalAccess:
         extra_opts: Sequence[str] = (),
         multiplex: bool = True,
     ) -> list[str]:
-        return [self._bash(), "-c", remote_cmd if remote_cmd is not None else MENU_COMMAND]
+        bash = self._bash()
+        _note_scripts_version(host)
+        return [bash, "-c", remote_cmd if remote_cmd is not None else MENU_COMMAND]
 
     def command_prefix(self, host: KnownHost, *, batch: bool) -> list[str]:
-        return [self._bash(), "-c", EVAL_COMMAND, "remo-local"]
+        bash = self._bash()
+        _note_scripts_version(host)
+        return [bash, "-c", EVAL_COMMAND, "remo-local"]
 
     def probe_argv(self, host: KnownHost, command: str) -> list[str]:
         return [self._bash(), "-c", command]
@@ -184,6 +188,15 @@ class LocalAccess:
 
     def supports_tunnels(self) -> bool:
         return False
+
+
+def _note_scripts_version(host: KnownHost) -> None:
+    """Every host-side command run here passes through this machine's scripts,
+    which only ``remo local setup`` refreshes: say once when they are older
+    than this CLI (reads the marker file, no extra process)."""
+    from remo_cli.core.stale_scripts import note_local_host
+
+    note_local_host(host)
 
 
 _SSH = SshAccess()

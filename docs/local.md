@@ -259,7 +259,7 @@ uncommitted work: `remo projects move NAME --to HOST`. See
 | `remo shell -L PORT` | tunnels a port | refused: the ports are already on this machine |
 | `remo configure NAME` | installs tools over SSH | refused: use `remo local setup` (also refused from another workstation that reaches this machine with `remo add`) |
 | `remo web push` / `remo web sync` | mirrored to the console | never sent or accepted (a deployment cannot reach your machine); a `local` entry received from a deployment is ignored with a warning |
-| Upgrading tools | `remo <type> upgrade` / `remo configure` | `remo local setup` (offered automatically when `remo shell` finds older scripts) |
+| Upgrading tools | `remo <type> upgrade` / `remo configure` | `remo local setup` (offered automatically when `remo shell` finds older scripts; other commands warn) |
 | Deregister | `remo remove NAME` | `remo remove local` — scripts, the project list and the projects folder stay; `remo local setup` registers it again |
 
 An older remo that does not know the `local` host type keeps its registry entry
@@ -279,6 +279,11 @@ project by project:
 ## Troubleshooting
 
 - `remo local setup has not completed on this machine` — run `remo local setup`.
+- `the remo scripts on 'local' are vX, older than this remo (vY)` — upgrading
+  remo (`remo self-update`) does not refresh the scripts `remo local setup`
+  installed, so a fix that lives in them does not apply yet. Run
+  `remo local setup` after every upgrade. remo says this once per command, on
+  stderr, and carries on; `remo local check` shows the scripts version.
 - `required tools are missing` — accept the offered install, or install what the
   table lists by hand, then re-run.
 - `The install command failed (exit status N)` — the package manager's own output

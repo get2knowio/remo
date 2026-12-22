@@ -137,6 +137,26 @@ approvals; revoke the old path there by hand if you approved it
   network carries the data twice.
 - Copying the same project again restarts from the beginning; an interrupted
   copy is not resumed part-way.
+- Extended attributes (macOS `com.apple.*`, Linux `user.*`) are not copied; file
+  contents, executable bits and symlinks are.
+- File names are compared in one Unicode form (NFC), so an accented name that a
+  Mac's `tar` writes decomposed (NFD) still counts as the same file. A name that is
+  not valid UTF-8 (possible only on Linux) is compared byte for byte. Comparing a
+  non-ASCII name needs Perl's `Unicode::Normalize` or `python3` on the host (a Mac
+  has Perl; a configured Linux host has `python3`); without either the move is
+  refused, never verified differently. Host tools from before this rule compare
+  names byte for byte; when one host has them and the copies differ, the move
+  names that host and how to upgrade it.
+- A project holding two names that differ only in their Unicode form (`café` typed
+  two ways, possible on Linux) is refused before anything is stopped; rename one of
+  them first.
+- A host whose filesystem ignores case (a Mac's default) cannot hold two names that
+  differ only in case, such as `Readme.md` and `README.md`. Moving such a project
+  there fails verification ("the copy has N files, the source M"), nothing is
+  retired, and the source stays as it was; rename one of the files first.
+- `--path` names a folder on the destination. Quote a `~` (`--path '~/code/app'`)
+  so the destination's home folder is meant: unquoted, your shell replaces it with
+  this machine's home folder first, and remo warns when a path looks like that.
 - The browser editor's per-project data stays behind (and is removed from the
   source). In a Git checkout its `.remo-ide` marker is a file Git ignores, so
   without `--include-ignored` the project arrives not enabled for the editor;

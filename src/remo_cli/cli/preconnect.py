@@ -158,6 +158,13 @@ def check_host_tools(
     menu_command = False
     pending_switch = False
     pending_host_kind: str | None = None
+    if not terminal_selection:
+        from remo_cli.core.stale_scripts import mark_reported  # noqa: PLC0415
+
+        # This check compares the versions itself (and offers the upgrade), or
+        # the person turned it off: the shared stale-scripts warning that the
+        # connection would otherwise print stays silent for this host.
+        mark_reported(host)
     if terminal_selection:
         probe = probe_host_tools(host)
         if probe.error is not None:

@@ -1336,67 +1336,271 @@ remo_move_file_list() {
     )
 }
 
+# ---------------------------------------------------------------------------
+# Names in one normalised form (#369)
+#
+# A move compares every name in Unicode NFC. A Mac's tar (libarchive) writes
+# a name it extracts in NFD, so a Linux file "ü.txt" (NFC) arrives on a Mac
+# spelled "u" + combining diaeresis; byte-for-byte the copy differed from the
+# source and the move was refused. Each path component that is valid UTF-8
+# is compared as its NFC form; a component that is not (only Linux can hold
+# one) is compared byte for byte. ASCII never changes under NFC, so a tree of
+# ASCII names needs no normaliser and hashes exactly as before.
+#
+# The normaliser is Perl's Unicode::Normalize (always on a Mac, and on most
+# Linux hosts) or else Python's unicodedata (on every configured Linux host).
+# Perl comes first so a Mac without the command-line developer tools never
+# reaches the /usr/bin/python3 stub that offers to install them. Both decide
+# "valid UTF-8" by the same rule (well-formed per Unicode: no overlong forms,
+# surrogates or code points past U+10FFFF), and the tests hold them to the
+# same output. With neither, a non-ASCII tree is refused, never hashed
+# differently.
+# ---------------------------------------------------------------------------
+
+# The two implementations: MODE "map" prints each NUL-separated name of stdin
+# in compared form, in order; MODE "pairs" prints "NAME NUL FORM NUL" sorted
+# by FORM (then NAME), and when two names share a form prints only that form
+# and exits 3.
+# shellcheck disable=SC2016  # Perl source: its $ are Perl's, not the shell's
+_REMO_MOVE_NFC_PL='
+use strict;
+use Unicode::Normalize ();
+binmode STDIN; binmode STDOUT;
+my $mode = shift @ARGV;
+my $utf8 = qr/\A(?:[\x00-\x7F]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF][\x80-\xBF]|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF][\x80-\xBF]|[\xF1-\xF3][\x80-\xBF][\x80-\xBF][\x80-\xBF]|\xF4[\x80-\x8F][\x80-\xBF][\x80-\xBF])*\z/;
+sub form {
+    my @parts = split m{/}, $_[0], -1;
+    for my $c (@parts) {
+        next unless $c =~ /[\x80-\xFF]/ && $c =~ $utf8;
+        my $s = $c;
+        utf8::decode($s);
+        $s = Unicode::Normalize::NFC($s);
+        utf8::encode($s);
+        $c = $s;
+    }
+    return join "/", @parts;
+}
+my @names;
+{ local $/ = "\0"; while (my $n = <STDIN>) { chomp $n; push @names, $n; } }
+if ($mode eq "map") { print form($_), "\0" for @names; exit 0; }
+my @pairs = sort { $a->[0] cmp $b->[0] or $a->[1] cmp $b->[1] } map { [form($_), $_] } @names;
+for my $i (1 .. $#pairs) {
+    if ($pairs[$i][0] eq $pairs[$i - 1][0] and $pairs[$i][1] ne $pairs[$i - 1][1]) {
+        print $pairs[$i][0]; exit 3;
+    }
+}
+print $_->[1], "\0", $_->[0], "\0" for @pairs;
+'
+_REMO_MOVE_NFC_PY='
+import sys, unicodedata
+def form(p):
+    out = []
+    for c in p.split(b"/"):
+        if any(b > 127 for b in c):
+            try:
+                c = unicodedata.normalize("NFC", c.decode("utf-8")).encode("utf-8")
+            except UnicodeDecodeError:
+                pass
+        out.append(c)
+    return b"/".join(out)
+names = sys.stdin.buffer.read().split(b"\0")[:-1]
+w = sys.stdout.buffer
+if sys.argv[1] == "map":
+    for n in names:
+        w.write(form(n) + b"\0")
+    sys.exit(0)
+pairs = sorted((form(n), n) for n in names)
+for (k1, n1), (k2, n2) in zip(pairs, pairs[1:]):
+    if k1 == k2 and n1 != n2:
+        w.write(k1)
+        sys.exit(3)
+for k, n in pairs:
+    w.write(n + b"\0" + k + b"\0")
+'
+
+# _remo_move_nfc MODE: run the first working normaliser (see above) as a
+# filter. Returns its status, or 4 when this host has neither.
+_remo_move_nfc() {
+    if command -v perl >/dev/null 2>&1 && perl -MUnicode::Normalize -e 1 >/dev/null 2>&1; then
+        perl -e "$_REMO_MOVE_NFC_PL" "$1"
+    elif command -v python3 >/dev/null 2>&1 && python3 -c 'import unicodedata' >/dev/null 2>&1; then
+        python3 -c "$_REMO_MOVE_NFC_PY" "$1"
+    else
+        return 4
+    fi
+}
+
+_remo_move_no_normaliser() {
+    echo "remo-host: move: comparing non-ASCII file names needs Perl's Unicode::Normalize or python3, and this host has neither; install python3" >&2
+}
+
+# Succeeds when FILE holds a byte outside ASCII.
+_remo_move_non_ascii() {
+    [[ -n "$(LC_ALL=C tr -d '\000-\177' <"$1" | head -c 1)" ]]
+}
+
+# remo_move_name_pairs LIST OUT: write "NAME NUL FORM NUL" for each
+# NUL-separated name in LIST, ordered by FORM (the name compared, see above).
+# Returns 3, with the reason on stderr, when two names in LIST are spelled
+# differently but compare equal (a tree holding both the NFC and the NFD
+# spelling of one name: a Mac cannot hold both, and the manifest could not
+# tell them apart), or when the names need a normaliser this host lacks;
+# 5 on any other failure.
+remo_move_name_pairs() {
+    local list="$1" out="$2" p rc=0 clash
+    if ! _remo_move_non_ascii "$list"; then
+        while IFS= read -r -d '' p; do
+            printf '%s\0%s\0' "$p" "$p"
+        done <"$list" >"$out" || return 5
+        return 0
+    fi
+    _remo_move_nfc pairs <"$list" >"$out" || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        3)
+            clash="$(LC_ALL=C tr '[:cntrl:]' '?' <"$out")"
+            echo "remo-host: move: two names differ only in their Unicode form (NFC and NFD spellings of '$clash'); a move compares names in one form and a Mac cannot hold both, so rename one of them first" >&2
+            return 3
+            ;;
+        4)
+            _remo_move_no_normaliser
+            return 3
+            ;;
+        *) return 5 ;;
+    esac
+}
+
+# The compared form (see above) of one symlink target or other single name.
+# Returns 3, with the reason on stderr, when that needs a normaliser this
+# host lacks; 5 on any other failure.
+_remo_move_form_of() {
+    local name="$1" out rc=0
+    if [[ -z "$(printf '%s' "$name" | LC_ALL=C tr -d '\000-\177' | head -c 1)" ]]; then
+        printf '%s' "$name"
+        return 0
+    fi
+    out="$(
+        set -o pipefail
+        printf '%s\0' "$name" | _remo_move_nfc map | tr -d '\000' && printf x
+    )" || rc=$?
+    case "$rc" in
+        0) printf '%s' "${out%x}" ;;
+        4)
+            _remo_move_no_normaliser
+            return 3
+            ;;
+        *) return 5 ;;
+    esac
+}
+
 # SHA-256 of each NUL-separated path in LIST (relative to the current
 # directory), one 64-hex line per path, in order: one hashing process per
 # batch of files, never one per file.
+#
+# The tool prints each name after its hash, and tools disagree on how: GNU
+# sha256sum escapes "\", newline and carriage return (and marks the line with
+# a leading "\"), Perl shasum only "\" and newline, and a tool that escapes
+# nothing breaks the line at a newline, shifting every later hash (#369). So a
+# name the tools could spell differently, one with "\" or a control
+# character, is hashed alone from stdin: its line then names no file at all.
 _remo_move_hash_files() {
-    local list="$1"
+    local list="$1" batch p
+    local -a tool=(shasum -a 256)
     [[ -s "$list" ]] || return 0
-    if command -v sha256sum >/dev/null 2>&1; then
-        xargs -0 sha256sum -- <"$list"
-    else
-        xargs -0 shasum -a 256 -- <"$list"
-    fi | sed 's/^\\//' | cut -c1-64
+    command -v sha256sum >/dev/null 2>&1 && tool=(sha256sum)
+    batch="$(mktemp "${TMPDIR:-/tmp}/remo-move-batch.XXXXXX")" || return 5
+    (
+        set -o pipefail
+        local LC_ALL=C
+        _flush() {
+            [[ -s "$batch" ]] || return 0
+            xargs -0 "${tool[@]}" -- <"$batch" | cut -c1-64 || return 5
+            : >"$batch" || return 5
+        }
+        while IFS= read -r -d '' p; do
+            case $p in
+                *\\* | *[[:cntrl:]]*)
+                    _flush || exit 5
+                    "${tool[@]}" <"./$p" | cut -c1-64 || exit 5
+                    ;;
+                *) printf '%s\0' "$p" >>"$batch" || exit 5 ;;
+            esac
+        done <"$list"
+        _flush || exit 5
+    )
+    local rc=$?
+    rm -f -- "$batch"
+    return "$rc"
+}
+
+# Flags that keep a move's tar from carrying or restoring extended
+# attributes, for bsdtar (macOS): it archives them as LIBARCHIVE.xattr pax
+# headers, and when run as root restores them, failing the whole extraction
+# on a filesystem that refuses one (com.apple.* on Linux). The manifest does
+# not cover attributes, so the copy never needs them. GNU tar handles neither
+# unless asked (--xattrs), so it gets no flag.
+remo_tar_attr_flags() {
+    case "$(tar --version 2>/dev/null)" in
+        *bsdtar*) printf '%s\n' --no-xattrs ;;
+    esac
 }
 
 # remo_move_manifest DIR LIST: print "files<TAB>bytes<TAB>digest<TAB>git" for
 # the files and symlinks named in LIST (NUL-separated, relative to DIR;
 # directories are implied by their contents and not part of the digest).
 # digest covers each entry's type, path, executable bit and content hash (a
-# symlink: its target). git is "none" or "<head> <refs digest> <status
-# digest>" for a checkout (a ref name never contains a space). Returns 5 on
-# failure.
+# symlink: its target), with paths and link targets in their compared form
+# and the entries ordered by it (remo_move_name_pairs: NFC, #369). git is
+# "none" or "<head> <refs digest> <status digest>" for a checkout (a ref name
+# never contains a space). Returns 3 when the names cannot be compared
+# (remo_move_name_pairs says why on stderr), 5 on any other failure.
 remo_move_manifest() {
     local dir="$1" list="$2" work rc=0
     work="$(mktemp -d "${TMPDIR:-/tmp}/remo-move.XXXXXX")" || return 5
     (
         set -o pipefail
         cd "$dir" || exit 5
-        local p files=0 kb=0 x h head refs status
+        local p n files=0 kb=0 x h head refs status
         # Every write is checked: a manifest that silently came out short
         # (a full temp disk) must fail, never compare equal to another one.
+        remo_move_name_pairs "$list" "$work/pairs" || exit
         : >"$work/files" || exit 5
-        while IFS= read -r -d '' p; do
+        while IFS= read -r -d '' p && IFS= read -r -d '' n; do
             if [[ -L "$p" ]]; then
                 :
             elif [[ -f "$p" ]]; then
                 printf '%s\0' "$p" || exit 5
             fi
-        done <"$list" >"$work/files" || exit 5
+        done <"$work/pairs" >"$work/files" || exit 5
         _remo_move_hash_files "$work/files" >"$work/hashes" || exit 5
         if [[ -s "$work/files" ]]; then
             kb="$(xargs -0 du -sk -- <"$work/files" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
         fi
         exec 3<"$work/hashes"
-        while IFS= read -r -d '' p; do
+        while IFS= read -r -d '' p && IFS= read -r -d '' n; do
             if [[ -L "$p" ]]; then
                 files=$((files + 1))
                 x="$(readlink "./$p")" || exit 5
-                printf 'l\0%s\0-\0%s\0' "$p" "$x"
+                x="$(_remo_move_form_of "$x")" || exit
+                printf 'l\0%s\0-\0%s\0' "$n" "$x"
             elif [[ -f "$p" ]]; then
                 files=$((files + 1))
                 IFS= read -r h <&3 || exit 5
                 x=-
                 [[ -x "$p" ]] && x=x
-                printf 'f\0%s\0%s\0%s\0' "$p" "$x" "$h"
+                printf 'f\0%s\0%s\0%s\0' "$n" "$x" "$h"
             fi
-        done <"$list" >"$work/records" || exit 5
+        done <"$work/pairs" >"$work/records" || exit
         exec 3<&-
         printf '%s' "$files" >"$work/count" || exit 5
         if [[ "$(remo_move_git_kind .)" == git ]]; then
             head="$(git symbolic-ref -q HEAD 2>/dev/null || true):$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)"
             refs="$(git for-each-ref --format='%(objectname) %(refname)' 2>/dev/null | remo_sha256)" || exit 5
-            status="$(GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all 2>/dev/null | remo_sha256)" || exit 5
+            # core.precomposeUnicode: git on a Mac then reports a name tar
+            # wrote in NFD as the NFC name the index holds, instead of a
+            # deleted file plus an untracked one (#369). Other platforms
+            # ignore the setting.
+            status="$(GIT_OPTIONAL_LOCKS=0 git -c core.precomposeUnicode=true status --porcelain=v1 -z --untracked-files=all 2>/dev/null | remo_sha256)" || exit 5
             printf '%s %s %s' "$head" "$refs" "$status" >"$work/git" || exit 5
         else
             printf 'none' >"$work/git" || exit 5
@@ -1408,8 +1612,11 @@ remo_move_manifest() {
             "$(remo_sha256 <"$work/records")" "$(cat "$work/git")"
     fi
     rm -rf -- "$work"
-    (( rc == 0 )) || return 5
-    return 0
+    case "$rc" in
+        0) return 0 ;;
+        3) return 3 ;;
+        *) return 5 ;;
+    esac
 }
 
 # Every file and symlink under DIR, NUL-separated and C-sorted, relative to

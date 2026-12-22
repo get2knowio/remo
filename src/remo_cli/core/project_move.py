@@ -167,6 +167,12 @@ def _record(raw: object, detail_key: str) -> MoveRecord | None:
     )
 
 
+#: How a current host compares file names in a manifest: in Unicode NFC
+#: (#369). A host whose answer has no ``names`` compares them byte for byte;
+#: the two agree on every tree whose names are all in NFC (ASCII included).
+NAME_FORM = "nfc"
+
+
 @dataclass(frozen=True)
 class Manifest:
     """``remo-host move manifest``: what one copy of a project holds."""
@@ -175,6 +181,7 @@ class Manifest:
     bytes: int
     digest: str
     git: dict[str, str] | None
+    names: str | None = None  # NAME_FORM, or None from older host tools
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> Manifest:
@@ -187,12 +194,26 @@ class Manifest:
             and all(isinstance(git.get(k), str) for k in ("head", "refs_digest", "status_digest"))
         ):
             raise MalformedHostAnswer("'git' has the wrong shape")
+        names = payload.get("names")
+        if names is not None and not isinstance(names, str):
+            raise MalformedHostAnswer("'names' has the wrong type")
         return cls(
             files=_req(payload, "files", int),
             bytes=_req(payload, "bytes", int),
             digest=digest,
             git=dict(git) if git is not None else None,
+            names=names,
         )
+
+
+def stale_name_form(source: Manifest, copy: Manifest) -> str | None:
+    """``"source"`` or ``"copy"`` when that side's host tools compare file names
+    the old way and the digests differ, so the difference may be only how a
+    name is spelled (NFC on one host, NFD on the other) rather than the copy.
+    None otherwise."""
+    if source.digest == copy.digest or source.names == copy.names:
+        return None
+    return "source" if source.names != NAME_FORM else "copy"
 
 
 def describe_difference(source: Manifest, copy: Manifest) -> str | None:
@@ -200,6 +221,11 @@ def describe_difference(source: Manifest, copy: Manifest) -> str | None:
     if source.files != copy.files:
         return f"the copy has {copy.files} files, the source {source.files}"
     if source.digest != copy.digest:
+        if stale_name_form(source, copy) is not None:
+            return (
+                "file contents, executable bits, symlink targets or the Unicode spelling of a "
+                "file name differ (one host's tools compare names the old way)"
+            )
         return "file contents, executable bits or symlink targets differ"
     if (source.git is None) != (copy.git is None):
         return "one copy is a Git checkout and the other is not"

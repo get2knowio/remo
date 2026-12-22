@@ -29,9 +29,12 @@ incoming-move record and the backup record.
 
 ## Manifest (`remo-host move manifest` → `core/project_move.Manifest`)
 
-`{files: int, bytes: int, digest: hex64, git: {head, refs_digest, status_digest} | null}`.
-Two manifests *match* when `files`, `digest` and `git` are equal (`bytes` is reported
-only). `describe_difference()` names the first differing part.
+`{files: int, bytes: int, digest: hex64, git: {head, refs_digest, status_digest} | null,
+names: "nfc" | absent}`. Two manifests *match* when `files`, `digest` and `git` are equal
+(`bytes` is reported only). `describe_difference()` names the first differing part.
+`names` (amended 2026-12-22, #369) says paths were compared in NFC; when the digests
+differ and only one side has it, `stale_name_form()` says which, and the move names that
+host's upgrade command.
 
 ## Incoming-move record (destination host)
 

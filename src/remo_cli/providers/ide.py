@@ -25,6 +25,7 @@ from remo_cli.core.remo_host_client import (
     get_capabilities,
     run_remo_host_words,
 )
+from remo_cli.core.stale_scripts import note_scripts_version
 from remo_cli.models.host import KnownHost
 from remo_cli.providers.projects import _host_tools_too_old, resolve_host
 
@@ -227,6 +228,7 @@ def ide_unavailable_reason(host: KnownHost) -> str | None:
         raise OperationFailedError(str(e)) from e
     except RemoHostClientError as e:
         raise OperationFailedError(str(e)) from e
+    note_scripts_version(host, caps.host_tools_version, host_kind=caps.host_kind)
     if not caps.tmux:
         return "it has not switched to tmux terminals yet"
     if not caps.ide or "ide.open" not in caps.operations:
