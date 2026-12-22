@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -273,3 +274,46 @@ def test_tool_path_is_recorded_in_local_env_and_rerun_is_a_no_op(tmp_path: Path)
     assert "REMO_PATH=/opt/homebrew/bin:/opt/my tools/bin\n" in env.read_text()
     second = _run(home, *extra)
     assert _recap(second.stdout)["changed"] == 0, second.stdout
+
+
+_BSD_TAR_SHIM = """#!/bin/sh
+# Stands in for macOS's tar: it reports itself as bsdtar, which is what makes
+# ansible.builtin.unarchive refuse it ("GNU tar required"), and otherwise
+# extracts with the real tar.
+case "$1" in
+  --version) echo "bsdtar 3.5.3 - libarchive 3.5.3 zlib/1.2.12 liblzma/5.0.5 bz2lib/1.0.8"; exit 0 ;;
+esac
+exec {real} "$@"
+"""
+
+
+@pytest.mark.skipif(not ANSIBLE_PLAYBOOK.exists(), reason="ansible-playbook not installed")
+def test_local_setup_unpacks_downloads_with_a_bsd_tar(tmp_path: Path) -> None:
+    """A Mac has BSD tar and no GNU tar; setup must still unpack its downloads.
+
+    rc6 failed here on a real Mac: ansible.builtin.unarchive looks for `gtar`,
+    then requires the `tar` it finds to be GNU tar. Both the container tmux and
+    the browser editor's release are unpacked on the local machine, so both are
+    exercised by this run.
+    """
+    real_tar = shutil.which("tar")
+    assert real_tar, "tar is needed to build the release fixtures"
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    for name in ("tar", "gtar"):
+        shim = shims / name
+        shim.write_text(_BSD_TAR_SHIM.format(real=real_tar))
+        shim.chmod(0o755)
+    home = tmp_path / "sandbox" / "home"
+    home.mkdir(parents=True)
+
+    result = _run(home, path=f"{shims}{os.pathsep}{os.environ['PATH']}")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "GNU tar required" not in result.stdout + result.stderr
+    tools = home / ".local" / "share" / "remo" / "container-tools"
+    assert (tools / "3.8-r1" / "tmux").exists()
+    ide = home / ".local" / "share" / "remo" / "ide"
+    assert list(ide.glob("code-server/*/VERSION")), sorted(
+        p.relative_to(ide).as_posix() for p in ide.rglob("*")
+    )

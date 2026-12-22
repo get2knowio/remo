@@ -25,11 +25,17 @@
         mode: '0600'
       register: tmux_download
 
+    # Plain tar, not ansible.builtin.unarchive: unarchive insists on GNU tar,
+    # and a macOS local host has only BSD tar. Both accept these flags.
     - name: Unpack the verified build
-      ansible.builtin.unarchive:
-        src: "{{ tmux_scratch.path | default('') }}/tmux.tar.gz"
-        dest: "{{ tmux_scratch.path | default('') }}"
-        remote_src: true
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -xzf
+          - "{{ tmux_scratch.path | default('') }}/tmux.tar.gz"
+          - -C
+          - "{{ tmux_scratch.path | default('') }}"
+      changed_when: true
   rescue:
     - name: Remove the scratch folder of the failed download
       ansible.builtin.file:
