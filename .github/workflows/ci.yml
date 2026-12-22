@@ -321,11 +321,31 @@ jobs:
       - name: Install dependencies
         run: uv sync --python 3.13 --all-extras --no-extra hetzner --no-extra ec2
 
+      # The runner image ships GNU tar as gtar; a stock Mac has only BSD tar.
+      # Ansible's unarchive prefers gtar, so with it present `remo local
+      # setup` passed here while it failed on a real Mac (5.0.0rc6). Hide it
+      # for the tests and put it back afterwards (the cache steps use it).
+      - name: Make tar look like a stock Mac's (hide the runner's GNU tar)
+        run: |
+          gtar_path="$(command -v gtar || true)"
+          if [ -n "$gtar_path" ]; then
+            mv "$gtar_path" "$gtar_path.hidden-for-tests"
+            echo "GTAR_HIDDEN=$gtar_path" >> "$GITHUB_ENV"
+          fi
+          if command -v gtar; then echo "gtar is still on PATH" >&2; exit 1; fi
+          tar --version | grep -q bsdtar || { tar --version >&2; echo "tar is not BSD tar" >&2; exit 1; }
+          tar --version
+
       # -rs prints each skip's reason, so a test silently skipping on macOS
       # (e.g. one gated on Linux-only /run/user) is visible in the log.
+      # The macOS editor tests run the launcher's exec-bridge path; the local
+      # provider tests cover prerequisite detection and the Homebrew offer.
       - name: Run the host-script tests on macOS
         run: >-
           uv run --no-sync pytest --tb=short -q -rs
+          tests/unit/providers/test_local.py
+          tests/unit/providers/test_local_packages.py
+          tests/unit/providers/test_local_install_offer.py
           tests/unit/test_ansible_templates.py
           tests/unit/test_host_stats_darwin.py
           tests/unit/test_project_index.py
@@ -341,6 +361,12 @@ jobs:
           tests/unit/test_host_info.py
           tests/unit/test_bashrc_menu_hook.py
           tests/unit/test_local_setup_playbook.py
+          && uv run --no-sync pytest --tb=short -q -rs
+          tests/unit/test_remo_ide_host.py -k macos
+
+      - name: Put the runner's GNU tar back
+        if: always() && env.GTAR_HIDDEN != ''
+        run: mv "$GTAR_HIDDEN.hidden-for-tests" "$GTAR_HIDDEN"
 
   lint:
     name: Lint & Types
