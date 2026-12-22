@@ -24,6 +24,7 @@ import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 from remo_cli.core.errors import OperationFailedError, PreconditionError
 from remo_cli.core.ssh import TUNNEL_BIND_ADDRESS, build_ssh_base_cmd, check_local_port
@@ -33,6 +34,7 @@ __all__ = [
     "FORWARD_READY_TIMEOUT_S",
     "Forward",
     "choose_port",
+    "editor_address",
     "forward_argv",
     "forwarding_refusal_hint",
     "login_url",
@@ -43,6 +45,7 @@ __all__ = [
     "validate_host_id",
     "validate_label",
     "validate_secret",
+    "workspace_choice_problem",
 ]
 
 LABEL_RE = re.compile(r"^p[0-9a-f]{12}$")
@@ -103,6 +106,35 @@ def origin(label: str, host_id: str, port: int) -> str:
     distinct origin per project keeps one editor's page from reading another's
     cookie or storage (FR-013)."""
     return f"http://{validate_label(label)}.{validate_host_id(host_id)}.localhost:{int(port)}"
+
+
+def editor_address(origin_: str, *, workspace: str | None = None, folder: str | None = None) -> str:
+    """The address that opens *workspace* (or *folder*) in a browser that
+    already holds the project's cookie: *origin_* plus code-server's own
+    ``/?workspace=`` / ``/?folder=`` parameter, the path percent-encoded
+    whole. Without either, *origin_* itself."""
+    if workspace is not None:
+        return f"{origin_}/?workspace={quote(workspace, safe='/')}"
+    if folder is not None:
+        return f"{origin_}/?folder={quote(folder, safe='/')}"
+    return origin_
+
+
+def workspace_choice_problem(value: str) -> str | None:
+    """Why *value* cannot be a ``--workspace`` path, or ``None`` when it can.
+
+    A path relative to the project root, ending ``.code-workspace``, with no
+    ``.``, ``..`` or empty part and no control character (the host checks
+    the file itself, where the editor sees it)."""
+    if not value.endswith(".code-workspace"):
+        return "it must name a .code-workspace file"
+    if value.startswith("/") or value.startswith("~"):
+        return "it must be relative to the project folder"
+    if any(ord(c) < 32 or ord(c) == 127 for c in value) or len(value) > 1024:
+        return "it must be a plain path"
+    if any(part in ("", ".", "..") for part in value.split("/")):
+        return "it must stay inside the project folder (no '.', '..' or empty part)"
+    return None
 
 
 def login_url(address: str, secret: str) -> str:

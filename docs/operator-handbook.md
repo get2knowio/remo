@@ -171,6 +171,9 @@ editor off the network. Its status is in the
   stored. It is exchanged for a cookie scoped to one project's address; each
   project is its own browser origin, so one editor cannot read another's cookie.
   `remo ide HOST --logout` invalidates every login.
+- Where the browser lands after login (`/`, or the project's workspace file
+  or folder) is chosen by the host when it mints the link; the browser cannot
+  supply it.
 - The container gets four extra mounts, for a project with the `.remo-ide`
   marker only: the editor, its per-project data folder, its socket folder and
   the extension that shows the project's terminals. It gets no engine socket.

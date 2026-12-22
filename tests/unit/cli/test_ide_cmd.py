@@ -88,6 +88,7 @@ class World:
         self.opened_urls: list[str] = []
         self.browser = True
         self.open_calls: list[dict] = []
+        self.open_targets: list[dict] = []
         self.enabled: list[str] = []
         self.started_hosts: list[KnownHost] = []
         self.upgrades: list[KnownHost] = []
@@ -126,8 +127,9 @@ class World:
         mocker.patch.object(core_ide, "choose_port", side_effect=lambda p: p or 45678)
         self.provider = provider
 
-    def _open(self, host, project, *, door, mint, recreate):  # noqa: ANN001, ANN202
+    def _open(self, host, project, *, door, mint, recreate, workspace=None, folder=False):  # noqa: ANN001, ANN202
         self.open_calls.append(dict(project=project, door=door, mint=mint, recreate=recreate))
+        self.open_targets.append(dict(workspace=workspace, folder=folder))
         reply = self.open_results.pop(0) if len(self.open_results) > 1 else self.open_results[0]
         if isinstance(reply, Exception):
             raise reply
@@ -515,3 +517,85 @@ def test_the_command_is_registered_and_documented() -> None:
     text = CliRunner().invoke(cli, ["ide", "--help"]).output
     for needle in ("--no-open", "--port", "--stop", "--logout", "--yes", "-p"):
         assert needle in text
+
+
+# ------------------------------------------------------------------ the workspace file (2026-12-22)
+
+ADDRESS = f"http://{LABEL}.{HOST_ID}.localhost:45678"
+
+
+def test_the_only_workspace_file_is_what_opens_and_the_link_still_logs_in(world: World) -> None:
+    world.open_results = [
+        _opened(
+            workspace="/workspaces/app/unified.code-workspace",
+            workspaces=("unified.code-workspace",),
+        )
+    ]
+    result = run("box", "-p", "app")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[0] == (
+        ADDRESS + "/?workspace=/workspaces/app/unified.code-workspace"
+    )
+    # The login link is the door's own path; the door sends it on to the workspace.
+    assert world.opened_urls == [f"{ADDRESS}/_remo/login?s={SECRET}"]
+    assert "unified.code-workspace" in result.stderr and "--folder" in result.stderr
+    assert world.open_targets == [dict(workspace=None, folder=False)]  # the host chose it
+
+
+def test_several_workspace_files_open_the_folder_and_say_how_to_pick(world: World) -> None:
+    world.open_results = [_opened(workspaces=("a.code-workspace", "b.code-workspace"))]
+    result = run("box", "-p", "app")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[0] == ADDRESS
+    assert "a.code-workspace, b.code-workspace" in result.stderr
+    assert "remo ide box -p app --workspace FILE" in result.stderr
+
+
+def test_no_workspace_file_says_nothing_about_workspaces(world: World) -> None:
+    result = run("box", "-p", "app")
+    assert "workspace" not in result.stderr.lower()
+
+
+def test_workspace_and_folder_reach_the_host(world: World) -> None:
+    assert run("box", "-p", "app", "--workspace", "ws/u.code-workspace").exit_code == 0
+    assert run("box", "-p", "app", "--folder").exit_code == 0
+    assert run("box", "-p", "app", "--no-workspace").exit_code == 0
+    assert world.open_targets == [
+        dict(workspace="ws/u.code-workspace", folder=False),
+        dict(workspace=None, folder=True),
+        dict(workspace=None, folder=True),
+    ]
+
+
+def test_a_forced_folder_is_in_the_address(world: World) -> None:
+    world.open_results = [_opened(folder="/workspaces/app", workspaces=("u.code-workspace",))]
+    result = run("box", "-p", "app", "--folder")
+    assert result.stdout.splitlines()[0] == ADDRESS + "/?folder=/workspaces/app"
+    assert "workspace files" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["../other/u.code-workspace", "/etc/u.code-workspace", "u.json", "ws/../u.code-workspace"],
+)
+def test_a_workspace_outside_the_project_or_not_a_workspace_is_refused_first(
+    world: World, value: str
+) -> None:
+    result = run("box", "-p", "app", "--workspace", value)
+    assert result.exit_code == 2
+    assert "--workspace" in result.output
+    assert world.open_calls == [] and world.started_hosts == []
+
+
+def test_workspace_and_folder_together_are_a_usage_error(world: World) -> None:
+    result = run("box", "-p", "app", "--workspace", "u.code-workspace", "--folder")
+    assert result.exit_code == 2 and "cannot be used together" in result.output
+    assert world.open_calls == []
+
+
+
+@pytest.mark.parametrize("args", [("--workspace", "u.code-workspace"), ("--folder",)])
+def test_stop_and_logout_take_no_workspace_option(world: World, args) -> None:  # noqa: ANN001
+    for verb in ("--stop", "--logout"):
+        result = run("box", verb, *args)
+        assert result.exit_code == 2, (verb, args)

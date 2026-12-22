@@ -192,6 +192,64 @@ def test_open_flags_no_mint_and_recreate(mocker) -> None:
     assert result.secret is None
 
 
+def test_an_open_reply_without_workspace_fields_is_as_before(mocker) -> None:
+    _script(mocker, dict(OPEN))
+    result = provider.open_editor(HOST, "app", door="unix", mint=True, recreate=False)
+    assert (result.workspace, result.folder, result.workspaces) == (None, None, ())
+
+
+def test_the_open_reply_names_the_workspace_and_the_candidates(mocker) -> None:
+    _script(
+        mocker,
+        {
+            **OPEN,
+            "workspace": "/workspaces/app/u.code-workspace",
+            "folder": None,
+            "workspaces": ["u.code-workspace", "", 7],
+        },
+    )
+    result = provider.open_editor(HOST, "app", door="unix", mint=True, recreate=False)
+    assert result.workspace == "/workspaces/app/u.code-workspace"
+    assert result.workspaces == ("u.code-workspace",)
+
+
+@pytest.mark.parametrize("bad", ["relative.code-workspace", 7, "/a\nb"])
+def test_an_invalid_workspace_or_folder_path_is_refused(mocker, bad) -> None:
+    for key in ("workspace", "folder"):
+        _script(mocker, {**OPEN, key: bad})
+        with pytest.raises(OperationFailedError, match=key):
+            provider.open_editor(HOST, "app", door="unix", mint=True, recreate=False)
+
+
+def test_workspace_and_folder_reach_a_host_that_advertises_them(mocker) -> None:
+    mocker.patch.object(
+        provider, "get_capabilities", return_value=_caps(operations=["ide.open", "ide.workspace"])
+    )
+    calls = _script(mocker, dict(OPEN), dict(OPEN))
+    provider.open_editor(
+        HOST, "app", door="unix", mint=True, recreate=False, workspace="w/u.code-workspace"
+    )
+    provider.open_editor(HOST, "app", door="unix", mint=True, recreate=False, folder=True)
+    assert calls.words[0][-2:] == ["--workspace", "w/u.code-workspace"]
+    assert calls.words[1][-1] == "--folder"
+
+
+@pytest.mark.parametrize("choice", [dict(workspace="u.code-workspace"), dict(folder=True)])
+def test_a_host_without_the_workspace_operation_is_told_to_upgrade(mocker, choice) -> None:
+    mocker.patch.object(provider, "get_capabilities", return_value=_caps())
+    calls = _script(mocker)
+    with pytest.raises(PreconditionError, match="too old for --"):
+        provider.open_editor(HOST, "app", door="unix", mint=True, recreate=False, **choice)
+    assert calls.words == []  # nothing was opened
+
+
+def test_no_choice_asks_no_capability(mocker) -> None:
+    caps = mocker.patch.object(provider, "get_capabilities")
+    _script(mocker, dict(OPEN))
+    provider.open_editor(HOST, "app", door="unix", mint=True, recreate=False)
+    assert not caps.called
+
+
 @pytest.mark.parametrize(
     "patch",
     [
@@ -228,6 +286,7 @@ def test_a_local_door_reply_carries_a_port_not_a_socket(mocker) -> None:
         (14, "not installed"),
         (16, "stop it first"),
         (17, "container engine"),
+        (18, "workspace file was not found"),
     ],
 )
 def test_each_open_refusal_is_a_precondition_error_with_the_hosts_line(

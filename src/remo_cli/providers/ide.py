@@ -44,6 +44,7 @@ __all__ = [
     "resolve_host",
     "status",
     "stop",
+    "supports_workspace_choice",
 ]
 
 #: The editor's longest wait: a container build and a first start.
@@ -65,7 +66,12 @@ _OPEN_REFUSALS: dict[int, str] = {
     15: "the dev container must be recreated to carry the editor's mounts",
     16: "the host's front door is already running in another mode; stop it first",
     17: "no container engine is available on this host",
+    18: "the workspace file was not found in the project",
 }
+
+#: The ``remo-host`` operation that says ``ide open`` takes ``--workspace`` and
+#: ``--folder`` (2026-12-22). Without it the host still opens, as before.
+WORKSPACE_OPERATION = "ide.workspace"
 
 
 @dataclass(frozen=True)
@@ -92,6 +98,12 @@ class OpenResult:
     door_port: int | None
     editors: int
     secret: str | None
+    #: The editor's path of the workspace file the login link opens, if any.
+    workspace: str | None = None
+    #: The editor's path of the project folder, when ``--folder`` forced it.
+    folder: str | None = None
+    #: The ``*.code-workspace`` file names at the project folder's root.
+    workspaces: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,6 +234,15 @@ def ide_unavailable_reason(host: KnownHost) -> str | None:
     return None
 
 
+def supports_workspace_choice(host: KnownHost) -> bool:
+    """Whether *host*'s ``ide open`` takes ``--workspace`` / ``--folder``."""
+    try:
+        caps = get_capabilities(_prefix(host))
+    except (RemoHostCommandError, RemoHostClientError) as e:
+        raise OperationFailedError(str(e)) from e
+    return WORKSPACE_OPERATION in caps.operations
+
+
 def list_enabled(host: KnownHost) -> list[str]:
     """Names of *host*'s projects that carry the editor marker."""
     payload = _run(host, ["list", "--json"])
@@ -276,16 +297,32 @@ def open_editor(
     door: str,
     mint: bool,
     recreate: bool,
+    workspace: str | None = None,
+    folder: bool = False,
 ) -> OpenResult:
     """Make the container, the editor and the door ready (FR-003).
 
     *door* is ``unix`` (remote hosts) or ``tcp:PORT`` (the local host).
-    Starts only what is not running; a second call starts nothing."""
+    Starts only what is not running; a second call starts nothing.
+
+    The host opens the project's only ``*.code-workspace`` file by default;
+    *workspace* (relative to the project root) chooses one, *folder* forces
+    the folder. Either needs a host that advertises ``ide.workspace``."""
+    if workspace is not None and folder:
+        raise ValueError("give at most one of workspace and folder")
     words = ["open", "--project", project, "--door", door, "--json"]
     if not mint:
         words.append("--no-mint")
     if recreate:
         words.append("--recreate")
+    if workspace is not None or folder:
+        option = "--workspace" if workspace is not None else "--folder"
+        if not supports_workspace_choice(host):
+            raise PreconditionError(
+                f"{host.name}'s host tools are too old for {option} — "
+                f"run: {upgrade_command_for(host)}"
+            )
+        words += ["--workspace", workspace] if workspace is not None else ["--folder"]
     p = _run(host, words, timeout=OPEN_TIMEOUT_S)
     socket_path = p.get("door_socket")
     port = p.get("door_port")
@@ -295,6 +332,7 @@ def open_editor(
         raise OperationFailedError("the host returned an invalid door socket path")
     secret = p.get("secret")
     editors = p.get("editors")
+    names = p.get("workspaces")
     return OpenResult(
         host_id=validate_host_id(p.get("host_id")),
         label=validate_label(p.get("label")),
@@ -302,7 +340,25 @@ def open_editor(
         door_port=None if port is None else validate_door_port(port),
         editors=editors if isinstance(editors, int) and not isinstance(editors, bool) else 0,
         secret=None if secret is None else validate_secret(secret),
+        workspace=_editor_path(p.get("workspace"), "workspace"),
+        folder=_editor_path(p.get("folder"), "folder"),
+        workspaces=tuple(
+            n for n in (names if isinstance(names, list) else []) if isinstance(n, str) and n
+        ),
     )
+
+
+def _editor_path(value: object, what: str) -> str | None:
+    """An absolute editor path from the host's reply, or ``None``; raise on junk."""
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or any(ord(c) < 32 or ord(c) == 127 for c in value)
+    ):
+        raise OperationFailedError(f"the host returned an invalid {what} path")
+    return value
 
 
 def stop(host: KnownHost) -> tuple[int, bool]:

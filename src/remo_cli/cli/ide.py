@@ -4,7 +4,7 @@ Click wiring and the person-facing flow only; the host's work is
 ``providers/ide.py`` (``remo-host ide ...``) and the workstation's is
 ``core/ide.py`` (the forward, the address, the browser).
 
-    remo ide [HOST] [-p PROJECT] [--no-open] [--port N]
+    remo ide [HOST] [-p PROJECT] [--workspace FILE | --folder] [--no-open] [--port N]
     remo ide HOST --stop
     remo ide HOST --logout
 
@@ -25,6 +25,7 @@ from remo_cli.cli.inventory import complete_host_names, complete_project_names
 
 if TYPE_CHECKING:
     from remo_cli.models.host import KnownHost
+    from remo_cli.providers.ide import OpenResult
 
 
 def _ask(prompt: str, yes: bool) -> bool:
@@ -158,6 +159,22 @@ def _ask_recreate(host: KnownHost, project: str, terminals: int | None, yes: boo
     help="The project to open (default: pick from the host's enabled projects).",
 )
 @click.option(
+    "--workspace",
+    "workspace",
+    default=None,
+    metavar="FILE",
+    help="Open this .code-workspace file (relative to the project folder). Default: the "
+    "project's only *.code-workspace file at its root, if it has exactly one.",
+)
+@click.option(
+    "--folder",
+    "--no-workspace",
+    "folder",
+    is_flag=True,
+    default=False,
+    help="Open the project folder even when it has a workspace file.",
+)
+@click.option(
     "--no-open", is_flag=True, default=False, help="Do not open a browser, and mint no login link."
 )
 @click.option(
@@ -178,6 +195,8 @@ def _ask_recreate(host: KnownHost, project: str, terminals: int | None, yes: boo
 def ide(
     host: str | None,
     project: str | None,
+    workspace: str | None,
+    folder: bool,
     no_open: bool,
     port: int | None,
     yes: bool,
@@ -191,22 +210,45 @@ def ide(
     the foreground; Ctrl-C closes the forward only, the editor keeps running
     on the host until `remo ide HOST --stop`.
 
+    A project with exactly one *.code-workspace file at its root opens that
+    workspace (so folders it lists, such as sibling repositories mounted in
+    the dev container, show in the Explorer); --workspace FILE picks one,
+    --folder opens the folder.
+
     Examples:
 
       remo ide my-host -p my-app
+      remo ide my-host -p my-app --workspace unified.code-workspace
       remo ide my-host --stop
     """
+    from remo_cli.core import ide as workstation  # noqa: PLC0415
     from remo_cli.core.ssh import resolve_remo_host  # noqa: PLC0415
 
     if stop and logout:
         raise click.UsageError("--stop and --logout cannot be used together")
-    if (stop or logout) and (project or no_open or port is not None):
+    if (stop or logout) and (
+        project or no_open or port is not None or workspace is not None or folder
+    ):
         raise click.UsageError("--stop and --logout take only a host")
+    if workspace is not None and folder:
+        raise click.UsageError("--workspace and --folder cannot be used together")
+    if workspace is not None:
+        problem = workstation.workspace_choice_problem(workspace)
+        if problem:
+            raise click.BadParameter(f"{workspace!r}: {problem}", param_hint="--workspace")
     target = resolve_remo_host(host)
     if stop or logout:
         _stop_or_logout(target, stop=stop)
         return
-    _open(target, project, no_open=no_open, port=port, yes=yes)
+    _open(
+        target,
+        project,
+        no_open=no_open,
+        port=port,
+        yes=yes,
+        workspace=workspace,
+        folder=folder,
+    )
 
 
 def _stop_or_logout(host: KnownHost, *, stop: bool) -> None:
@@ -228,7 +270,14 @@ def _stop_or_logout(host: KnownHost, *, stop: bool) -> None:
 
 
 def _open(
-    host: KnownHost, project: str | None, *, no_open: bool, port: int | None, yes: bool
+    host: KnownHost,
+    project: str | None,
+    *,
+    no_open: bool,
+    port: int | None,
+    yes: bool,
+    workspace: str | None = None,
+    folder: bool = False,
 ) -> None:
     from remo_cli.cli.preconnect import pre_connect  # noqa: PLC0415
     from remo_cli.core import ide as workstation  # noqa: PLC0415
@@ -261,11 +310,26 @@ def _open(
     )
 
     try:
-        result = provider.open_editor(host, name, door=door, mint=not no_open, recreate=recreate)
+        result = provider.open_editor(
+            host,
+            name,
+            door=door,
+            mint=not no_open,
+            recreate=recreate,
+            workspace=workspace,
+            folder=folder,
+        )
     except provider.NeedsRecreate:
         result = provider.open_editor(
-            host, name, door=door, mint=not no_open, recreate=_ask_recreate(host, name, None, yes)
+            host,
+            name,
+            door=door,
+            mint=not no_open,
+            recreate=_ask_recreate(host, name, None, yes),
+            workspace=workspace,
+            folder=folder,
         )
+    _say_what_opens(host, name, result)
 
     if local:
         if result.door_port is None:
@@ -280,14 +344,15 @@ def _open(
             workstation.forward_argv(host, chosen, door_socket=result.door_socket), chosen
         )
 
-    address = workstation.origin(result.label, result.host_id, served)
+    root = workstation.origin(result.label, result.host_id, served)
+    address = workstation.editor_address(root, workspace=result.workspace, folder=result.folder)
     if forward is None:
-        _finish(address, result.secret, name, no_open=no_open, foreground=False)
+        _finish(address, root, result.secret, name, no_open=no_open, foreground=False)
         return
     with forward:
         forward.start()
         forward.wait_ready()
-        _finish(address, result.secret, name, no_open=no_open, foreground=True)
+        _finish(address, root, result.secret, name, no_open=no_open, foreground=True)
         try:
             forward.wait()
         except KeyboardInterrupt:
@@ -299,8 +364,33 @@ def _open(
         )
 
 
+def _say_what_opens(host: KnownHost, project: str, result: OpenResult) -> None:
+    """One line on stderr: the workspace file that opens, or the choice there is.
+
+    On stderr, as "Starting the editor": stdout's first line is the address."""
+    names = result.workspaces
+    if result.workspace:
+        click.echo(
+            f"Opening the workspace file {result.workspace} "
+            "(open the folder instead with --folder).",
+            err=True,
+        )
+    elif len(names) > 1 and not result.folder:
+        click.echo(
+            f"'{project}' has {len(names)} workspace files ({', '.join(names)}); opening the "
+            f"folder. Open one with: remo ide {host.name} -p {project} --workspace FILE",
+            err=True,
+        )
+
+
 def _finish(
-    address: str, secret: str | None, project: str, *, no_open: bool, foreground: bool
+    address: str,
+    root: str,
+    secret: str | None,
+    project: str,
+    *,
+    no_open: bool,
+    foreground: bool,
 ) -> None:
     from remo_cli.core import ide as workstation  # noqa: PLC0415
     from remo_cli.core.output import print_info, print_warning  # noqa: PLC0415
@@ -312,7 +402,7 @@ def _finish(
             "No login link was made (--no-open): the address opens the editor only in a browser "
             f"that already holds this project's cookie. Run `remo ide HOST -p {project}` without --no-open for a login link."
         )
-    elif not workstation.open_in_browser(workstation.login_url(address, secret)):
+    elif not workstation.open_in_browser(workstation.login_url(root, secret)):
         print_warning(
             "No browser could be opened. The login link is single-use and was not printed; "
             "run remo ide again from a machine with a browser."

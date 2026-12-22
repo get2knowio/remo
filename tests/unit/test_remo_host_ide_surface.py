@@ -23,7 +23,15 @@ from tests.unit.test_ansible_templates import (
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available in this sandbox")
 
-IDE_OPS = ("ide.list", "ide.status", "ide.enable", "ide.open", "ide.stop", "ide.logout")
+IDE_OPS = (
+    "ide.list",
+    "ide.status",
+    "ide.enable",
+    "ide.open",
+    "ide.stop",
+    "ide.logout",
+    "ide.workspace",
+)
 
 
 def _host(tmp_path: Path, *, with_ide_parts: bool, with_remo_ide: bool = True) -> Path:

@@ -298,3 +298,43 @@ def test_the_module_never_prints_or_logs() -> None:
     source = inspect.getsource(ide)
     for needle in ("print(", "logging", "logger", "click.echo", "sys.stdout", "sys.stderr"):
         assert needle not in source, needle
+
+
+# ------------------------------------------------------------------ the workspace file (2026-12-22)
+
+
+def test_editor_address_adds_codeservers_own_parameter_encoded_whole() -> None:
+    root = "http://p0123456789ab.h0123456789.localhost:4000"
+    assert ide.editor_address(root) == root
+    assert (
+        ide.editor_address(root, workspace="/workspaces/a b/u&x.code-workspace")
+        == root + "/?workspace=/workspaces/a%20b/u%26x.code-workspace"
+    )
+    assert ide.editor_address(root, folder="/workspaces/app") == root + "/?folder=/workspaces/app"
+
+
+@pytest.mark.parametrize(
+    "value", ["u.code-workspace", "ws/deep.code-workspace", "a b.code-workspace"]
+)
+def test_a_relative_workspace_path_inside_the_project_is_accepted(value: str) -> None:
+    assert ide.workspace_choice_problem(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "needle"),
+    [
+        ("u.json", ".code-workspace"),
+        ("/etc/u.code-workspace", "relative"),
+        ("~/u.code-workspace", "relative"),
+        ("../u.code-workspace", "inside"),
+        ("ws/../u.code-workspace", "inside"),
+        ("./u.code-workspace", "inside"),
+        ("ws//u.code-workspace", "inside"),
+        ("a\nb.code-workspace", "plain"),
+    ],
+)
+def test_a_workspace_path_that_escapes_or_is_not_a_workspace_is_refused(
+    value: str, needle: str
+) -> None:
+    assert needle in (ide.workspace_choice_problem(value) or "")
+
