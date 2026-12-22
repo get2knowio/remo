@@ -518,7 +518,26 @@ def test_every_tmux_call_names_remo_socket_and_config(term: Term) -> None:
     calls = [c for c in log.read_text().splitlines() if not c.startswith("-V")]
     assert calls
     for call in calls:
-        assert call.startswith(f"-S {term.sock()} -f {term.tools}/tmux.conf "), call
+        assert call.startswith(f"-u -S {term.sock()} -f {term.tools}/tmux.conf "), call
+
+
+def test_a_viewer_without_a_utf8_locale_still_gets_utf8(term: Term) -> None:
+    """A runtime's exec into a Dev Container passes no LANG or LC_*.
+
+    tmux then assumes the terminal cannot show UTF-8 and draws every
+    non-ASCII character as "_" unless it is run with -u (seen on a Mac:
+    Claude Code's markers all came out as "_").
+    """
+    for name in ("LANG", "LC_ALL", "LC_CTYPE"):
+        term.env.pop(name, None)
+    viewer = term.viewer("view", "--exec", "printf '\\342\\217\\272 utf8-ok\\n'; sleep 30")
+    try:
+        wait_for(lambda: b"utf8-ok" in bytes(viewer.output), what="the terminal's output")
+        out = bytes(viewer.output)
+        assert "\u23fa utf8-ok".encode() in out, out[-400:]
+        assert b"_ utf8-ok" not in out
+    finally:
+        viewer.close()
 
 
 # ------------------------------------------------- terminals, views, groups

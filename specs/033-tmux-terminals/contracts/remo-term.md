@@ -67,8 +67,10 @@ folder unsafe (wrong owner or mode).
 - Socket and record paths as `Session.socket` / `Session.tmux_record`
   ([data-model.md](../data-model.md)). Folder created 0700; refused (exit 6)
   when it exists with another owner or group/other permissions.
-- Every tmux call is `"$tmux" -S "$sock" -f "$tools/tmux.conf" …`; never the
-  default socket, never `~/.tmux.conf`.
+- Every tmux call is `"$tmux" -u -S "$sock" -f "$tools/tmux.conf" …`; never the
+  default socket, never `~/.tmux.conf`. *(Amended 2026-12-22: `-u` added. A
+  runtime's exec into a Dev Container passes no locale, and without `-u` tmux
+  then draws every non-ASCII character as `_`; found on a Mac with 5.0.0rc7.)*
 - Viewers run with `exec`, so a dropped input ends the viewer (FR-026; tmux
   clients exit on EOF/HUP, **Inferred**, validation item 7).
 - The host side treats stdout as untrusted: only `list` and `count` output
