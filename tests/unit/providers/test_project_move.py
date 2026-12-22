@@ -195,59 +195,6 @@ def test_move_to_a_given_path(world: World) -> None:
     assert (Path(result.path) / "notes.txt").exists()
 
 
-def test_a_path_under_this_machines_home_is_warned_about(
-    world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """#369: `--path ~/x` unquoted reaches remo as this machine's home folder.
-    It may be meant, so the move goes ahead, with a warning naming the quote."""
-    local_home = tmp_path / "local-home"
-    monkeypatch.setenv("HOME", str(local_home))
-    world["laptop"].make_repo()
-    result = world.move(path=f"{local_home}/code/app")
-    assert result.path == f"{local_home}/code/app"
-    warnings = [p for p in world.progress if p.startswith("Warning: --path")]
-    assert warnings == [
-        f"Warning: --path {local_home}/code/app is under this machine's home folder ({local_home}). "
-        "If you meant the home folder on box, your shell expanded ~ before remo saw it: quote it, "
-        "as in --path '~/code/app'."
-    ]
-
-
-def test_a_quoted_or_unrelated_path_is_not_warned_about(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "local-home"))
-    world["laptop"].make_repo()
-    world.move(path="~/code/app")
-    assert not [p for p in world.progress if p.startswith("Warning: --path")]
-    assert project_move.local_home_path_warning(str(tmp_path / "local-homework" / "x"), "box") is None
-    assert project_move.local_home_path_warning("/srv/app", "box") is None
-
-
-def test_a_path_on_the_local_host_is_not_warned_about(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Moving to this machine, the shell's ~ is the right one."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    seen: list[str] = []
-    local = KnownHost(type="local", name="local", host="localhost", user="u")
-    monkeypatch.setattr(project_move, "resolve_host", lambda name: local)
-
-    class Stop(Exception):
-        pass
-
-    def stop(*_a: Any, **_k: Any) -> None:
-        raise Stop
-
-    monkeypatch.setattr(project_move._Host, "require", stop)
-    with pytest.raises(Stop):
-        move_project(
-            MoveOptions(name="app", to="local", path=f"{tmp_path}/x"),
-            confirm=lambda _p: True,
-            progress=seen.append,
-            prefix_for=lambda _h: [],
-            registered=lambda: [],
-            repoint=lambda *_a: 0,
-        )
-    assert not [p for p in seen if p.startswith("Warning: --path")]
-
-
 def test_delete_source_asks_and_keeps_no_backup(world: World) -> None:
     world["laptop"].make_repo()
     result = world.move(delete_source=True)
@@ -528,35 +475,6 @@ def test_a_failed_retire_keeps_both_then_a_rerun_finishes(world: World, monkeypa
     assert any("comparing them" in p for p in world.progress)
     _assert_moved(world)
     assert result.backup and Path(result.backup).is_dir()
-    assert world.repointed == [("laptop", "app", "box")]
-
-
-def test_a_retire_that_fails_after_the_rename_does_not_claim_both_hosts(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#369: when retire fails only because the moved-aside folder would not go
-    (the checkout already left its path), the project is not "on both hosts";
-    the message says it was retired, and a rerun finishes."""
-    world["laptop"].make_repo()
-    real = project_move._Host.call
-    failed = [False]
-
-    def call(self: Any, words: list[str], *, timeout: float | None) -> dict[str, Any]:
-        answer = real(self, words, timeout=timeout)
-        if tuple(words[:2]) == ("move", "retire") and not failed[0]:
-            failed[0] = True
-            raise OperationFailedError(f"{self.name}: .remo-delete.app could not be deleted completely")
-        return answer
-
-    monkeypatch.setattr(project_move._Host, "call", call)
-    with pytest.raises(MoveInterruptedError, match="laptop's copy was retired") as e:
-        world.move()
-    assert "AND still on" not in str(e.value)
-    assert e.value.stage == "retired"
-    assert world.repointed == []
-    result = world.move()  # the same command again
-    assert result.outcome == "already-moved"
-    _assert_moved(world)
     assert world.repointed == [("laptop", "app", "box")]
 
 

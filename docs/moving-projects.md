@@ -137,16 +137,6 @@ approvals; revoke the old path there by hand if you approved it
   network carries the data twice.
 - Copying the same project again restarts from the beginning; an interrupted
   copy is not resumed part-way.
-- Extended attributes (macOS `com.apple.*`, Linux `user.*`) are not copied; file
-  contents, executable bits and symlinks are.
-- A host whose filesystem ignores case or Unicode normalisation (a Mac's default)
-  cannot hold two names that differ only that way, such as `Readme.md` and
-  `README.md`. Moving such a project there fails verification ("the copy has N
-  files, the source M"), nothing is retired, and the source stays as it was;
-  rename one of the files first.
-- `--path` names a folder on the destination. Quote a `~` (`--path '~/code/app'`)
-  so the destination's home folder is meant: unquoted, your shell replaces it with
-  this machine's home folder first, and remo warns when a path looks like that.
 - The browser editor's per-project data stays behind (and is removed from the
   source). In a Git checkout its `.remo-ide` marker is a file Git ignores, so
   without `--include-ignored` the project arrives not enabled for the editor;
