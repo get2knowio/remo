@@ -50,7 +50,10 @@ when it starts with `//` (never a host). The decision, in order:
 | — | otherwise | 200 with `X-Remo-Label: <label>` |
 
 A good login answers 302 `Location: /`, `Set-Cookie: <cookie>`,
-`Cache-Control: no-store`. Every response at 400 or above is logged to
+`Cache-Control: no-store`. *(Amended 2026-12-22.)* A secret minted with a
+target answers `Location: /?workspace=<path>` or `/?folder=<path>` instead
+(code-server's own parameters), the path the host gave at mint time,
+percent-encoded whole; nothing in the login request can change it. Every response at 400 or above is logged to
 `refused.log` (time, status, method, path without query, reason).
 
 ## Helper: `ctl.sock`
@@ -60,7 +63,7 @@ One JSON object per line in, one per line out.
 | Request | Reply |
 | --- | --- |
 | `{"op": "ping"}` | `{"ok": true, "host_id": "h…"}` |
-| `{"op": "mint", "label": "p…"}` | `{"ok": true, "label", "host_id", "secret"}`; `{"ok": false, "error"}` when the label is not registered |
+| `{"op": "mint", "label": "p…"}`, optionally with `"open": {"kind": "workspace" \| "folder", "path": "/abs"}` | `{"ok": true, "label", "host_id", "secret", "location"}`; `{"ok": false, "error"}` when the label is not registered or the target is not an absolute path without control characters (at most 4096 characters; a workspace ends `.code-workspace`) |
 | `{"op": "logout"}` | `{"ok": true}`; every cookie and pending secret is invalid from now on |
 | anything else | `{"ok": false, "error": "unknown operation" \| "bad request"}` |
 
@@ -70,7 +73,8 @@ One JSON object per line in, one per line out.
     remo-ide-door --state DIR register --project NAME --dir ABS_PATH   # prints the label
     remo-ide-door --state DIR unregister --project NAME
     remo-ide-door --state DIR adopt --project NAME --socket PATH
-    remo-ide-door --state DIR mint --project NAME     # prints the ctl reply (with the secret)
+    remo-ide-door --state DIR mint --project NAME [--workspace PATH | --folder PATH]
+                                                      # prints the ctl reply (with the secret)
     remo-ide-door --state DIR logout | ping | host-id
 
 `auth.sock` answers 404 to `/_remo/auth` without `X-Forwarded-Uri`.

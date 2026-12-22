@@ -559,6 +559,10 @@ behind a small login door, and the only way in is an SSH port forward that
 touch ~/projects/my-app/.remo-ide   # enable it for this project (once; remo ide offers to do it)
 remo ide my-env -p my-app           # open it in your browser; Ctrl-C closes the forward
 remo ide my-env -p my-app --no-open # print the address; mint no login
+remo ide my-env -p my-app --workspace unified.code-workspace  # open this workspace file
+remo ide my-env -p my-app --folder  # open the folder even if it has a workspace file
+remo ide my-env -p my-app --browser "Google Chrome"  # not the default browser
+remo ide my-env -p my-app --print-link  # print the login link to paste elsewhere
 remo ide my-env --logout            # invalidate every editor login on the host
 remo ide my-env --stop              # stop every editor and the front door on the host
 ```
@@ -574,6 +578,27 @@ remo ide my-env --stop              # stop every editor and the front door on th
 - **The address** is `http://<project>.<host id>.localhost:<port>/`; the login
   link remo opens contains a single-use secret that is never printed, logged or
   written to disk. A second browser needs a second `remo ide`.
+- **Workspace files**: when the project folder (as the Dev Container sees it)
+  has exactly one `*.code-workspace` file at its root, the editor opens that
+  workspace, so every folder it lists shows in the Explorer, such as sibling
+  repositories the Dev Container mounts beside the project. With several,
+  `remo ide` opens the folder and names them; pick one with
+  `--workspace FILE` (relative to the project folder; it must stay inside
+  it), or force the folder with `--folder`. The login link sends the browser
+  there; the printed address does the same for a browser already logged in.
+- **Another browser**: `--browser NAME` (or `REMO_BROWSER=NAME`; the flag
+  wins) opens the login link in that browser instead of the default one. On
+  macOS NAME is the application's name (`"Google Chrome"`, `Firefox`,
+  `Safari`): remo starts it with `open -a` and hands it the link on stdin, so
+  the link is never on a command line. Elsewhere NAME is a name Python's
+  `webbrowser` knows (`firefox`, `chrome`, `chromium`) or a command line with
+  `%s`; that browser's command line carries the link, as the default
+  browser's always has. An unknown browser is an error, never a fallback to
+  the default. `--print-link` prints the login link (after the address)
+  instead of opening any browser, so you can paste it into one: whoever opens
+  it first is logged in, it works once, and it expires two minutes after it
+  was made. It is only printed when you ask, and cannot be combined with
+  `--no-open` or `--browser`.
 - **Terminals**: the editor's terminal panel shows the project's own tmux
   terminals (the same ones `remo shell` attaches), and "+" makes a new one. For
   a terminal-only layout hide the side bars and maximise the panel with the
@@ -883,6 +908,9 @@ remo resume --forget-all            # Delete all records and rotate the tab secr
 # Browser editor (code-server in the project's Dev Container)
 remo ide my-env -p my-app           # Open it in a browser through an SSH forward
 remo ide my-env -p my-app --no-open # Print the address only
+remo ide my-env -p my-app --workspace FILE  # Open this .code-workspace file
+remo ide my-env -p my-app --browser NAME    # Open the login link in another browser
+remo ide my-env -p my-app --print-link      # Print the login link to paste
 remo ide my-env --logout            # Invalidate every editor login
 remo ide my-env --stop              # Stop the editors and the front door
 remo home                           # Browser launcher for every host's projects (loopback only)

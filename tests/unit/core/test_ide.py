@@ -4,6 +4,7 @@ forward, its readiness probe and refusal detection, and the browser."""
 from __future__ import annotations
 
 import socket
+import subprocess
 import sys
 import threading
 import webbrowser
@@ -298,3 +299,145 @@ def test_the_module_never_prints_or_logs() -> None:
     source = inspect.getsource(ide)
     for needle in ("print(", "logging", "logger", "click.echo", "sys.stdout", "sys.stderr"):
         assert needle not in source, needle
+
+
+# ------------------------------------------------------------------ the workspace file (2026-12-22)
+
+
+def test_editor_address_adds_codeservers_own_parameter_encoded_whole() -> None:
+    root = "http://p0123456789ab.h0123456789.localhost:4000"
+    assert ide.editor_address(root) == root
+    assert (
+        ide.editor_address(root, workspace="/workspaces/a b/u&x.code-workspace")
+        == root + "/?workspace=/workspaces/a%20b/u%26x.code-workspace"
+    )
+    assert ide.editor_address(root, folder="/workspaces/app") == root + "/?folder=/workspaces/app"
+
+
+@pytest.mark.parametrize(
+    "value", ["u.code-workspace", "ws/deep.code-workspace", "a b.code-workspace"]
+)
+def test_a_relative_workspace_path_inside_the_project_is_accepted(value: str) -> None:
+    assert ide.workspace_choice_problem(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "needle"),
+    [
+        ("u.json", ".code-workspace"),
+        ("/etc/u.code-workspace", "relative"),
+        ("~/u.code-workspace", "relative"),
+        ("../u.code-workspace", "inside"),
+        ("ws/../u.code-workspace", "inside"),
+        ("./u.code-workspace", "inside"),
+        ("ws//u.code-workspace", "inside"),
+        ("a\nb.code-workspace", "plain"),
+    ],
+)
+def test_a_workspace_path_that_escapes_or_is_not_a_workspace_is_refused(
+    value: str, needle: str
+) -> None:
+    assert needle in (ide.workspace_choice_problem(value) or "")
+
+
+# ------------------------------------------------------------------ --browser (2026-12-22)
+
+URL = "http://p0123456789ab.h0123456789.localhost:4000/_remo/login?s=" + "Q" * 30
+
+
+class _Run:
+    def __init__(self, *codes: int) -> None:
+        self.codes = list(codes)
+        self.calls: list[tuple[list[str], dict]] = []
+
+    def __call__(self, argv, **kw):  # noqa: ANN001, ANN003, ANN204
+        self.calls.append((argv, kw))
+        return subprocess.CompletedProcess(argv, self.codes.pop(0))
+
+
+def test_on_macos_the_named_application_gets_the_link_off_the_command_line() -> None:
+    run = _Run(0, 0)
+    ide.open_in_named_browser(URL, "Google Chrome", platform="darwin", run=run)
+    (first, _), (second, kw) = run.calls
+    assert first == ["open", "-a", "Google Chrome"]
+    assert second == ["osascript", "-"]
+    script = kw["input"].decode()
+    assert 'tell application "Google Chrome" to open location "' + URL + '"' in script
+    for argv, _ in run.calls:
+        assert not any("Q" * 30 in a for a in argv)  # never on a command line
+
+
+def test_on_macos_an_application_name_is_quoted_for_applescript() -> None:
+    run = _Run(0, 0)
+    ide.open_in_named_browser(URL, 'Odd "Name\\', platform="darwin", run=run)
+    assert 'application "Odd \\"Name\\\\" to' in run.calls[1][1]["input"].decode()
+
+
+def test_on_macos_an_unknown_application_fails_naming_what_was_tried_and_opens_nothing() -> None:
+    run = _Run(1)
+    with pytest.raises(PreconditionError) as exc:
+        ide.open_in_named_browser(URL, "Netscape", platform="darwin", run=run)
+    assert "open -a 'Netscape'" in str(exc.value) and "Q" * 30 not in str(exc.value)
+    assert len(run.calls) == 1  # no osascript, no default browser
+
+
+def test_on_macos_a_browser_that_refuses_the_link_is_an_error() -> None:
+    with pytest.raises(PreconditionError, match="did not accept"):
+        ide.open_in_named_browser(URL, "Safari", platform="darwin", run=_Run(0, 1))
+
+
+def test_on_macos_open_missing_is_an_error_without_the_link() -> None:
+    def _missing(argv, **kw):  # noqa: ANN001, ANN003, ANN202
+        raise FileNotFoundError("open")
+
+    with pytest.raises(PreconditionError, match="Could not start") as exc:
+        ide.open_in_named_browser(URL, "Safari", platform="darwin", run=_missing)
+    assert "Q" * 30 not in str(exc.value)
+
+
+def test_elsewhere_the_named_browser_comes_from_webbrowser() -> None:
+    opened: list[str] = []
+    asked: list[str] = []
+
+    class _Browser:
+        def open(self, url: str) -> bool:
+            opened.append(url)
+            return True
+
+    def _get(name: str):  # noqa: ANN202
+        asked.append(name)
+        return _Browser()
+
+    ide.open_in_named_browser(URL, "firefox", platform="linux", get=_get)
+    assert asked == ["firefox"] and opened == [URL]
+
+
+def test_elsewhere_an_unknown_browser_fails_and_never_falls_back() -> None:
+    def _get(name: str):  # noqa: ANN202
+        raise webbrowser.Error("could not locate runnable browser")
+
+    with pytest.raises(PreconditionError) as exc:
+        ide.open_in_named_browser(URL, "netscape", platform="linux", get=_get)
+    assert "netscape" in str(exc.value) and "tried" in str(exc.value)
+    assert "Q" * 30 not in str(exc.value)
+
+
+def test_elsewhere_a_browser_that_does_not_open_is_an_error() -> None:
+    class _Browser:
+        def open(self, url: str) -> bool:
+            return False
+
+    with pytest.raises(PreconditionError, match="did not open"):
+        ide.open_in_named_browser(URL, "firefox", platform="linux", get=lambda n: _Browser())
+
+
+def test_a_blank_browser_name_is_refused() -> None:
+    with pytest.raises(PreconditionError, match="needs a browser name"):
+        ide.open_in_named_browser(URL, "  ", platform="linux", get=lambda n: None)
+
+
+def test_the_link_lifetime_is_the_doors() -> None:
+    from tests.unit.ide_host_harness import IDE_FILES
+
+    text = (IDE_FILES / "remo_ide_door.py").read_text()
+    assert f"LOGIN_TTL_SECONDS = {ide.LOGIN_LINK_TTL_S}\n" in text

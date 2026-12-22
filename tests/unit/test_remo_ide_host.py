@@ -539,6 +539,155 @@ def test_open_a_container_project_creates_it_with_the_four_mounts(host: IdeHost)
     assert (host.ide_state / "door" / "upstream" / f"{label}.sock").is_socket()
 
 
+# ------------------------------------------------------------------ open: the workspace file
+
+
+def _login_location(host: IdeHost, payload: dict) -> str:
+    """Redeem the payload's login link at the real door; where it sends the browser."""
+    import http.client
+
+    class _Unix(http.client.HTTPConnection):
+        def connect(self) -> None:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(10)
+            s.connect(str(host.ide_state / "door" / "auth.sock"))
+            self.sock = s
+
+    conn = _Unix("door")
+    conn.request(
+        "GET",
+        f"/_remo/login?s={payload['secret']}",
+        headers={"Host": f"{payload['label']}.{payload['host_id']}.localhost:7777"},
+    )
+    resp = conn.getresponse()
+    resp.read()
+    conn.close()
+    assert resp.status == 302
+    return resp.getheader("Location") or ""
+
+
+def test_one_workspace_file_in_the_container_is_what_the_login_link_opens(
+    host: IdeHost,
+) -> None:
+    path = host.project("alpha", devcontainer=True)
+    (path / "unified.code-workspace").write_text("{}")
+    payload = host.json(host.open("alpha"))
+    # The container's own path (the fake container sees the project at /workspaces/alpha).
+    assert payload["workspace"] == "/workspaces/alpha/unified.code-workspace"
+    assert payload["workspaces"] == ["unified.code-workspace"]
+    assert payload["folder"] is None
+    assert _login_location(host, payload) == "/?workspace=/workspaces/alpha/unified.code-workspace"
+    # Looked for inside the container, with the fixed script.
+    assert any(c.startswith("deacon exec") and c.endswith(" pwd") for c in host.calls())
+
+
+def test_no_workspace_file_leaves_the_link_opening_what_it_did(host: IdeHost) -> None:
+    host.project("alpha", devcontainer=True)
+    payload = host.json(host.open("alpha"))
+    assert payload["workspace"] is None and payload["folder"] is None
+    assert payload["workspaces"] == []
+    assert _login_location(host, payload) == "/"
+
+
+def test_several_workspace_files_are_listed_and_none_is_chosen(host: IdeHost) -> None:
+    path = host.project("alpha", devcontainer=True)
+    for name in ("b.code-workspace", "a.code-workspace"):
+        (path / name).write_text("{}")
+    (path / "sub").mkdir()
+    (path / "sub" / "deep.code-workspace").write_text("{}")  # only the root counts
+    payload = host.json(host.open("alpha"))
+    assert payload["workspace"] is None
+    assert sorted(payload["workspaces"]) == ["a.code-workspace", "b.code-workspace"]
+    assert _login_location(host, payload) == "/"
+
+
+def test_a_linked_or_non_file_workspace_is_not_listed(host: IdeHost, tmp_path: Path) -> None:
+    path = host.project("alpha", devcontainer=True)
+    (tmp_path / "elsewhere.code-workspace").write_text("{}")
+    (path / "linked.code-workspace").symlink_to(tmp_path / "elsewhere.code-workspace")
+    (path / "dir.code-workspace").mkdir()
+    payload = host.json(host.open("alpha"))
+    assert payload["workspaces"] == [] and payload["workspace"] is None
+
+
+def test_workspace_chooses_one_of_several(host: IdeHost) -> None:
+    path = host.project("alpha", devcontainer=True)
+    for name in ("a.code-workspace", "b.code-workspace"):
+        (path / name).write_text("{}")
+    (path / "ws").mkdir()
+    (path / "ws" / "deep.code-workspace").write_text("{}")
+    payload = host.json(host.open("alpha", "--workspace", "b.code-workspace"))
+    assert payload["workspace"] == "/workspaces/alpha/b.code-workspace"
+    assert _login_location(host, payload) == "/?workspace=/workspaces/alpha/b.code-workspace"
+    deep = host.json(host.open("alpha", "--workspace", "ws/deep.code-workspace"))
+    assert deep["workspace"] == "/workspaces/alpha/ws/deep.code-workspace"
+
+
+def test_folder_forces_the_project_folder(host: IdeHost) -> None:
+    path = host.project("alpha", devcontainer=True)
+    (path / "unified.code-workspace").write_text("{}")
+    payload = host.json(host.open("alpha", "--folder"))
+    assert payload["folder"] == "/workspaces/alpha" and payload["workspace"] is None
+    assert payload["workspaces"] == ["unified.code-workspace"]
+    assert _login_location(host, payload) == "/?folder=/workspaces/alpha"
+
+
+def test_a_plain_project_finds_its_workspace_file_in_the_project_folder(host: IdeHost) -> None:
+    path = host.project("alpha")
+    (path / "unified.code-workspace").write_text("{}")
+    payload = host.json(host.open("alpha"))
+    assert payload["workspace"] == f"{path}/unified.code-workspace"
+    assert _count(host, "deacon") == 0
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "../other/x.code-workspace",
+        "/etc/x.code-workspace",
+        "ws/../x.code-workspace",
+        "./x.code-workspace",
+        "ws//x.code-workspace",
+        "x.json",
+        "x.code-workspace/",
+    ],
+)
+def test_a_workspace_value_outside_the_project_or_not_a_workspace_is_usage(
+    host: IdeHost, value: str
+) -> None:
+    host.project("alpha", devcontainer=True)
+    r = host.open("alpha", "--workspace", value)
+    assert r.returncode == 2, r.stderr
+    assert "--workspace" in r.stderr and r.stdout == ""
+    assert _count(host, "deacon") == 0  # refused before anything starts
+
+
+def test_a_missing_linked_or_escaping_workspace_is_exit_18(host: IdeHost, tmp_path: Path) -> None:
+    path = host.project("alpha", devcontainer=True)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "x.code-workspace").write_text("{}")
+    (path / "linked.code-workspace").symlink_to(tmp_path / "out" / "x.code-workspace")
+    (path / "escape").symlink_to(tmp_path / "out")
+    for value in ("missing.code-workspace", "linked.code-workspace", "escape/x.code-workspace"):
+        r = host.open("alpha", "--workspace", value)
+        assert r.returncode == 18, (value, r.stderr)
+        assert value in r.stderr and r.stdout == ""
+
+
+def test_workspace_and_folder_together_are_usage(host: IdeHost) -> None:
+    host.project("alpha")
+    r = host.open("alpha", "--workspace", "x.code-workspace", "--folder")
+    assert r.returncode == 2 and "cannot be used together" in r.stderr
+
+
+def test_no_mint_still_reports_the_workspace(host: IdeHost) -> None:
+    path = host.project("alpha", devcontainer=True)
+    (path / "unified.code-workspace").write_text("{}")
+    payload = host.json(host.open("alpha", "--no-mint"))
+    assert payload["secret"] is None
+    assert payload["workspace"] == "/workspaces/alpha/unified.code-workspace"
+
+
 def test_open_never_creates_a_terminal(host: IdeHost) -> None:
     host.project("alpha", devcontainer=True)
     host.json(host.open("alpha"))
@@ -934,7 +1083,7 @@ def test_the_launcher_runs_workspace_content_only_through_remo_prepare_runtime()
 
 def test_the_in_container_scripts_are_fixed_and_take_values_as_arguments() -> None:
     code = _code()
-    for name in ("IMAGE_CHECK", "EDITOR_RUN", "EDITOR_KILL", "RELAY", "TERM_DIR"):
+    for name in ("IMAGE_CHECK", "EDITOR_RUN", "EDITOR_KILL", "RELAY", "TERM_DIR", "WS_FIND"):
         m = re.search(rf"^{name}='(.*?)'$", code, re.S | re.M)
         assert m, name
         assert (

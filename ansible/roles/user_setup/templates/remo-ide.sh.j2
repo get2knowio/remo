@@ -9,7 +9,8 @@
 #   remo-ide list --json
 #   remo-ide status --project NAME --json
 #   remo-ide enable --project NAME --json
-#   remo-ide open --project NAME [--door unix|tcp:PORT] [--no-mint] [--recreate] --json
+#   remo-ide open --project NAME [--door unix|tcp:PORT] [--no-mint] [--recreate]
+#                 [--workspace FILE | --folder] --json
 #   remo-ide stop --json
 #   remo-ide logout --json
 #   remo-ide forget --project NAME          (internal: `projects delete`, `move retire`)
@@ -22,6 +23,7 @@
 #   11 the runtime cannot mount read-only 15 the container must be recreated
 #   12 the image cannot run the editor    16 the door runs in another mode
 #   13 the container user is not the remo user's uid   17 no container engine
+#   18 the --workspace file is not a workspace file in the project
 #
 # What it does and never does (FR-018, FR-019, FR-024): it never gives a
 # container the engine's socket or a multiplexer's, it runs the container
@@ -499,6 +501,30 @@ container_exec() {
     "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$OPEN_DIR" sh -c "$script" remo-ide "$@"
 }
 
+# The project's workspace files, listed or checked where the editor reads them
+# (the container's view, or the project folder for an editor on the host):
+# with no argument, the regular *.code-workspace files at the folder's root,
+# one per line; with $1, that relative path if it is a regular file (not a
+# link) whose folder is inside the root, else exit 7.
+WS_FIND='
+nl="
+"
+if [ -n "$1" ]; then
+  p=$1
+  [ -f "$p" ] && [ ! -L "$p" ] || exit 7
+  case "$p" in */*) dir=${p%/*} ;; *) dir=. ;; esac
+  root=$(pwd -P) || exit 7
+  dir=$(cd "$dir" 2>/dev/null && pwd -P) || exit 7
+  case "$dir/" in "$root"/*) ;; *) exit 7 ;; esac
+  printf "%s\n" "$p"
+  exit 0
+fi
+for f in *.code-workspace; do
+  case "$f" in *"$nl"*) continue ;; esac
+  [ -f "$f" ] && [ ! -L "$f" ] && printf "%s\n" "$f"
+done
+exit 0'
+
 OPEN_NAME=""
 OPEN_DIR=""
 OPEN_LABEL=""
@@ -607,10 +633,12 @@ check_image() {
 }
 
 cmd_open() {
-    local name="" json=false door=unix mint=true recreate=false
+    local name="" json=false door=unix mint=true recreate=false want_ws="" want_folder=false
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --project) need_value open --project "${2:-}"; name="$2"; shift 2 ;;
+            --workspace) need_value open --workspace "${2:-}"; want_ws="$2"; shift 2 ;;
+            --folder) want_folder=true; shift ;;
             --door) need_value open --door "${2:-}"; door="$2"; shift 2 ;;
             --no-mint) mint=false; shift ;;
             --recreate) recreate=true; shift ;;
@@ -620,6 +648,9 @@ cmd_open() {
     done
     $json || fail 2 "ide open: --json is required"
     [[ -n "$name" ]] || fail 2 "ide open: --project NAME is required"
+    [[ -z "$want_ws" ]] || ! $want_folder || fail 2 "ide open: --workspace and --folder cannot be used together"
+    [[ -z "$want_ws" ]] || workspace_name_ok "$want_ws" ||
+        fail 2 "ide open: --workspace must be a relative path inside the project ending .code-workspace: $want_ws"
     case "$door" in
         unix) DOOR_MODE=unix ;;
         tcp:*) DOOR_MODE=tcp; DOOR_PORT="${door#tcp:}"; [[ "$DOOR_PORT" =~ ^[1-9][0-9]{3,4}$ ]] || fail 2 "ide open: --door tcp:PORT needs a port number" ;;
@@ -688,19 +719,107 @@ cmd_open() {
     fi
     ide_unlock 9
 
+    choose_open_target "$want_ws" "$want_folder"
+
     local host_id secret="" reply
     host_id="$(door_cmd host-id 2>/dev/null)" || fail 5 "the door has no host id"
     if $mint; then
-        reply="$(door_cmd mint --project "$name" 2>/dev/null)" || fail 5 "the door could not issue a login link (see $LOG_DIR/door.log)"
+        local open_args=()
+        [[ -n "$OPEN_KIND" ]] && open_args=("--$OPEN_KIND" "$OPEN_PATH")
+        reply="$(door_cmd mint --project "$name" "${open_args[@]}" 2>/dev/null)" || fail 5 "the door could not issue a login link (see $LOG_DIR/door.log)"
         secret="$(printf '%s' "$reply" | sed -n 's/.*"secret": "\([A-Za-z0-9_-]*\)".*/\1/p')"
         [[ -n "$secret" ]] || fail 5 "the door's reply held no login secret"
+        if [[ -n "$OPEN_KIND" && "$reply" != *'"location": '* ]]; then
+            printf 'remo-ide: the running door predates opening a %s from the login link; the editor opens what it opened last (remo ide HOST --stop restarts the door)\n' "$OPEN_KIND" >&2
+        fi
     fi
     local socket_json=null port_json=null secret_json=null
     [[ "$DOOR_MODE" == unix ]] && socket_json="\"$(remo_json_escape "$DOOR_DIR/door.sock")\""
     [[ "$DOOR_MODE" == tcp ]] && port_json="$DOOR_PORT"
     [[ -n "$secret" ]] && secret_json="\"$secret\""
-    printf '{"protocol_version":%d,"host_id":"%s","label":"%s","door_socket":%s,"door_port":%s,"editors":%d,"secret":%s}\n' \
-        "$PROTOCOL_VERSION" "$(remo_json_escape "$host_id")" "$OPEN_LABEL" "$socket_json" "$port_json" "$(count_editors)" "$secret_json"
+    local folder_json=null workspace_json=null
+    [[ "$OPEN_KIND" == folder ]] && folder_json="\"$(remo_json_escape "$OPEN_PATH")\""
+    [[ "$OPEN_KIND" == workspace ]] && workspace_json="\"$(remo_json_escape "$OPEN_PATH")\""
+    printf '{"protocol_version":%d,"host_id":"%s","label":"%s","door_socket":%s,"door_port":%s,"editors":%d,"secret":%s,"folder":%s,"workspace":%s,"workspaces":%s}\n' \
+        "$PROTOCOL_VERSION" "$(remo_json_escape "$host_id")" "$OPEN_LABEL" "$socket_json" "$port_json" "$(count_editors)" "$secret_json" \
+        "$folder_json" "$workspace_json" "$OPEN_WS_JSON"
+}
+
+# A --workspace value: relative, no "." or ".." part, no control character,
+# ending .code-workspace (the container check then refuses links and escapes).
+workspace_name_ok() {
+    local rel="$1" part
+    [[ "$rel" == *.code-workspace && "$rel" != /* && "$rel" != *[[:cntrl:]]* && -z "${rel:1024}" ]] || return 1
+    [[ "$rel" != */ ]] || return 1
+    local parts=()
+    IFS=/ read -r -a parts <<<"$rel"
+    for part in "${parts[@]}"; do
+        [[ -n "$part" && "$part" != . && "$part" != .. ]] || return 1
+    done
+}
+
+# Run WS_FIND where the editor reads the project: in the container, or in the
+# project folder for an editor on the host.
+ws_find() {
+    if $OPEN_DC; then
+        container_exec "$WS_FIND" "$@"
+    else
+        (cd "$OPEN_DIR" && sh -c "$WS_FIND" remo-ide "$@")
+    fi
+}
+
+# The editor's view of the project folder: the container's workspace folder,
+# or the project folder itself.
+editor_root() {
+    local root
+    if $OPEN_DC; then
+        remo_prepare_runtime "$DEVCONTAINER_BIN" "$OPEN_DIR" 2>/dev/null || return 1
+        root="$("${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$OPEN_DIR" pwd 2>/dev/null)" || return 1
+    else
+        root="$OPEN_DIR"
+    fi
+    [[ "$root" == /* && "$root" != *[[:cntrl:]]* ]] || return 1
+    printf '%s' "${root%/}"
+}
+
+# What the login link opens: OPEN_KIND (folder, workspace or empty: whatever
+# the editor opens by itself, as before) and OPEN_PATH, the editor's own path;
+# OPEN_WS_JSON lists the workspace files at the root. $1 is --workspace's
+# value, $2 whether --folder was given. Exactly one workspace file at the root
+# is opened by default; none or several leave the default alone.
+OPEN_KIND="" OPEN_PATH="" OPEN_WS_JSON="[]"
+choose_open_target() {
+    local want_ws="$1" want_folder="$2" out line names=() count=0 root
+    out="$(ws_find 2>/dev/null)" || out=""
+    while IFS= read -r line; do
+        if [[ "$line" == *.code-workspace && "$line" != */* && "$line" != *[[:cntrl:]]* ]]; then
+            names+=("$line")
+            count=$((count + 1))
+        fi
+    done <<<"$out"
+    OPEN_WS_JSON="["
+    for line in "${names[@]}"; do
+        [[ "$OPEN_WS_JSON" == "[" ]] || OPEN_WS_JSON+=","
+        OPEN_WS_JSON+="\"$(remo_json_escape "$line")\""
+    done
+    OPEN_WS_JSON+="]"
+    local rel=""
+    if [[ -n "$want_ws" ]]; then
+        ws_find "$want_ws" >/dev/null 2>&1 ||
+            fail 18 "no workspace file $want_ws in $OPEN_NAME (it must be a regular file, not a link, inside the project folder)"
+        rel="$want_ws"
+    elif ! $want_folder && [[ "$count" -eq 1 ]]; then
+        rel="${names[0]}"
+    fi
+    [[ -n "$rel" ]] || $want_folder || return 0
+    root="$(editor_root)" || fail 5 "could not find the project folder the editor sees"
+    if [[ -n "$rel" ]]; then
+        OPEN_KIND=workspace
+        OPEN_PATH="$root/$rel"
+    else
+        OPEN_KIND=folder
+        OPEN_PATH="${root:-/}"
+    fi
 }
 
 # ---------------------------------------------------------------------------

@@ -88,6 +88,7 @@ class World:
         self.opened_urls: list[str] = []
         self.browser = True
         self.open_calls: list[dict] = []
+        self.open_targets: list[dict] = []
         self.enabled: list[str] = []
         self.started_hosts: list[KnownHost] = []
         self.upgrades: list[KnownHost] = []
@@ -126,8 +127,9 @@ class World:
         mocker.patch.object(core_ide, "choose_port", side_effect=lambda p: p or 45678)
         self.provider = provider
 
-    def _open(self, host, project, *, door, mint, recreate):  # noqa: ANN001, ANN202
+    def _open(self, host, project, *, door, mint, recreate, workspace=None, folder=False):  # noqa: ANN001, ANN202
         self.open_calls.append(dict(project=project, door=door, mint=mint, recreate=recreate))
+        self.open_targets.append(dict(workspace=workspace, folder=folder))
         reply = self.open_results.pop(0) if len(self.open_results) > 1 else self.open_results[0]
         if isinstance(reply, Exception):
             raise reply
@@ -515,3 +517,226 @@ def test_the_command_is_registered_and_documented() -> None:
     text = CliRunner().invoke(cli, ["ide", "--help"]).output
     for needle in ("--no-open", "--port", "--stop", "--logout", "--yes", "-p"):
         assert needle in text
+
+
+# ------------------------------------------------------------------ the workspace file (2026-12-22)
+
+ADDRESS = f"http://{LABEL}.{HOST_ID}.localhost:45678"
+
+
+def test_the_only_workspace_file_is_what_opens_and_the_link_still_logs_in(world: World) -> None:
+    world.open_results = [
+        _opened(
+            workspace="/workspaces/app/unified.code-workspace",
+            workspaces=("unified.code-workspace",),
+        )
+    ]
+    result = run("box", "-p", "app")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[0] == (
+        ADDRESS + "/?workspace=/workspaces/app/unified.code-workspace"
+    )
+    # The login link is the door's own path; the door sends it on to the workspace.
+    assert world.opened_urls == [f"{ADDRESS}/_remo/login?s={SECRET}"]
+    assert "unified.code-workspace" in result.stderr and "--folder" in result.stderr
+    assert world.open_targets == [dict(workspace=None, folder=False)]  # the host chose it
+
+
+def test_several_workspace_files_open_the_folder_and_say_how_to_pick(world: World) -> None:
+    world.open_results = [_opened(workspaces=("a.code-workspace", "b.code-workspace"))]
+    result = run("box", "-p", "app")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[0] == ADDRESS
+    assert "a.code-workspace, b.code-workspace" in result.stderr
+    assert "remo ide box -p app --workspace FILE" in result.stderr
+
+
+def test_no_workspace_file_says_nothing_about_workspaces(world: World) -> None:
+    result = run("box", "-p", "app")
+    assert "workspace" not in result.stderr.lower()
+
+
+def test_workspace_and_folder_reach_the_host(world: World) -> None:
+    assert run("box", "-p", "app", "--workspace", "ws/u.code-workspace").exit_code == 0
+    assert run("box", "-p", "app", "--folder").exit_code == 0
+    assert run("box", "-p", "app", "--no-workspace").exit_code == 0
+    assert world.open_targets == [
+        dict(workspace="ws/u.code-workspace", folder=False),
+        dict(workspace=None, folder=True),
+        dict(workspace=None, folder=True),
+    ]
+
+
+def test_a_forced_folder_is_in_the_address(world: World) -> None:
+    world.open_results = [_opened(folder="/workspaces/app", workspaces=("u.code-workspace",))]
+    result = run("box", "-p", "app", "--folder")
+    assert result.stdout.splitlines()[0] == ADDRESS + "/?folder=/workspaces/app"
+    assert "workspace files" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["../other/u.code-workspace", "/etc/u.code-workspace", "u.json", "ws/../u.code-workspace"],
+)
+def test_a_workspace_outside_the_project_or_not_a_workspace_is_refused_first(
+    world: World, value: str
+) -> None:
+    result = run("box", "-p", "app", "--workspace", value)
+    assert result.exit_code == 2
+    assert "--workspace" in result.output
+    assert world.open_calls == [] and world.started_hosts == []
+
+
+def test_workspace_and_folder_together_are_a_usage_error(world: World) -> None:
+    result = run("box", "-p", "app", "--workspace", "u.code-workspace", "--folder")
+    assert result.exit_code == 2 and "cannot be used together" in result.output
+    assert world.open_calls == []
+
+
+
+@pytest.mark.parametrize("args", [("--workspace", "u.code-workspace"), ("--folder",)])
+def test_stop_and_logout_take_no_workspace_option(world: World, args) -> None:  # noqa: ANN001
+    for verb in ("--stop", "--logout"):
+        result = run("box", verb, *args)
+        assert result.exit_code == 2, (verb, args)
+
+# ------------------------------------------------------------------ choosing the browser (2026-12-22)
+
+
+@pytest.fixture
+def named(mocker):  # noqa: ANN001, ANN201
+    calls: list[tuple[str, str]] = []
+    mocker.patch.object(
+        core_ide, "open_in_named_browser", side_effect=lambda url, name: calls.append((url, name))
+    )
+    return calls
+
+
+def _invoke(*args: str, env: dict[str, str] | None = None):  # noqa: ANN202
+    return CliRunner().invoke(ide, list(args), env=env)
+
+
+def test_browser_opens_the_link_in_that_browser_only(world: World, named) -> None:  # noqa: ANN001
+    result = run("box", "-p", "app", "--browser", "Google Chrome")
+    assert result.exit_code == 0, result.output
+    assert named == [(f"{ADDRESS}/_remo/login?s={SECRET}", "Google Chrome")]
+    assert world.opened_urls == []  # not the default browser
+    assert SECRET not in result.output and SECRET not in result.stderr
+
+
+def test_remo_browser_sets_the_browser_and_the_flag_wins(world: World, named) -> None:  # noqa: ANN001
+    assert _invoke("box", "-p", "app", env={"REMO_BROWSER": "firefox"}).exit_code == 0
+    assert (
+        _invoke(
+            "box", "-p", "app", "--browser", "chromium", env={"REMO_BROWSER": "firefox"}
+        ).exit_code
+        == 0
+    )
+    assert [name for _, name in named] == ["firefox", "chromium"]
+    assert world.opened_urls == []
+
+
+def test_an_unknown_browser_fails_and_never_falls_back_to_the_default(world: World, mocker) -> None:  # noqa: ANN001
+    from remo_cli.core.errors import PreconditionError
+
+    mocker.patch.object(
+        core_ide,
+        "open_in_named_browser",
+        side_effect=PreconditionError("No browser named 'netscape' was found (tried ...)"),
+    )
+    result = run("box", "-p", "app", "--browser", "netscape")
+    assert result.exit_code == 1
+    assert "netscape" in result.output and "tried" in result.output
+    assert world.opened_urls == []
+    assert SECRET not in result.output
+    assert FakeForward.instances[0].closed
+
+
+def test_browser_on_macos_runs_open_a_then_hands_the_link_over_stdin(world: World, mocker) -> None:  # noqa: ANN001
+    import subprocess
+
+    calls: list[tuple[list[str], dict]] = []
+
+    def _run(argv, **kw):  # noqa: ANN001, ANN003, ANN202
+        calls.append((argv, kw))
+        return subprocess.CompletedProcess(argv, 0)
+
+    mocker.patch("sys.platform", "darwin")
+    mocker.patch("remo_cli.core.ide.subprocess.run", _run)
+    result = run("box", "-p", "app", "--browser", "Firefox")
+    assert result.exit_code == 0, result.output
+    assert [argv for argv, _ in calls] == [["open", "-a", "Firefox"], ["osascript", "-"]]
+    assert f"{ADDRESS}/_remo/login?s={SECRET}".encode() in calls[1][1]["input"]
+    assert all(SECRET not in " ".join(argv) for argv, _ in calls)
+    assert world.opened_urls == []
+
+
+def test_browser_elsewhere_uses_webbrowser_get(world: World, mocker) -> None:  # noqa: ANN001
+    opened: list[str] = []
+
+    class _Browser:
+        def open(self, url: str) -> bool:
+            opened.append(url)
+            return True
+
+    mocker.patch("sys.platform", "linux")
+    get = mocker.patch("remo_cli.core.ide.webbrowser.get", return_value=_Browser())
+    result = run("box", "-p", "app", "--browser", "firefox")
+    assert result.exit_code == 0, result.output
+    get.assert_called_once_with("firefox")
+    assert opened == [f"{ADDRESS}/_remo/login?s={SECRET}"]
+    assert world.opened_urls == []
+
+
+def test_print_link_prints_the_link_with_a_warning_and_opens_nothing(world: World, named) -> None:  # noqa: ANN001
+    result = run("box", "-p", "app", "--print-link")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[:2] == [ADDRESS, f"{ADDRESS}/_remo/login?s={SECRET}"]
+    assert SECRET not in result.stderr
+    assert "whoever opens it first" in result.stderr
+    assert f"expires {core_ide.LOGIN_LINK_TTL_S} seconds" in result.stderr
+    assert world.opened_urls == [] and named == []
+    assert world.open_calls[0]["mint"] is True
+
+
+def test_print_link_overrides_remo_browser(world: World, named) -> None:  # noqa: ANN001
+    result = _invoke("box", "-p", "app", "--print-link", env={"REMO_BROWSER": "firefox"})
+    assert result.exit_code == 0, result.output
+    assert SECRET in result.stdout and named == []
+    result = _invoke("box", "-p", "app", "--no-open", env={"REMO_BROWSER": "firefox"})
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--print-link", "--no-open"),
+        ("--print-link", "--browser", "firefox"),
+        ("--browser", "firefox", "--no-open"),
+    ],
+)
+def test_the_three_ways_to_launch_exclude_each_other(world: World, args) -> None:  # noqa: ANN001
+    result = run("box", "-p", "app", *args)
+    assert result.exit_code == 2 and "cannot be used together" in result.output
+    assert world.open_calls == []
+
+
+@pytest.mark.parametrize("args", [("--print-link",), ("--browser", "firefox")])
+def test_stop_and_logout_take_none_of_the_open_options(world: World, args) -> None:  # noqa: ANN001
+    for verb in ("--stop", "--logout"):
+        result = run("box", verb, *args)
+        assert result.exit_code == 2, (verb, args)
+
+
+def test_stop_with_remo_browser_set_still_stops(world: World) -> None:
+    result = _invoke("box", "--stop", env={"REMO_BROWSER": "firefox"})
+    assert result.exit_code == 0, result.output
+
+
+def test_without_print_link_the_secret_is_never_printed_on_any_path(world: World, named) -> None:  # noqa: ANN001
+    for args in ((), ("--browser", "firefox")):
+        result = run("box", "-p", "app", *args)
+        assert SECRET not in result.stdout and SECRET not in result.stderr, args
+    world.browser = False
+    result = run("box", "-p", "app")
+    assert SECRET not in result.stdout and SECRET not in result.stderr

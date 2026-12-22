@@ -442,6 +442,66 @@ def test_row6_login_sets_the_cookie_once(world: World) -> None:
     assert (again.status, again.reason) == (403, "login link refused")
 
 
+@pytest.mark.parametrize(
+    ("kind", "path", "location"),
+    [
+        (
+            "workspace",
+            "/workspaces/app/unified.code-workspace",
+            "/?workspace=/workspaces/app/unified.code-workspace",
+        ),
+        ("folder", "/workspaces/app", "/?folder=/workspaces/app"),
+        # Encoded whole: the path can add no parameter and name no other origin.
+        (
+            "workspace",
+            "/w/a b&x=1#?.code-workspace",
+            "/?workspace=/w/a%20b%26x%3D1%23%3F.code-workspace",
+        ),
+        ("folder", "//evil.example", "/?folder=//evil.example"),
+    ],
+)
+def test_row6_login_opens_what_the_host_minted_the_link_for(
+    world: World, kind: str, path: str, location: str
+) -> None:
+    secret = world.door.mint(world.label, door_mod.open_location(kind, path))
+    d = decide(world, "GET", f"/_remo/login?s={secret}", world.headers())
+    assert d.status == 302
+    assert d.headers["Location"] == location
+    assert d.headers["Location"].startswith("/?")
+    assert world.door.cookie_ok(d.headers["Set-Cookie"].split(";", 1)[0], world.label)
+
+
+def test_row6_the_browser_cannot_choose_where_a_login_link_goes(world: World) -> None:
+    secret = world.door.mint(world.label)
+    query = f"?s={secret}&workspace=/etc/x.code-workspace&folder=/etc&next=http://evil"
+    d = decide(world, "GET", "/_remo/login" + query, world.headers())
+    assert d.status == 302 and d.headers["Location"] == "/"
+
+
+@pytest.mark.parametrize(
+    ("kind", "path"),
+    [
+        ("workspace", "relative.code-workspace"),
+        ("workspace", "/workspaces/app/not-a-workspace.json"),
+        ("folder", "relative"),
+        ("folder", "/w/new\nline"),
+        ("folder", "/w/" + "x" * door_mod.OPEN_PATH_LIMIT),
+        ("next", "/w"),
+        (None, "/w"),
+        ("folder", None),
+    ],
+)
+def test_open_location_refuses_anything_but_an_absolute_folder_or_workspace(
+    kind: str | None, path: str | None
+) -> None:
+    with pytest.raises(door_mod.DoorError):
+        door_mod.open_location(kind, path)
+
+
+def test_open_location_without_a_target_is_the_root() -> None:
+    assert door_mod.open_location(None, None) == "/"
+
+
 @pytest.mark.parametrize("query", ["", "?s=", "?s=wrong", "?x=1"])
 def test_row6_bad_login_links(world: World, query: str) -> None:
     d = decide(world, "GET", "/_remo/login" + query, world.headers())
@@ -856,6 +916,35 @@ def test_ctl_and_auth_over_real_sockets(served) -> None:
     assert secret not in log and cookie.split("=", 1)[1] not in log
 
 
+def test_a_link_minted_to_open_a_workspace_redirects_there_over_real_sockets(served) -> None:
+    state, _ = served
+    label = door_mod.project_label("app")
+    host = f"{label}.{_cli(state, 'host-id').stdout.strip()}.localhost:7777"
+    target = "/workspaces/app/unified.code-workspace"
+    minted = _cli(state, "mint", "--project", "app", "--workspace", target)
+    assert minted.returncode == 0, minted.stderr
+    reply = json.loads(minted.stdout)
+    assert reply["location"] == "/?workspace=" + target
+    login = _request(
+        state / "auth.sock", "GET", f"/_remo/login?s={reply['secret']}", {"Host": host}
+    )
+    assert login.status == 302 and login.getheader("Location") == "/?workspace=" + target
+    folder = json.loads(_cli(state, "mint", "--project", "app", "--folder", "/w").stdout)
+    assert folder["location"] == "/?folder=/w"
+    plain = json.loads(_cli(state, "mint", "--project", "app").stdout)
+    assert plain["location"] == "/"
+
+
+def test_mint_refuses_a_bad_target_and_mints_nothing(served) -> None:
+    state, _ = served
+    bad = _cli(state, "mint", "--project", "app", "--workspace", "rel.code-workspace")
+    assert bad.returncode == 1 and bad.stdout == "" and "absolute" in bad.stderr
+    both = _cli(
+        state, "mint", "--project", "app", "--workspace", "/a.code-workspace", "--folder", "/a"
+    )
+    assert both.returncode == 2 and both.stdout == ""
+
+
 def test_ctl_refuses_bad_requests(served) -> None:
     state, _ = served
 
@@ -873,6 +962,14 @@ def test_ctl_refuses_bad_requests(served) -> None:
         json.dumps({"op": "mint", "label": door_mod.project_label("nobody")}).encode() + b"\n"
     )
     assert reply["ok"] is False and "not registered" in reply["error"]
+    for target in ({"kind": "workspace", "path": "rel.code-workspace"}, "/w", {"kind": "x"}):
+        reply = call(
+            json.dumps(
+                {"op": "mint", "label": door_mod.project_label("app"), "open": target}
+            ).encode()
+            + b"\n"
+        )
+        assert reply["ok"] is False and "secret" not in reply, target
 
 
 def test_cli_without_a_running_helper(short: Path) -> None:

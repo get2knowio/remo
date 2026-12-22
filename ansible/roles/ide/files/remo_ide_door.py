@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Dict, Iterator, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 LOGIN_TTL_SECONDS = 120
 COOKIE_MAX_AGE_SECONDS = 30 * 24 * 3600
@@ -64,6 +64,10 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 # ASCII digits only: str.isdigit() also accepts "²", which int() refuses.
 EXPIRY_RE = re.compile(r"[0-9]{1,12}")
 LENGTH_RE = re.compile(r"[0-9]{1,18}")
+# What a login link may open (code-server's own query parameters): a path the
+# HOST chose when it minted the link, never one the browser supplies.
+OPEN_KINDS = ("folder", "workspace")
+OPEN_PATH_LIMIT = 4096
 
 
 class DoorError(Exception):
@@ -356,6 +360,27 @@ def split_target(uri: str) -> Tuple[str, str]:
     return parts.path or "/", parts.query
 
 
+def open_location(kind: Optional[str], path: Optional[str]) -> str:
+    """Where a redeemed login link sends the browser: ``/`` or a same-origin
+    ``/?folder=PATH`` / ``/?workspace=PATH`` (code-server's own parameters).
+
+    *path* is the container's absolute path the host script chose when it
+    minted the link; it is percent-encoded whole, so it can add no parameter
+    and name no other origin. Raises DoorError for anything else."""
+    if kind is None and path is None:
+        return "/"
+    if kind not in OPEN_KINDS or not isinstance(path, str):
+        raise DoorError("a login link opens a folder or a workspace file")
+    if (
+        not path.startswith("/")
+        or len(path) > OPEN_PATH_LIMIT
+        or _CTRL_RE.search(path)
+        or (kind == "workspace" and not path.endswith(".code-workspace"))
+    ):
+        raise DoorError("a login link opens an absolute folder or .code-workspace path")
+    return f"/?{kind}={quote(path, safe='/')}"
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
@@ -367,7 +392,7 @@ class Door:
         self.state = state
         self.clock = clock
         self.lock = threading.Lock()
-        self.pending: Dict[str, Tuple[str, float]] = {}
+        self.pending: Dict[str, Tuple[str, float, str]] = {}
         self.host_id = state.host_id()
         # A logout with no helper running writes the key under this lock: a
         # helper starting meanwhile waits for the new key (see _logout).
@@ -379,10 +404,12 @@ class Door:
         return "remo_ide_" + self.host_id
 
     def _prune(self, now: float) -> None:
-        for digest in [d for d, (_, exp) in self.pending.items() if exp <= now]:
+        for digest in [d for d, (_, exp, _) in self.pending.items() if exp <= now]:
             del self.pending[digest]
 
-    def mint(self, label: str) -> str:
+    def mint(self, label: str, location: str = "/") -> str:
+        """A new single-use secret for *label*; redeeming it sends the
+        browser to *location* (an ``open_location`` result)."""
         if label not in self.state.projects():
             raise DoorError("that project is not registered with the door")
         secret = secrets.token_urlsafe(32)  # 256 bits
@@ -393,19 +420,25 @@ class Door:
             if len(self.pending) >= PENDING_LIMIT:
                 oldest = min(self.pending, key=lambda d: self.pending[d][1])
                 del self.pending[oldest]
-            self.pending[digest] = (label, now + LOGIN_TTL_SECONDS)
+            self.pending[digest] = (label, now + LOGIN_TTL_SECONDS, location)
         return secret
 
     def redeem(self, label: str, secret: str) -> bool:
         """Accept a secret once, within its time, for its own project only."""
+        return self.take(label, secret) is not None
+
+    def take(self, label: str, secret: str) -> Optional[str]:
+        """``redeem``, returning where the link sends the browser (or ``None``)."""
         digest = hashlib.sha256(secret.encode("utf-8", "replace")).hexdigest()
         now = self.clock()
         with self.lock:
             self._prune(now)
             entry = self.pending.pop(digest, None)
         if entry is None:
-            return False
-        return hmac.compare_digest(entry[0], label) and entry[1] > now
+            return None
+        if hmac.compare_digest(entry[0], label) and entry[1] > now:
+            return entry[2]
+        return None
 
     def logout(self) -> None:
         with self.lock:
@@ -544,14 +577,19 @@ def decide(door: Door, method: str, uri: str, headers: Dict[str, str]) -> Decisi
         if method not in ("GET", "HEAD"):
             return _text(405, "method not allowed")
         secret = (parse_qs(query).get("s") or [""])[0]
-        if not secret or not door.redeem(label, secret):
+        location = door.take(label, secret) if secret else None
+        if location is None:
             return _text(403, "login link refused")
         if not project_enabled(entry):
             return _text(403, "project not enabled")
         return Decision(
             302,
             "",
-            {"Location": "/", "Set-Cookie": door.make_cookie(label), "Cache-Control": "no-store"},
+            {
+                "Location": location,
+                "Set-Cookie": door.make_cookie(label),
+                "Cache-Control": "no-store",
+            },
         )
 
     if not door.cookie_ok(headers.get("cookie"), label):
@@ -653,11 +691,21 @@ class CtlHandler(socketserver.StreamRequestHandler):
                 reply: Dict[str, Any] = {"ok": True, "host_id": door.host_id}
             elif op == "mint":
                 label = str(request.get("label", ""))
+                target = request.get("open")
+                location = (
+                    "/"
+                    if target is None
+                    else open_location(
+                        target.get("kind") if isinstance(target, dict) else "",
+                        target.get("path") if isinstance(target, dict) else None,
+                    )
+                )
                 reply = {
                     "ok": True,
                     "label": label,
                     "host_id": door.host_id,
-                    "secret": door.mint(label),
+                    "secret": door.mint(label, location),
+                    "location": location,
                 }
             elif op == "logout":
                 door.logout()
@@ -859,6 +907,11 @@ def main(argv: Optional[list] = None) -> int:
     p_unreg.add_argument("--project", required=True)
     p_mint = sub.add_parser("mint")
     p_mint.add_argument("--project", required=True)
+    p_open = p_mint.add_mutually_exclusive_group()
+    p_open.add_argument("--folder", default=None, help="open this container folder after login")
+    p_open.add_argument(
+        "--workspace", default=None, help="open this container .code-workspace file after login"
+    )
     p_adopt = sub.add_parser("adopt")
     p_adopt.add_argument("--project", required=True)
     p_adopt.add_argument("--socket", required=True)
@@ -887,7 +940,13 @@ def main(argv: Optional[list] = None) -> int:
         elif args.cmd == "logout":
             reply = _logout(state)
         else:
-            reply = ctl_call(state, {"op": "mint", "label": project_label(args.project)})
+            request: Dict[str, Any] = {"op": "mint", "label": project_label(args.project)}
+            if args.folder is not None or args.workspace is not None:
+                kind = "folder" if args.folder is not None else "workspace"
+                path = args.folder if args.folder is not None else args.workspace
+                open_location(kind, path)  # refuse a bad path before the door sees it
+                request["open"] = {"kind": kind, "path": path}
+            reply = ctl_call(state, request)
         if not reply.get("ok"):
             raise DoorError(str(reply.get("error", "the door refused")))
         # The minted secret is written to stdout only: the caller reads it
