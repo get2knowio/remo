@@ -167,13 +167,17 @@ editor off the network. Its status is in the
   `127.0.0.1` on a free port. It uses the same SSH trust as `remo shell`, and
   needs `AllowStreamLocalForwarding` on the host's SSH server; if that is
   disabled, `remo ide` says so and does not fall back to anything wider.
-- A login link carries a single-use secret that is never printed, logged or
-  stored. It is exchanged for a cookie scoped to one project's address; each
-  project is its own browser origin, so one editor cannot read another's cookie.
-  `remo ide HOST --logout` invalidates every login.
+- A login link carries a single-use secret that is never logged or stored,
+  and never printed unless you run `remo ide --print-link` (which warns that
+  whoever opens it first is logged in; it still works once and expires after
+  two minutes). It is exchanged for a cookie scoped to one project's address;
+  each project is its own browser origin, so one editor cannot read another's
+  cookie. `remo ide HOST --logout` invalidates every login.
 - Where the browser lands after login (`/`, or the project's workspace file
   or folder) is chosen by the host when it mints the link; the browser cannot
-  supply it.
+  supply it. `remo ide --browser NAME` opens the link in a named browser: on
+  macOS the link goes to it on stdin, elsewhere on that browser's command
+  line, as the default browser's does.
 - The container gets four extra mounts, for a project with the `.remo-ide`
   marker only: the editor, its per-project data folder, its socket folder and
   the extension that shows the project's terminals. It gets no engine socket.

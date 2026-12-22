@@ -4,7 +4,8 @@ Click wiring and the person-facing flow only; the host's work is
 ``providers/ide.py`` (``remo-host ide ...``) and the workstation's is
 ``core/ide.py`` (the forward, the address, the browser).
 
-    remo ide [HOST] [-p PROJECT] [--workspace FILE | --folder] [--no-open] [--port N]
+    remo ide [HOST] [-p PROJECT] [--workspace FILE | --folder]
+             [--no-open | --print-link | --browser NAME] [--port N]
     remo ide HOST --stop
     remo ide HOST --logout
 
@@ -178,6 +179,24 @@ def _ask_recreate(host: KnownHost, project: str, terminals: int | None, yes: boo
     "--no-open", is_flag=True, default=False, help="Do not open a browser, and mint no login link."
 )
 @click.option(
+    "--browser",
+    default=None,
+    metavar="NAME",
+    envvar="REMO_BROWSER",
+    show_envvar=True,
+    help="Open the login link in this browser instead of the default one: on macOS an "
+    "application name ('Google Chrome', Firefox, Safari), elsewhere a name Python's "
+    "webbrowser knows (firefox, chrome, chromium) or a command line with %s.",
+)
+@click.option(
+    "--print-link",
+    is_flag=True,
+    default=False,
+    help="Print the single-use login link instead of opening a browser, to paste into "
+    "another browser. Whoever opens it first is logged in; it expires after "
+    "two minutes.",
+)
+@click.option(
     "--port",
     type=int,
     default=None,
@@ -191,13 +210,17 @@ def _ask_recreate(host: KnownHost, project: str, terminals: int | None, yes: boo
 @click.option(
     "--logout", is_flag=True, default=False, help="Invalidate every editor login on HOST."
 )
+@click.pass_context
 @json_command
 def ide(
+    ctx: click.Context,
     host: str | None,
     project: str | None,
     workspace: str | None,
     folder: bool,
     no_open: bool,
+    browser: str | None,
+    print_link: bool,
     port: int | None,
     yes: bool,
     stop: bool,
@@ -215,19 +238,35 @@ def ide(
     the dev container, show in the Explorer); --workspace FILE picks one,
     --folder opens the folder.
 
+    The login link is opened in the default browser, or the one --browser
+    (or REMO_BROWSER) names; it is never printed unless --print-link asks.
+
     Examples:
 
+    \b
       remo ide my-host -p my-app
       remo ide my-host -p my-app --workspace unified.code-workspace
+      remo ide my-host -p my-app --browser "Google Chrome"
+      remo ide my-host -p my-app --print-link
       remo ide my-host --stop
     """
     from remo_cli.core import ide as workstation  # noqa: PLC0415
     from remo_cli.core.ssh import resolve_remo_host  # noqa: PLC0415
 
+    from_env = (
+        browser is not None
+        and ctx.get_parameter_source("browser") == click.core.ParameterSource.ENVIRONMENT
+    )
     if stop and logout:
         raise click.UsageError("--stop and --logout cannot be used together")
     if (stop or logout) and (
-        project or no_open or port is not None or workspace is not None or folder
+        project
+        or no_open
+        or port is not None
+        or workspace is not None
+        or folder
+        or print_link
+        or (browser is not None and not from_env)
     ):
         raise click.UsageError("--stop and --logout take only a host")
     if workspace is not None and folder:
@@ -236,6 +275,13 @@ def ide(
         problem = workstation.workspace_choice_problem(workspace)
         if problem:
             raise click.BadParameter(f"{workspace!r}: {problem}", param_hint="--workspace")
+    if print_link and no_open:
+        raise click.UsageError("--print-link and --no-open cannot be used together")
+    if from_env and (print_link or no_open):
+        browser = None  # a flag wins over REMO_BROWSER
+    if browser is not None and (print_link or no_open):
+        other = "--print-link" if print_link else "--no-open"
+        raise click.UsageError(f"--browser and {other} cannot be used together")
     target = resolve_remo_host(host)
     if stop or logout:
         _stop_or_logout(target, stop=stop)
@@ -248,6 +294,8 @@ def ide(
         yes=yes,
         workspace=workspace,
         folder=folder,
+        browser=browser,
+        print_link=print_link,
     )
 
 
@@ -278,6 +326,8 @@ def _open(
     yes: bool,
     workspace: str | None = None,
     folder: bool = False,
+    browser: str | None = None,
+    print_link: bool = False,
 ) -> None:
     from remo_cli.cli.preconnect import pre_connect  # noqa: PLC0415
     from remo_cli.core import ide as workstation  # noqa: PLC0415
@@ -346,13 +396,14 @@ def _open(
 
     root = workstation.origin(result.label, result.host_id, served)
     address = workstation.editor_address(root, workspace=result.workspace, folder=result.folder)
+    how = _Launch(no_open=no_open, browser=browser, print_link=print_link)
     if forward is None:
-        _finish(address, root, result.secret, name, no_open=no_open, foreground=False)
+        _finish(address, root, result.secret, name, how, foreground=False)
         return
     with forward:
         forward.start()
         forward.wait_ready()
-        _finish(address, root, result.secret, name, no_open=no_open, foreground=True)
+        _finish(address, root, result.secret, name, how, foreground=True)
         try:
             forward.wait()
         except KeyboardInterrupt:
@@ -383,25 +434,44 @@ def _say_what_opens(host: KnownHost, project: str, result: OpenResult) -> None:
         )
 
 
+@dataclasses.dataclass(frozen=True)
+class _Launch:
+    """How the login link reaches a browser."""
+
+    no_open: bool = False
+    browser: str | None = None
+    print_link: bool = False
+
+
 def _finish(
     address: str,
     root: str,
     secret: str | None,
     project: str,
+    how: _Launch,
     *,
-    no_open: bool,
     foreground: bool,
 ) -> None:
     from remo_cli.core import ide as workstation  # noqa: PLC0415
     from remo_cli.core.output import print_info, print_warning  # noqa: PLC0415
 
-    # The address without the secret is the only thing printed (FR-004, FR-012).
+    # The address without the secret is the only thing printed (FR-004, FR-012),
+    # unless --print-link asked for the link too (amendment 2026-12-22).
     click.echo(address)
-    if secret is None or no_open:
+    if secret is None or how.no_open:
         print_info(
             "No login link was made (--no-open): the address opens the editor only in a browser "
             f"that already holds this project's cookie. Run `remo ide HOST -p {project}` without --no-open for a login link."
         )
+    elif how.print_link:
+        click.echo(workstation.login_url(root, secret))
+        print_warning(
+            "The line above is a login link: whoever opens it first is logged in to this "
+            f"editor. It works once and expires {workstation.LOGIN_LINK_TTL_S} seconds after "
+            "it was made; paste it only into your own browser."
+        )
+    elif how.browser is not None:
+        workstation.open_in_named_browser(workstation.login_url(root, secret), how.browser)
     elif not workstation.open_in_browser(workstation.login_url(root, secret)):
         print_warning(
             "No browser could be opened. The login link is single-use and was not printed; "

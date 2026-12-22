@@ -33,6 +33,7 @@ from remo_cli.models.host import KnownHost
 __all__ = [
     "FORWARD_READY_TIMEOUT_S",
     "Forward",
+    "LOGIN_LINK_TTL_S",
     "choose_port",
     "editor_address",
     "forward_argv",
@@ -52,6 +53,8 @@ LABEL_RE = re.compile(r"^p[0-9a-f]{12}$")
 HOST_ID_RE = re.compile(r"^h[0-9a-f]{10}$")
 SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 FORWARD_READY_TIMEOUT_S = 15.0
+#: How long a minted login link stays valid: the door's ``LOGIN_TTL_SECONDS``.
+LOGIN_LINK_TTL_S = 120
 #: Where the door answers a liveness question without a project cookie.
 PROBE_PATH = "/_remo/"
 
@@ -342,3 +345,100 @@ def open_in_browser(url: str, *, opener: Callable[[str], bool] = webbrowser.open
         return bool(opener(url))
     except webbrowser.Error:
         return False
+
+
+def open_in_named_browser(
+    url: str,
+    name: str,
+    *,
+    platform: str | None = None,
+    run: Callable[..., subprocess.CompletedProcess[bytes]] | None = None,
+    get: Callable[[str], webbrowser.BaseBrowser] | None = None,
+) -> None:
+    """Open *url* in the browser *name* (``--browser``), or raise.
+
+    Never falls back to the default browser, and no message carries *url*
+    (it holds the single-use login secret).
+
+    macOS: ``open -a NAME`` first, with no URL, finds and starts the
+    application ("Google Chrome", "Firefox", "Safari") or fails with a clear
+    status; the link is then handed to it through ``osascript`` on stdin
+    (``open location``), the way Python's own ``webbrowser`` opens one, so the
+    secret is never on a command line. Elsewhere: ``webbrowser.get(NAME)``,
+    which takes a registered name (``firefox``, ``chrome``, ``chromium``) or
+    a command line with ``%s``; that browser's own command line carries the
+    link, as the default browser's does."""
+    import sys  # noqa: PLC0415
+
+    name = name.strip()
+    if not name:
+        raise PreconditionError("--browser needs a browser name")
+    if (platform or sys.platform) == "darwin":
+        _open_on_macos(url, name, run or subprocess.run)
+        return
+    try:
+        browser = (get or webbrowser.get)(name)
+    except webbrowser.Error as exc:
+        raise PreconditionError(
+            f"No browser named '{name}' was found (tried Python's webbrowser registry and "
+            "PATH). Name a browser such as firefox, chrome or chromium, or a command line "
+            "with %s; or use --print-link and paste the link yourself."
+        ) from exc
+    try:
+        opened = bool(browser.open(url))
+    except (webbrowser.Error, OSError):
+        opened = False
+    if not opened:
+        raise PreconditionError(
+            f"The browser '{name}' did not open the login link. The link was not printed; "
+            "run remo ide again, or use --print-link."
+        )
+
+
+def _applescript_string(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _open_on_macos(
+    url: str, name: str, run: Callable[..., subprocess.CompletedProcess[bytes]]
+) -> None:
+    tried = f"tried: open -a '{name}'"
+    try:
+        found = run(
+            ["open", "-a", name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PreconditionError(f"Could not start the browser '{name}' ({tried}).") from exc
+    if found.returncode != 0:
+        raise PreconditionError(
+            f"macOS has no application named '{name}' ({tried}). Name an installed "
+            "browser as Finder shows it, such as 'Google Chrome', 'Firefox' or 'Safari'; "
+            "or use --print-link and paste the link yourself."
+        )
+    script = (
+        f"tell application {_applescript_string(name)} to open location "
+        f"{_applescript_string(url)}\n"
+    )
+    try:
+        handed = run(
+            ["osascript", "-"],
+            input=script.encode("utf-8"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PreconditionError(
+            f"Could not hand the login link to '{name}' (tried: osascript)."
+        ) from exc
+    if handed.returncode != 0:
+        raise PreconditionError(
+            f"'{name}' did not accept the login link (tried: osascript open location). "
+            "The link was not printed; use --print-link to paste it yourself."
+        )

@@ -599,3 +599,144 @@ def test_stop_and_logout_take_no_workspace_option(world: World, args) -> None:  
     for verb in ("--stop", "--logout"):
         result = run("box", verb, *args)
         assert result.exit_code == 2, (verb, args)
+
+# ------------------------------------------------------------------ choosing the browser (2026-12-22)
+
+
+@pytest.fixture
+def named(mocker):  # noqa: ANN001, ANN201
+    calls: list[tuple[str, str]] = []
+    mocker.patch.object(
+        core_ide, "open_in_named_browser", side_effect=lambda url, name: calls.append((url, name))
+    )
+    return calls
+
+
+def _invoke(*args: str, env: dict[str, str] | None = None):  # noqa: ANN202
+    return CliRunner().invoke(ide, list(args), env=env)
+
+
+def test_browser_opens_the_link_in_that_browser_only(world: World, named) -> None:  # noqa: ANN001
+    result = run("box", "-p", "app", "--browser", "Google Chrome")
+    assert result.exit_code == 0, result.output
+    assert named == [(f"{ADDRESS}/_remo/login?s={SECRET}", "Google Chrome")]
+    assert world.opened_urls == []  # not the default browser
+    assert SECRET not in result.output and SECRET not in result.stderr
+
+
+def test_remo_browser_sets_the_browser_and_the_flag_wins(world: World, named) -> None:  # noqa: ANN001
+    assert _invoke("box", "-p", "app", env={"REMO_BROWSER": "firefox"}).exit_code == 0
+    assert (
+        _invoke(
+            "box", "-p", "app", "--browser", "chromium", env={"REMO_BROWSER": "firefox"}
+        ).exit_code
+        == 0
+    )
+    assert [name for _, name in named] == ["firefox", "chromium"]
+    assert world.opened_urls == []
+
+
+def test_an_unknown_browser_fails_and_never_falls_back_to_the_default(world: World, mocker) -> None:  # noqa: ANN001
+    from remo_cli.core.errors import PreconditionError
+
+    mocker.patch.object(
+        core_ide,
+        "open_in_named_browser",
+        side_effect=PreconditionError("No browser named 'netscape' was found (tried ...)"),
+    )
+    result = run("box", "-p", "app", "--browser", "netscape")
+    assert result.exit_code == 1
+    assert "netscape" in result.output and "tried" in result.output
+    assert world.opened_urls == []
+    assert SECRET not in result.output
+    assert FakeForward.instances[0].closed
+
+
+def test_browser_on_macos_runs_open_a_then_hands_the_link_over_stdin(world: World, mocker) -> None:  # noqa: ANN001
+    import subprocess
+
+    calls: list[tuple[list[str], dict]] = []
+
+    def _run(argv, **kw):  # noqa: ANN001, ANN003, ANN202
+        calls.append((argv, kw))
+        return subprocess.CompletedProcess(argv, 0)
+
+    mocker.patch("sys.platform", "darwin")
+    mocker.patch("remo_cli.core.ide.subprocess.run", _run)
+    result = run("box", "-p", "app", "--browser", "Firefox")
+    assert result.exit_code == 0, result.output
+    assert [argv for argv, _ in calls] == [["open", "-a", "Firefox"], ["osascript", "-"]]
+    assert f"{ADDRESS}/_remo/login?s={SECRET}".encode() in calls[1][1]["input"]
+    assert all(SECRET not in " ".join(argv) for argv, _ in calls)
+    assert world.opened_urls == []
+
+
+def test_browser_elsewhere_uses_webbrowser_get(world: World, mocker) -> None:  # noqa: ANN001
+    opened: list[str] = []
+
+    class _Browser:
+        def open(self, url: str) -> bool:
+            opened.append(url)
+            return True
+
+    mocker.patch("sys.platform", "linux")
+    get = mocker.patch("remo_cli.core.ide.webbrowser.get", return_value=_Browser())
+    result = run("box", "-p", "app", "--browser", "firefox")
+    assert result.exit_code == 0, result.output
+    get.assert_called_once_with("firefox")
+    assert opened == [f"{ADDRESS}/_remo/login?s={SECRET}"]
+    assert world.opened_urls == []
+
+
+def test_print_link_prints_the_link_with_a_warning_and_opens_nothing(world: World, named) -> None:  # noqa: ANN001
+    result = run("box", "-p", "app", "--print-link")
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[:2] == [ADDRESS, f"{ADDRESS}/_remo/login?s={SECRET}"]
+    assert SECRET not in result.stderr
+    assert "whoever opens it first" in result.stderr
+    assert f"expires {core_ide.LOGIN_LINK_TTL_S} seconds" in result.stderr
+    assert world.opened_urls == [] and named == []
+    assert world.open_calls[0]["mint"] is True
+
+
+def test_print_link_overrides_remo_browser(world: World, named) -> None:  # noqa: ANN001
+    result = _invoke("box", "-p", "app", "--print-link", env={"REMO_BROWSER": "firefox"})
+    assert result.exit_code == 0, result.output
+    assert SECRET in result.stdout and named == []
+    result = _invoke("box", "-p", "app", "--no-open", env={"REMO_BROWSER": "firefox"})
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--print-link", "--no-open"),
+        ("--print-link", "--browser", "firefox"),
+        ("--browser", "firefox", "--no-open"),
+    ],
+)
+def test_the_three_ways_to_launch_exclude_each_other(world: World, args) -> None:  # noqa: ANN001
+    result = run("box", "-p", "app", *args)
+    assert result.exit_code == 2 and "cannot be used together" in result.output
+    assert world.open_calls == []
+
+
+@pytest.mark.parametrize("args", [("--print-link",), ("--browser", "firefox")])
+def test_stop_and_logout_take_none_of_the_open_options(world: World, args) -> None:  # noqa: ANN001
+    for verb in ("--stop", "--logout"):
+        result = run("box", verb, *args)
+        assert result.exit_code == 2, (verb, args)
+
+
+def test_stop_with_remo_browser_set_still_stops(world: World) -> None:
+    result = _invoke("box", "--stop", env={"REMO_BROWSER": "firefox"})
+    assert result.exit_code == 0, result.output
+
+
+def test_without_print_link_the_secret_is_never_printed_on_any_path(world: World, named) -> None:  # noqa: ANN001
+    for args in ((), ("--browser", "firefox")):
+        result = run("box", "-p", "app", *args)
+        assert SECRET not in result.stdout and SECRET not in result.stderr, args
+    world.browser = False
+    result = run("box", "-p", "app")
+    assert SECRET not in result.stdout and SECRET not in result.stderr

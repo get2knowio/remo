@@ -492,10 +492,10 @@ conservative option consistent with the security requirements)
 8. **Pins**: the code-server digests are committed but not yet compared with
    the publisher's; the owner does that before merge ([evidence](evidence.md)).
 
-### Session 2026-12-22 (owner decisions: the workspace file)
+### Session 2026-12-22 (owner decisions: the workspace file and the browser)
 
-An owner request, recorded here; the requirement it touches is amended in
-place below.
+Two owner requests, recorded here; the requirements they touch are amended
+in place below.
 
 **The project's workspace file.** A multi-repository dev container mounts
 other repositories beside the project folder (for example the project at
@@ -518,6 +518,25 @@ whole. The browser supplies nothing: the login path, the cookie and every
 door check are unchanged, and a link redeemed by an older running door helper
 goes to `/` as before. The printed address carries the same parameter, so a
 browser that already holds the cookie opens the same thing (FR-004).
+
+**Choosing the browser, and printing the link (relaxes FR-004 and FR-012 at
+the owner's request).** `--browser NAME` (or `REMO_BROWSER`; the flag wins)
+opens the login link in that browser and never falls back to the default one:
+an unknown browser is an error naming what was tried. On macOS `open -a NAME`
+finds and starts the application, and the link is then handed to it through
+`osascript` on stdin (`open location`, as Python's `webbrowser` does for the
+default browser), so the secret is not on a command line (the request named
+`open -a NAME URL`, which would put the link in `open`'s arguments, visible
+to a process listing while it runs); elsewhere
+`webbrowser.get(NAME)`, whose browser command line carries the link exactly as
+the default browser's does today. `--print-link` prints the login link on
+stdout, after the address, instead of opening a browser, so it can be pasted
+into another one. Safeguards: it is opt-in only (no default, no environment
+variable turns it on); it excludes `--no-open` and `--browser`; the link is
+unchanged — single-use, for one project, refused after 120 seconds; one
+warning line on stderr says whoever opens it first is logged in and when it
+expires; without `--print-link` the secret is still never printed. No `--json`
+key: `remo ide` has no `--json` (ruling 6 of 2026-12-17).
 
 ## Open Questions for the Owner
 
@@ -886,8 +905,10 @@ borrowed machine.
 - **FR-004**: `remo ide` MUST then forward a free workstation loopback port to
   the door and open the default browser on a login link (FR-012). It MUST print
   the address without the secret.
-  *(Amended 2026-12-22, owner decision: the address may carry code-server's
-  `?workspace=`/`?folder=` parameter when one is chosen.)*
+  *(Amended 2026-12-22, owner decision: `--browser NAME`/`REMO_BROWSER` opens
+  the link in that browser instead, with no fallback; `--print-link` prints the
+  link instead of opening a browser, opt-in only. The address may carry
+  code-server's `?workspace=`/`?folder=` parameter when one is chosen.)*
 - **FR-005**: `remo ide` MUST keep the forward open in the foreground until
   interrupted, saying so, and MUST support `--no-open` and `--port PORT`.
   *(Clarified 2026-12-15: with `--no-open` no login link is minted; the
@@ -917,6 +938,9 @@ borrowed machine.
   for one `remo ide` run, accepted at most once, and refused after 120 seconds.
   It MUST NOT be written to the host's logs, to remo's output, or to the
   workstation's disk.
+  *(Amended 2026-12-22, owner decision: except on stdout when the person runs
+  `remo ide --print-link`, which also warns on stderr that whoever opens the
+  link first is logged in and that it expires after 120 seconds.)*
 - **FR-013**: The door cookie MUST be `HttpOnly` and `SameSite=Strict`, MUST
   carry a name unique to the host, and MUST last at most 30 days. Its secret
   MUST be stored on the host only in a file of mode 0600 in the folder of
