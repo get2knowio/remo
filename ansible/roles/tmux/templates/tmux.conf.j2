@@ -7,7 +7,9 @@
 #
 # Exactly one key is reserved, Ctrl-] (FR-010); everything else reaches the
 # program. remo-term sets @remo_term_cmd (how to run remo-term for this
-# project) and @remo_shell (the login shell's name) on the server it starts.
+# project) and @remo_shell (the login shell's name) on the server it starts;
+# each shell terminal records, as a pane option, the name tmux reports for its
+# own shell, which wins (on macOS /bin/sh is reported as "bash", #316).
 
 # ---- keys ----------------------------------------------------------------
 set -g prefix C-]

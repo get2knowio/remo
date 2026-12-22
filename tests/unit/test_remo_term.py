@@ -44,7 +44,16 @@ if shutil.which("busybox"):
 class Term:
     """A project's remo-term, in a private tools folder and socket folder."""
 
-    def __init__(self, root: Path, *, project: str = "demo", shell: str = "sh", tmux: str | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        project: str = "demo",
+        shell: str = "sh",
+        tmux: str | None = None,
+        login: Path | None = None,
+        login_name: str | None = None,
+    ) -> None:
         self.tmux = require_tmux()
         self.root = root
         self.project = project
@@ -68,10 +77,11 @@ class Term:
         # tmux reports a pane's program by the executable's own name on some
         # platforms (macOS) and by the name it was started under on others
         # (Linux), and /bin/sh is "bash" there. Only an unaliased path gives one
-        # answer on both. remo-term compares that name with $SHELL's basename
-        # (busy, Ctrl-] x), so the test must too.
-        login = Path(os.path.realpath(shutil.which("bash") or shutil.which("sh") or "/bin/sh"))
-        self.shell_name = login.name
+        # answer on both, so wait_shell knows what to wait for. A test that
+        # needs another login shell passes it with the name tmux reports.
+        if login is None:
+            login = Path(os.path.realpath(shutil.which("bash") or shutil.which("sh") or "/bin/sh"))
+        self.shell_name = login_name or login.name
         self.env = clean_env(
             {"HOME": str(home), "SHELL": str(login), "REMO_TEST_OUT": str(self.out), "ENV": "", "BASH_ENV": ""}
         )
@@ -217,6 +227,38 @@ def test_busy_and_idle_both_outcomes(term: Term) -> None:
     assert term.run("end", "2").returncode == 0
     wait_for(lambda: term.run("idle").returncode == 0, what="the server to go away with its last terminal")
     assert term.lines() == []
+
+
+def test_idle_when_the_login_shell_is_reported_under_another_name() -> None:
+    """#316: a login shell that tmux reports under a name other than $SHELL's
+    basename is still idle at its prompt. macOS's /bin/sh is such a program (it
+    runs bash, and tmux reports "bash"); a wrapper that execs bash is the same
+    case on every platform, so this test means the same on Linux and macOS."""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not installed")
+    with short_dir() as root:
+        wrapper = root / "sh"
+        wrapper.write_text(f'#!/bin/sh\nexec {os.path.realpath(bash)} "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        t = Term(root, login=wrapper, login_name="bash")
+        try:
+            assert t.run("new").stdout.strip() == "1"
+            t.wait_shell(1)  # tmux names the prompt "bash", not "sh"
+            assert t.run("busy", "1").returncode == 1  # at a prompt: idle
+            assert t.run("busy", "1", "--print").stdout == ""
+            # Ctrl-] x's test, evaluated in the terminal's own pane, agrees.
+            assert t.tmuxcmd(
+                "display-message", "-p", "-t", "=remo:1", "#{==:#{pane_current_command},#{@remo_shell}}"
+            ).strip() == "1"
+            assert t.run("new", "--", "sleep 100").stdout.strip() == "2"
+            wait_for(lambda: t.run("busy", "2").returncode == 0, what="terminal 2 to run its command")
+            # A command started at the prompt is still busy.
+            t.tmuxcmd("send-keys", "-t", "=remo:1", "sleep 100", "Enter")
+            wait_for(lambda: t.run("busy", "1").returncode == 0, what="terminal 1 to run sleep")
+            assert t.run("busy", "1", "--print").stdout.splitlines() == ["sleep"]
+        finally:
+            t.kill()
 
 
 def test_busy_print_names_the_foreground_program_only_when_busy(term: Term) -> None:

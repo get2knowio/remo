@@ -546,7 +546,9 @@ cmd_busy() {
     choose_tmux
     term_exists "$1" || die 4 "no terminal $1"
     fg=$(T display-message -p -t "=remo:$1" '#{pane_current_command}' 2>/dev/null)
-    mine=$(T show-options -gv @remo_shell 2>/dev/null)
+    # The terminal's own record of its shell's name (cmd_shell), else the
+    # server's, else $SHELL's basename.
+    mine=$(T display-message -p -t "=remo:$1" '#{@remo_shell}' 2>/dev/null)
     if [ -z "$mine" ]; then
         mine=$(login_shell)
         mine=${mine##*/}
@@ -637,13 +639,31 @@ cmd_view() {
 
 # Internal: the program of a terminal.
 cmd_shell() {
+    pane=${TMUX_PANE:-}
     unset TMUX TMUX_PANE
     REMO_PROJECT=$PROJECT
     REMO_INSTANCE=$(instance)
     export REMO_PROJECT REMO_INSTANCE
     [ -z "${REMO_TERMINAL:-}" ] || export REMO_TERMINAL
     cd "$DIR" 2>/dev/null || cd "${HOME:-/}" || true
-    exec "$(login_shell)" -l
+    sh_path=$(login_shell)
+    tmux_path=${TMUX_ARG:-$TOOLS/tmux}
+    case $pane in
+        %[0-9]*)
+            [ -x "$tmux_path" ] || exec "$sh_path" -l
+            # Which name will tmux give this shell at its prompt? Not always
+            # $SHELL's basename: macOS's /bin/sh runs bash and tmux reports
+            # "bash"; a wrapper that execs another shell is the same (#316).
+            # So let the login shell itself, as the pane's foreground program,
+            # record the name tmux reports for it (pane option @remo_shell,
+            # read by busy and Ctrl-] x), then become the login shell. The
+            # line is one plain command, ";" and exec: every shell's syntax
+            # (sh, bash, zsh, fish, csh). If the note fails, the shell still
+            # starts and the server-wide @remo_shell answers as before.
+            exec "$sh_path" -c "$(q "$tmux_path") -S $(q "$SOCK") -f $(q "$CONF") set-option -p -F -t $(q "$pane") @remo_shell '#{pane_current_command}'; exec $(q "$sh_path") -l"
+            ;;
+    esac
+    exec "$sh_path" -l
 }
 
 # Internal: run a command line in a terminal (view --exec, new -- CMD).
