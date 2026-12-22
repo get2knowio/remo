@@ -1786,8 +1786,21 @@ cmd_move_pack() {
         rm -f -- "$list"
         move_fail 5 "move pack" "could not list the files of $name"
     fi
-    (cd "$dir" && COPYFILE_DISABLE=1 tar -cf - --no-recursion --null -T "$list") || rc=$?
-    rm -f -- "$list"
+    # Every name goes in as "./NAME": bsdtar (macOS) strips a leading "\"
+    # from a member name, so a Linux file named "\x" arrived as "x", and reads
+    # a list entry "-C" as "change directory" (#369). COPYFILE_DISABLE keeps
+    # macOS's tar from adding an AppleDouble "._NAME" entry for every file
+    # with extended attributes; the copy carries contents, not attributes.
+    local dotted p
+    dotted="$(mktemp "${TMPDIR:-/tmp}/remo-move-list.XXXXXX")" || { rm -f -- "$list"; exit 5; }
+    while IFS= read -r -d '' p; do
+        printf './%s\0' "$p"
+    done <"$list" >"$dotted" || rc=5
+    if (( rc == 0 )); then
+        # shellcheck disable=SC2046  # remo_tar_attr_flags prints whole words
+        (cd "$dir" && COPYFILE_DISABLE=1 tar -cf - $(remo_tar_attr_flags) --no-recursion --null -T "$dotted") || rc=$?
+    fi
+    rm -f -- "$list" "$dotted"
     (( rc == 0 )) || move_fail 5 "move pack" "tar failed (exit $rc)"
 }
 
@@ -1873,7 +1886,8 @@ cmd_move_receive() {
     staging="$(move_staging_dir "$dest" "$name" "$id")"
     rm -rf -- "$staging"
     mkdir -m 0700 -- "$staging" || move_fail 5 "move receive" "could not create $staging"
-    tar -xf - -C "$staging" --no-same-owner || rc=$?
+    # shellcheck disable=SC2046  # remo_tar_attr_flags prints whole words
+    tar -xf - -C "$staging" --no-same-owner $(remo_tar_attr_flags) || rc=$?
     if (( rc != 0 )); then
         rm -rf -- "$staging"
         move_fail 5 "move receive" "extraction failed (tar exit $rc); the staging copy was removed"

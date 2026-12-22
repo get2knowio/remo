@@ -339,7 +339,9 @@ jobs:
       # -rs prints each skip's reason, so a test silently skipping on macOS
       # (e.g. one gated on Linux-only /run/user) is visible in the log.
       # The macOS editor tests run the launcher's exec-bridge path; the local
-      # provider tests cover prerequisite detection and the Homebrew offer.
+      # provider tests cover prerequisite detection and the Homebrew offer;
+      # the move-portability tests run `remo-host move` with shasum, bsdtar,
+      # BSD du/df and the case- and normalisation-insensitive APFS (#369).
       - name: Run the host-script tests on macOS
         run: >-
           uv run --no-sync pytest --tb=short -q -rs
@@ -361,6 +363,7 @@ jobs:
           tests/unit/test_host_info.py
           tests/unit/test_bashrc_menu_hook.py
           tests/unit/test_local_setup_playbook.py
+          tests/unit/test_host_move_portability.py
           && uv run --no-sync pytest --tb=short -q -rs
           tests/unit/test_remo_ide_host.py -k macos
 
