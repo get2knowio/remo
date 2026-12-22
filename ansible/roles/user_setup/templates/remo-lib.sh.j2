@@ -1339,14 +1339,53 @@ remo_move_file_list() {
 # SHA-256 of each NUL-separated path in LIST (relative to the current
 # directory), one 64-hex line per path, in order: one hashing process per
 # batch of files, never one per file.
+#
+# The tool prints each name after its hash, and tools disagree on how: GNU
+# sha256sum escapes "\", newline and carriage return (and marks the line with
+# a leading "\"), Perl shasum only "\" and newline, and a tool that escapes
+# nothing breaks the line at a newline, shifting every later hash (#369). So a
+# name the tools could spell differently, one with "\" or a control
+# character, is hashed alone from stdin: its line then names no file at all.
 _remo_move_hash_files() {
-    local list="$1"
+    local list="$1" batch p
+    local -a tool=(shasum -a 256)
     [[ -s "$list" ]] || return 0
-    if command -v sha256sum >/dev/null 2>&1; then
-        xargs -0 sha256sum -- <"$list"
-    else
-        xargs -0 shasum -a 256 -- <"$list"
-    fi | sed 's/^\\//' | cut -c1-64
+    command -v sha256sum >/dev/null 2>&1 && tool=(sha256sum)
+    batch="$(mktemp "${TMPDIR:-/tmp}/remo-move-batch.XXXXXX")" || return 5
+    (
+        set -o pipefail
+        local LC_ALL=C
+        _flush() {
+            [[ -s "$batch" ]] || return 0
+            xargs -0 "${tool[@]}" -- <"$batch" | cut -c1-64 || return 5
+            : >"$batch" || return 5
+        }
+        while IFS= read -r -d '' p; do
+            case $p in
+                *\\* | *[[:cntrl:]]*)
+                    _flush || exit 5
+                    "${tool[@]}" <"./$p" | cut -c1-64 || exit 5
+                    ;;
+                *) printf '%s\0' "$p" >>"$batch" || exit 5 ;;
+            esac
+        done <"$list"
+        _flush || exit 5
+    )
+    local rc=$?
+    rm -f -- "$batch"
+    return "$rc"
+}
+
+# Flags that keep a move's tar from carrying or restoring extended
+# attributes, for bsdtar (macOS): it archives them as LIBARCHIVE.xattr pax
+# headers, and when run as root restores them, failing the whole extraction
+# on a filesystem that refuses one (com.apple.* on Linux). The manifest does
+# not cover attributes, so the copy never needs them. GNU tar handles neither
+# unless asked (--xattrs), so it gets no flag.
+remo_tar_attr_flags() {
+    case "$(tar --version 2>/dev/null)" in
+        *bsdtar*) printf '%s\n' --no-xattrs ;;
+    esac
 }
 
 # remo_move_manifest DIR LIST: print "files<TAB>bytes<TAB>digest<TAB>git" for
