@@ -1,4 +1,4 @@
-FROM python:3.14-slim AS builder
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS builder
 
 WORKDIR /build
 
@@ -13,7 +13,7 @@ COPY src/ src/
 RUN pip wheel --no-deps --wheel-dir /build/wheels .
 
 # -------------------------------------------------------------------
-FROM python:3.14-slim
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
 
 LABEL org.opencontainers.image.source="https://github.com/get2knowio/remo"
 LABEL org.opencontainers.image.description="Remote development environment CLI"

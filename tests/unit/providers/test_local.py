@@ -265,6 +265,70 @@ def _play_vars(extra: list[str]) -> dict:
     return json.loads(extra[1])
 
 
+
+
+class TestTooOldThroughHomebrew:
+    """Spec 043 T022: `brew install` leaves an installed-but-outdated formula
+    alone, so an outdated tmux or Caddy that Homebrew installed is offered as
+    `brew upgrade NAME`. A fake `brew` answers `list --versions`."""
+
+    @staticmethod
+    def _brew(toolbox: Path, installed: dict[str, str]) -> Path:
+        log = toolbox.parent / "brew.log"
+        cases = "\n".join(
+            f'  "list --versions {name}") echo "{name} {version}"; exit 0 ;;'
+            for name, version in installed.items()
+        )
+        _shim(
+            toolbox,
+            "brew",
+            f'echo "$*" >> "{log}"\ncase "$*" in\n{cases}\n  *) exit 1 ;;\nesac',
+        )
+        return log
+
+    @pytest.mark.parametrize(
+        ("tool", "old", "name"),
+        [("tmux", 'echo "tmux 3.3a"', "tmux >= 3.4"), ("caddy", 'echo "v2.10.0 h1:x"', "caddy >= 2.11")],
+    )
+    def test_an_outdated_formula_homebrew_installed_is_offered_as_an_upgrade(
+        self, toolbox, tool, old, name
+    ):
+        _full(toolbox)
+        _shim(toolbox, tool, old)
+        log = self._brew(toolbox, {tool: "1.0"})
+        row = _by_name(local.check_prerequisites())[name]
+        assert row.status == "missing" and row.upgrade and row.package == tool
+        assert row.install_hint == f"brew upgrade {tool}"
+        assert f"list --versions {tool}" in log.read_text()
+
+    def test_an_outdated_tool_homebrew_did_not_install_keeps_brew_install(self, toolbox):
+        _full(toolbox)
+        _shim(toolbox, "tmux", 'echo "tmux 3.3a"')
+        self._brew(toolbox, {})
+        row = _by_name(local.check_prerequisites())["tmux >= 3.4"]
+        assert row.status == "missing" and not row.upgrade
+        assert row.install_hint == "brew install tmux"
+
+    def test_a_missing_tool_is_installed_and_brew_is_not_asked_about_it(self, toolbox):
+        _full(toolbox)
+        (toolbox / "tmux").unlink()
+        log = self._brew(toolbox, {"tmux": "3.5a"})
+        row = _by_name(local.check_prerequisites())["tmux >= 3.4"]
+        assert not row.upgrade and row.install_hint == "brew install tmux"
+        assert not log.exists() or "tmux" not in log.read_text()
+
+    def test_apt_keeps_install_for_an_outdated_package(self, toolbox, monkeypatch, tmp_path):
+        _full(toolbox)
+        _shim(toolbox, "tmux", 'echo "tmux 3.3a"')
+        _shim(toolbox, "apt", "exit 0")
+        release = tmp_path / "os-release"
+        release.write_text("ID=ubuntu\nVERSION_ID=24.04\n")
+        monkeypatch.setattr(local.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(local, "OS_RELEASE_PATH", release)
+        row = _by_name(local.check_prerequisites())["tmux >= 3.4"]
+        assert not row.upgrade and row.install_hint == "sudo apt install tmux"
+
+
 class TestSetup:
     def test_registers_the_single_local_entry_and_passes_the_vars(self, ready):
         result = local.setup()

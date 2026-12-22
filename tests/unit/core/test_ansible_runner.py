@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -291,7 +289,7 @@ class TestRunPlaybookFiltered:
         mock_proc = MagicMock()
         mock_proc.poll.return_value = 2
         mock_proc.wait.return_value = 2
-        mock_popen = mocker.patch("remo_cli.core.ansible_runner.subprocess.Popen", return_value=mock_proc)
+        mocker.patch("remo_cli.core.ansible_runner.subprocess.Popen", return_value=mock_proc)
         mocker.patch("remo_cli.core.ansible_runner.time.sleep")
         mocker.patch("remo_cli.core.ansible_runner.signal.signal")
         mocker.patch("remo_cli.core.ansible_runner.print_error")
@@ -507,18 +505,22 @@ class TestRunPlaybookPluginDir:
         assert self._galaxy_calls(mock_run) == []
         assert len(self._playbook_calls(mock_run)) == 1
 
-    def test_plugin_requirements_failure_exits_before_playbook(
+    def test_plugin_requirements_failure_raises_before_playbook(
         self, mock_ansible_dir, plugin_dir, mock_run, tmp_config_dir
     ):
-        from remo_cli.core.ansible_runner import run_playbook
+        from remo_cli.core.ansible_runner import _plugin_marker_name, run_playbook
+        from remo_cli.core.errors import AnsibleCollectionsError
 
         (plugin_dir / "requirements.yml").write_text("collections: [{name: acme.cloud}]\n")
         mock_run.return_value = MagicMock(returncode=1, stderr="galaxy down")
 
-        with pytest.raises(SystemExit):
+        with pytest.raises(AnsibleCollectionsError) as info:
             run_playbook("acme_site.yml", playbook_dir=plugin_dir, verbose=True)
 
         assert self._playbook_calls(mock_run) == []
+        assert "galaxy down" in str(info.value) and info.value.exit_code == 1
+        assert info.value.requirements_file == str(plugin_dir / "requirements.yml")
+        assert not (tmp_config_dir / _plugin_marker_name(plugin_dir)).exists()
 
     def test_marker_names_differ_per_plugin_dir(self, tmp_path):
         from remo_cli.core.ansible_runner import _plugin_marker_name

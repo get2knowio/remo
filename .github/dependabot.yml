@@ -62,6 +62,9 @@ updates:
   # Nothing watched these before, so a base image could sit on an unpatched
   # tag indefinitely — the CVEs that matter for a container usually arrive via
   # the base image, not via the app's own dependencies.
+  # Each FROM is pinned as image:tag@sha256:<multi-arch index digest> (#360;
+  # tests/unit/test_docker_images_pinned.py). Dependabot moves the tag and the
+  # digest together, so the pin is updated here rather than frozen.
   - package-ecosystem: "docker"
     directories:
       - "/"

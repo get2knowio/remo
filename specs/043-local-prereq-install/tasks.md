@@ -76,9 +76,11 @@ T001 → T006; T002 → T003 → T005 → T006 → (T007, T009–T014); T015 →
 
 ## Deferred Work
 
-- [ ] T022 [Deferral] Use `brew upgrade` for a too-old tool that Homebrew itself installed (research R6 backstop)
+- [X] T022 [Deferral] Use `brew upgrade` for a too-old tool that Homebrew itself installed (research R6 backstop)
   - **Decision**: `brew install` of an outdated formula exits 0 without upgrading; the re-detection reports `still_missing`.
   - **Rationale**: needs a per-formula ownership check (`brew list --versions`) beyond this spec's scope.
   - **Acceptance**: an outdated Homebrew tmux or Caddy is offered as `brew upgrade NAME` and is present after a yes.
-- [ ] T023 [Deferral] `core/ansible_runner._ensure_collections` calls `sys.exit(1)` on a Galaxy failure, which bypasses `--json`'s error document (pre-existing for every play-running command).
+  - **Done**: `local._too_old` offers `brew upgrade` when `brew list --versions` shows the formula; `offer_install` runs it after the install batch under one yes (`tests/unit/providers/test_local.py::TestTooOldThroughHomebrew`, `test_local_install_offer.py::TestHomebrewUpgrade`).
+- [X] T023 [Deferral] `core/ansible_runner._ensure_collections` calls `sys.exit(1)` on a Galaxy failure, which bypasses `--json`'s error document (pre-existing for every play-running command).
   - **Acceptance**: it raises a typed error and `remo local setup --json` prints the error document.
+  - **Done**: `_ensure_collections` raises `core/errors.AnsibleCollectionsError` (exit 1, no marker written); `tests/unit/cli/test_local_cmd.py::TestCollectionsInstallFailure` covers text and `--json`.

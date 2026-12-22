@@ -56,6 +56,11 @@ Install these now? [y/N]
 - **After installing**, remo checks again and carries on in the same run. If the
   command fails, remo shows it with its exit status and stops before
   registering anything.
+- **Installed but too old** (a tmux older than 3.4, a Caddy older than 2.11)
+  counts as missing. When Homebrew installed it, remo offers
+  `brew upgrade NAME` instead, on its own line after the install command and
+  under the same question, because `brew install` leaves an installed formula
+  as it is. With apt, dnf and pacman the install command already upgrades it.
 - **No terminal** (a script, CI): remo prints the command and changes nothing,
   as before. `--yes` installs without asking, adding the package manager's own
   "don't ask" flag (`-y`, or `--noconfirm` for pacman) to the command it shows

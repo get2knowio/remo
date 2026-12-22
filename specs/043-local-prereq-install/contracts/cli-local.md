@@ -29,6 +29,12 @@ Install these now? [y/N]
 
 The "Install by hand" line appears only when an advice-only row is also missing.
 
+A tool Homebrew installed that is present but too old (tmux < 3.4, caddy < 2.11) is offered as
+`brew upgrade NAME` on its own line (`remo can upgrade … with Homebrew (installed but too old):`)
+after the install command, under the same single question; the commands run in turn and the
+first failure stops the rest (T022). The JSON `install.command` is the first command, or the one
+that failed; each row's `install_command` names its own.
+
 - Without a terminal: the prompt line is replaced by (stderr)
   `No terminal to ask on: nothing was installed. Run the command above yourself, or re-run with --yes.`
 - Declined: `Nothing was installed.` (stderr).
