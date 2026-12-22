@@ -230,6 +230,14 @@ when it notices a stale one, and re-running is a safe no-op when nothing changed
 
 To inspect the script instead of installing it, use `remo completion show <shell>`.
 
+To take completion away again, run `remo completion uninstall` (or name the
+shell: `remo completion uninstall zsh`). It deletes the script and, for bash and
+zsh, only the loader line `install` added to your rc file; every other line is
+left as it was, and running it again just says there is nothing to remove. This
+is also how to clear a script for a shell you don't use — older remo releases
+guessed the shell from `$SHELL`, which on macOS says zsh even for fish users, and
+the stale-script nudge names both ways out.
+
 ---
 
 ## Quick Start
@@ -991,6 +999,7 @@ remo <command> --help
 # Shell completion
 remo completion install             # Install tab completion for your shell
 remo completion show bash           # Print the activation script (also: zsh, fish)
+remo completion uninstall           # Remove it again (script and rc line)
 ```
 
 See platform-specific docs for full options:

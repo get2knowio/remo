@@ -382,3 +382,92 @@ def _append_source_line(layout: ShellLayout) -> None:
     layout.rc_path.parent.mkdir(parents=True, exist_ok=True)
     with layout.rc_path.open("a", encoding="utf-8") as fh:
         fh.write(block)
+
+
+# The comment install() writes above the loader line; uninstall() takes it
+# away with the line, so install-then-uninstall leaves the rc as it was.
+_RC_MARKER = "# remo shell completion"
+
+
+@dataclass(frozen=True)
+class UninstallOutcome:
+    """What ``uninstall`` actually removed, so the CLI can report it accurately."""
+
+    script_path: Path
+    script_removed: bool
+    rc_path: Path | None
+    rc_line_removed: bool
+    # True when, after removal, the rc file still names the script some other
+    # way (a hand-written loader line): remo never edits a line it did not
+    # write, so the CLI tells the user where it is instead.
+    rc_still_references: bool
+
+
+def uninstall(shell: str, *, home: Path | None = None) -> UninstallOutcome:
+    """Remove ``shell``'s completion script and remo's own loader line.
+
+    Idempotent: running it again finds nothing and reports nothing removed.
+    Only the exact line ``install`` writes is removed from the rc file (with
+    the marker comment and blank line ``install`` put before it, when they are
+    still directly above it); every other line keeps its bytes.
+    """
+    layout = layout_for(shell, home=home)
+
+    script_removed = False
+    try:
+        layout.script_path.unlink()
+        script_removed = True
+    except FileNotFoundError:
+        pass
+
+    if layout.rc_path is None or layout.source_line is None:
+        return UninstallOutcome(
+            script_path=layout.script_path,
+            script_removed=script_removed,
+            rc_path=None,
+            rc_line_removed=False,
+            rc_still_references=False,
+        )
+
+    rc_line_removed = _remove_source_line(layout)
+    return UninstallOutcome(
+        script_path=layout.script_path,
+        script_removed=script_removed,
+        rc_path=layout.rc_path,
+        rc_line_removed=rc_line_removed,
+        rc_still_references=_rc_references_script(layout),
+    )
+
+
+def _remove_source_line(layout: ShellLayout) -> bool:
+    """Drop remo's loader block from the rc file; True when anything went."""
+    assert layout.rc_path is not None and layout.source_line is not None
+    try:
+        raw = layout.rc_path.read_bytes()
+    except FileNotFoundError:
+        return False
+    # Bytes, not text: an rc file in another encoding must come back exactly
+    # as it was apart from the lines removed.
+    lines = raw.splitlines(keepends=True)
+    target = layout.source_line.encode("utf-8")
+    marker = _RC_MARKER.encode("utf-8")
+
+    def bare(line: bytes) -> bytes:
+        return line.rstrip(b"\r\n")
+
+    drop: set[int] = set()
+    for i, line in enumerate(lines):
+        if bare(line) != target:
+            continue
+        drop.add(i)
+        if i >= 1 and bare(lines[i - 1]) == marker and (i - 1) not in drop:
+            drop.add(i - 1)
+            if i >= 2 and bare(lines[i - 2]) == b"" and (i - 2) not in drop:
+                drop.add(i - 2)
+    if not drop:
+        return False
+    kept = b"".join(line for i, line in enumerate(lines) if i not in drop)
+    # Written in place rather than replaced: ~/.zshrc is often a symlink into
+    # a dotfiles repository, and a rename would turn it into a plain file.
+    layout.rc_path.write_bytes(kept)
+    return True
