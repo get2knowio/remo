@@ -47,6 +47,10 @@ audit are in the readiness ledger
   images, after a 7-day cooldown (`.github/dependabot.yml`). Major updates
   arrive one per pull request.
 - Code scanning (CodeQL) and dependency review run on every pull request.
+- Pull-request titles must be Conventional Commit headers, because a squash
+  merge's message is the title and release-please builds the version and
+  changelog from it. `pr-title.yml` checks them
+  ([CONTRIBUTING](../CONTRIBUTING.md#pull-request-titles)).
 
 ## Vulnerability reporting
 
