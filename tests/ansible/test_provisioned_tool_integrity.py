@@ -59,3 +59,25 @@ def test_reference_cli_downloads_one_verified_package_and_installs_it_offline() 
     assert set(argv[2:-1]) == {"--global", "--ignore-scripts", "--offline"}
     assert argv[-1].endswith("/devcontainers-cli.tgz")
     assert any(task["ansible.builtin.file"]["state"] == "absent" for task in update["always"])
+
+
+def test_tasks_that_run_on_a_local_machine_never_use_unarchive() -> None:
+    """ansible.builtin.unarchive needs GNU tar; a Mac has only BSD tar.
+
+    The tmux and ide roles run on the user's own machine during
+    `remo local setup`, so they unpack with a plain `tar` command instead.
+    (The deacon role runs only on remote Linux hosts.)
+    """
+
+    def modules(tasks: list[dict]) -> set[str]:
+        found: set[str] = set()
+        for task in tasks or []:
+            found |= {key for key in task if key.startswith(("ansible.", "unarchive"))}
+            for nested in ("block", "rescue", "always"):
+                found |= modules(task.get(nested, []))
+        return found
+
+    for role in ("tmux", "ide"):
+        for path in sorted((ROLES / role / "tasks").glob("*.yml")):
+            used = modules(yaml.safe_load(path.read_text()))
+            assert not used & {"ansible.builtin.unarchive", "unarchive"}, path
