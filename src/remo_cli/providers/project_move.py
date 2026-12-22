@@ -55,6 +55,7 @@ from remo_cli.core.project_move import (
     human_bytes,
     new_move_id,
     space_needed,
+    stale_name_form,
 )
 from remo_cli.core.remo_host_client import (
     RemoHostClientError,
@@ -610,6 +611,7 @@ def _fresh_move(
             raise MoveVerificationError(
                 stage.value,
                 f"The copy of {name} on {target.name} does not match {source.name}: {difference}. "
+                + _upgrade_hint(source, target, source_manifest, copy_manifest)
                 + _where(stage, name, source, target, staging_cleaned, dst.dest),
             )
         stage = Stage.VERIFIED
@@ -737,6 +739,23 @@ def _discard(target: _Host, name: str, move_id: str, path_words: list[str]) -> b
         return True
     except (ProviderError, Exception):  # noqa: BLE001 — reported in the message instead
         return False
+
+
+def _upgrade_hint(
+    source: _Host, target: _Host, source_manifest: Manifest, copy_manifest: Manifest
+) -> str:
+    """When one host's tools still compare file names byte for byte, the copy
+    may differ only in how a name is spelled (#369): name that host and how to
+    upgrade it, so the user is not left with an unexplained mismatch."""
+    stale = stale_name_form(source_manifest, copy_manifest)
+    if stale is None:
+        return ""
+    old = source if stale == "source" else target
+    other = target if old is source else source
+    return (
+        f"{old.name}'s host tools compare file names the old way, unlike {other.name}'s; upgrade them "
+        f"({upgrade_command_for(old.host)}) and run the same command again. "
+    )
 
 
 def _where(
@@ -890,8 +909,9 @@ def _finish_retire(
     if difference is not None:
         raise MoveVerificationError(
             Stage.INSTALLED.value,
-            f"{name} is on both {source.name} and {target.name}, and they differ: {difference}. Nothing was "
-            f"retired. Keep the one you want and remove the other from its host's list "
+            f"{name} is on both {source.name} and {target.name}, and they differ: {difference}. "
+            + _upgrade_hint(source, target, source_manifest, copy_manifest)
+            + "Nothing was retired. Keep the one you want and remove the other from its host's list "
             f"(remo projects remove HOST {name}).",
         )
     result = MoveResult(

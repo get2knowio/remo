@@ -10,9 +10,11 @@ second run finishes the move or reports that it already happened.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import subprocess
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -454,6 +456,80 @@ def test_a_copy_that_differs_is_discarded_and_nothing_retired(world: World) -> N
         world.move()
     assert e.value.stage == "copied"
     assert "partial copy on box was removed" in str(e.value)
+    _assert_intact_on_source(world)
+
+
+# A destination that extracts every name in NFD, as a Mac's tar does (#369).
+NFD_TAR = """#!/bin/sh
+/usr/bin/tar "$@"; rc=$?
+if [ "$1" = "-xf" ] && [ "$rc" = 0 ]; then
+    python3 -c '
+import os, sys, unicodedata
+for top, dirs, files in os.walk(sys.argv[1], topdown=False):
+    for n in dirs + files:
+        d = unicodedata.normalize("NFD", n)
+        if d != n:
+            os.rename(os.path.join(top, n), os.path.join(top, d))
+' "$4" || exit 9
+fi
+exit $rc
+"""
+
+CAFE_NFC = unicodedata.normalize("NFC", "caf\u00e9")
+CAFE_NFD = unicodedata.normalize("NFD", "caf\u00e9")
+
+
+def test_a_destination_that_spells_names_in_nfd_receives_a_verified_copy(world: World) -> None:
+    """Names are compared in one form (NFC), so a copy whose names a Mac's
+    tar rewrote in NFD is the same copy, and the move completes."""
+    folder = world["laptop"].projects / "app"
+    (folder / CAFE_NFC).mkdir(parents=True)
+    (folder / CAFE_NFC / "menu.txt").write_text("espresso\n")
+    (folder / f"{CAFE_NFC}.txt").write_text("latte\n")
+    (folder / "lien").symlink_to(f"{CAFE_NFC}.txt")
+    world["box"].shim("tar", NFD_TAR)
+    result = world.move()
+    assert result.outcome == "moved"
+    moved = world["box"].projects / "app"
+    assert (moved / CAFE_NFD / "menu.txt").read_text() == "espresso\n"
+    assert (moved / f"{CAFE_NFD}.txt").read_text() == "latte\n"
+    assert not folder.exists()
+
+
+def test_both_spellings_of_one_name_are_refused_before_anything_stops(world: World) -> None:
+    folder = world["laptop"].projects / "app"
+    folder.mkdir()
+    (folder / f"{CAFE_NFC}.txt").write_text("one\n")
+    (folder / f"{CAFE_NFD}.txt").write_text("two\n")
+    with pytest.raises(PreconditionError, match="laptop: two names differ only in their Unicode form"):
+        world.move()
+    assert sorted(p.name for p in folder.iterdir()) == sorted([f"{CAFE_NFC}.txt", f"{CAFE_NFD}.txt"])
+    assert not list(world["box"].projects.iterdir())
+    assert not any(w.startswith("Stopping") for w in world.progress)
+
+
+def test_a_host_whose_tools_compare_names_the_old_way_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Host tools from before #369 hash names byte for byte. When the digests
+    then differ, the user is told which host to upgrade instead of being left
+    with an unexplained mismatch."""
+    world["laptop"].make_repo()
+    real = project_move._Host.manifest
+
+    def manifest(self: Any, words: list[str]) -> Any:
+        got = real(self, words)
+        if self.name == "box":
+            return dataclasses.replace(got, names=None, digest="0" * 64)
+        return got
+
+    monkeypatch.setattr(project_move._Host, "manifest", manifest)
+    with pytest.raises(MoveVerificationError) as e:
+        world.move()
+    text = str(e.value)
+    assert "Unicode spelling of a file name" in text
+    assert "box's host tools compare file names the old way, unlike laptop's" in text
+    assert "remo configure box" in text
     _assert_intact_on_source(world)
 
 

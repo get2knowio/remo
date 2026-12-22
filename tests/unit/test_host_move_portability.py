@@ -62,31 +62,46 @@ def _sha256_tool() -> list[str]:
     raise AssertionError("no SHA-256 tool (sha256sum or shasum) on this host")
 
 
+def _form(path: bytes) -> bytes:
+    """A path as the manifest compares it (#369): each component that is valid
+    UTF-8 in Unicode NFC, any other component byte for byte."""
+    parts = []
+    for part in path.split(b"/"):
+        try:
+            parts.append(unicodedata.normalize("NFC", part.decode("utf-8")).encode("utf-8"))
+        except UnicodeDecodeError:
+            parts.append(part)
+    return b"/".join(parts)
+
+
 def _records(root: Path) -> list[bytes]:
-    """The manifest's records for ROOT, one per file or symlink, in C order."""
+    """The manifest's records for ROOT, one per file or symlink, ordered by
+    the compared (NFC) form of the path."""
     paths: list[bytes] = []
     for dirpath, dirnames, filenames in os.walk(os.fsencode(root)):
         for name in [*dirnames, *filenames]:
             paths.append(os.path.relpath(os.path.join(dirpath, name), os.fsencode(root)))
     records: list[bytes] = []
-    for rel in sorted(set(paths)):
+    for form, rel in sorted((_form(p), p) for p in set(paths)):
         full = os.path.join(os.fsencode(root), rel)
         if os.path.islink(full):
-            records.append(b"l\0" + rel + b"\0-\0" + os.readlink(full) + b"\0")
+            records.append(b"l\0" + form + b"\0-\0" + _form(os.readlink(full)) + b"\0")
         elif os.path.isfile(full):
             x = b"x" if os.access(full, os.X_OK) else b"-"
             with open(full, "rb") as fh:
                 h = hashlib.sha256(fh.read()).hexdigest().encode()
-            records.append(b"f\0" + rel + b"\0" + x + b"\0" + h + b"\0")
+            records.append(b"f\0" + form + b"\0" + x + b"\0" + h + b"\0")
     return records
 
 
 def _expected_manifest(root: Path) -> tuple[int, str]:
     """(files, digest) by the definition in remo-lib.sh's remo_move_manifest.
 
-    Every entry under ROOT in C (byte) order; files and symlinks only. A
-    regular file contributes ``f NUL path NUL x|- NUL sha256 NUL``, a symlink
-    ``l NUL path NUL - NUL target NUL``; the digest is the SHA-256 of them all.
+    Every file and symlink under ROOT, ordered by the compared form of its
+    path (_form: NFC per UTF-8 component, other bytes as they are). A regular
+    file contributes ``f NUL path NUL x|- NUL sha256 NUL``, a symlink
+    ``l NUL path NUL - NUL target NUL`` (the target in compared form too); the
+    digest is the SHA-256 of them all.
     """
     records = _records(root)
     return len(records), hashlib.sha256(b"".join(records)).hexdigest()
@@ -101,6 +116,7 @@ def _make_tree(folder: Path) -> Path:
     (folder / "run.sh").chmod(0o755)
     (folder / "link").symlink_to("run.sh")
     (folder / "odd\nlink").symlink_to("back\\slash.txt")
+    (folder / "lien").symlink_to("sub/ünïcödé.txt")
     return folder
 
 
@@ -303,21 +319,12 @@ def _folds(folder: Path, a: str, b: str) -> bool:
         shutil.rmtree(probe)
 
 
-NFC = unicodedata.normalize("NFC", "caf\u00e9.txt")
-NFD = unicodedata.normalize("NFD", "caf\u00e9.txt")
-
-
-@pytest.mark.parametrize(
-    ("first", "second"),
-    [("Readme.md", "README.md"), (NFC, NFD)],
-    ids=["case-only", "unicode-normalisation"],
-)
-def test_names_the_destination_folds_together_are_refused(dst: Host, first: str, second: str) -> None:
+def test_a_case_only_collision_the_destination_folds_is_refused(dst: Host) -> None:
     """A Linux tree can hold two names that a Mac's default filesystem (case-
-    and normalisation-insensitive) folds into one. The copy then has one file
-    fewer than the source, and verification refuses the move; on a filesystem
-    that keeps both, the copy verifies."""
-    assert first != second
+    insensitive) folds into one. The copy then has one file fewer than the
+    source, and verification refuses the move; on a filesystem that keeps
+    both, the copy verifies."""
+    first, second = "Readme.md", "README.md"
     entries = [(first, b"first\n"), (second, b"second\n"), ("other.txt", b"other\n")]
     source_tree = dst.root / "source-tree"
     source_tree.mkdir()
@@ -338,6 +345,253 @@ def test_names_the_destination_folds_together_are_refused(dst: Host, first: str,
         assert difference == "the copy has 2 files, the source 3"
     else:
         assert difference is None
+
+
+# ---------------------------------------------------------------------------
+# names in one Unicode form (#369)
+# ---------------------------------------------------------------------------
+
+NFC = unicodedata.normalize("NFC", "caf\u00e9")
+NFD = unicodedata.normalize("NFD", "caf\u00e9")
+assert NFC != NFD
+
+
+def _unicode_tree(folder: Path, form: str) -> Path:
+    """The same tree with every non-ASCII name spelled in FORM: a file, a
+    folder, a file inside it and a symlink whose target is non-ASCII."""
+    def n(text: str) -> str:
+        return unicodedata.normalize(form, text)
+
+    (folder / n("dossier \u00e9t\u00e9")).mkdir(parents=True)
+    (folder / n("caf\u00e9.txt")).write_bytes(b"coffee\n")
+    (folder / n("dossier \u00e9t\u00e9") / n("\u00fcber.md")).write_bytes(b"inner\n")
+    (folder / n("\u00c5ngstr\u00f6m.sh")).write_text("#!/bin/sh\n")
+    (folder / n("\u00c5ngstr\u00f6m.sh")).chmod(0o755)
+    (folder / "plain.txt").write_bytes(b"ascii\n")
+    (folder / "lien").symlink_to(n("dossier \u00e9t\u00e9/\u00fcber.md"))
+    return folder
+
+
+def test_nfc_and_nfd_spellings_of_a_tree_have_one_digest(src: Host, dst: Host) -> None:
+    """A Mac's tar writes the names it extracts in NFD; a Linux tree is
+    usually NFC. The two copies hold the same files, so their manifests must
+    agree, and equal the definition (NFC paths and link targets)."""
+    composed = _unicode_tree(src.projects / "app", "NFC")
+    decomposed = _unicode_tree(dst.projects / "app", "NFD")
+    a = _manifest(src, "--project", "app")
+    b = _manifest(dst, "--project", "app")
+    assert (a["files"], a["digest"]) == (b["files"], b["digest"]) == _expected_manifest(composed)
+    assert _expected_manifest(decomposed) == _expected_manifest(composed)
+    assert a["names"] == b["names"] == "nfc"
+    assert describe_difference(_as_manifest(a), _as_manifest(b)) is None
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(f"{NFC}.txt", f"{NFD}.txt"), (f"{NFC}/a.txt", f"{NFD}/b.txt")],
+    ids=["two-files", "two-folders"],
+)
+def test_both_spellings_of_one_name_in_a_tree_are_refused(src: Host, first: str, second: str) -> None:
+    """A Linux tree can hold a name in NFC and in NFD at once. A Mac cannot,
+    and a manifest comparing names in NFC could not tell the two apart, so the
+    move is refused before anything is stopped (move state --estimate) and
+    the manifest itself refuses too."""
+    folder = src.projects / "app"
+    folder.mkdir()
+    probe = src.root / "probe-fs"
+    probe.mkdir()
+    if _folds(probe, f"{NFC}.txt", f"{NFD}.txt"):
+        pytest.skip("this filesystem folds NFC and NFD into one name, so it cannot hold both spellings")
+    for i, name in enumerate((first, second, "other.txt")):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(f"{i}\n")
+    for words in (("move", "state", "--name", "app", "--estimate"), ("move", "manifest", "--project", "app")):
+        result = src.run(*words, "--json")
+        assert result.returncode == 3, (words, result.stdout, result.stderr)
+        assert result.stdout == b""
+        err = result.stderr.decode()
+        assert "differ only in their Unicode form" in err and f"'{NFC}" in err, err
+        assert err.strip().splitlines()[-1].startswith("remo-host: move: two names"), err
+
+
+def _create_or_skip(path: Path, data: bytes) -> None:
+    try:
+        path.write_bytes(data)
+    except OSError as e:  # APFS refuses a name that is not valid UTF-8
+        pytest.skip(f"this filesystem cannot hold a name that is not UTF-8: {e}")
+
+
+def test_a_name_that_is_not_utf8_is_compared_byte_for_byte(src: Host) -> None:
+    """Only a component that is valid UTF-8 has an NFC form; any other
+    component (a Latin-1 name, an overlong form, a surrogate) passes through
+    unchanged and never breaks the manifest, while the NFD folder that holds
+    it is still compared in NFC."""
+    folder = src.projects / "app"
+    nfd_dir = os.fsencode(folder) + b"/" + NFD.encode()
+    os.makedirs(nfd_dir)
+    _create_or_skip(Path(os.fsdecode(nfd_dir + b"/latin1-\xe9.txt")), b"latin\n")
+    _create_or_skip(Path(os.fsdecode(os.fsencode(folder) + b"/overlong-\xc0\xaf")), b"overlong\n")
+    _create_or_skip(Path(os.fsdecode(os.fsencode(folder) + b"/surrogate-\xed\xa0\x80")), b"surrogate\n")
+    _create_or_skip(Path(os.fsdecode(os.fsencode(folder) + b"/mixed-\xff-" + NFD.encode())), b"mixed\n")
+    doc = _manifest(src, "--project", "app")
+    assert (doc["files"], doc["digest"]) == _expected_manifest(folder)
+    assert b"/latin1-\xe9.txt" in b"".join(_records(folder))
+    assert NFC.encode() + b"/latin1-" in b"".join(_records(folder))
+
+
+#: An ASCII tree's digest by the definition before names were normalised
+#: (main at 2887756). Normalising never changes ASCII, so a host with this
+#: change and a host without it agree on every such tree.
+ASCII_DIGEST = "8380ec1503a99ab83793f57628bcbd5e6582ae314f87165c33a094ef09991bcf"
+
+
+def test_an_ascii_tree_keeps_the_digest_it_had_before(src: Host) -> None:
+    folder = src.projects / "app"
+    (folder / "src" / "empty").mkdir(parents=True)
+    (folder / "README.md").write_bytes(b"read me\n")
+    (folder / "src" / "main.py").write_bytes(b"print(1)\n")
+    (folder / "src" / "Z.txt").write_bytes(b"capital\n")
+    (folder / "run.sh").write_bytes(b"#!/bin/sh\n")
+    (folder / "run.sh").chmod(0o755)
+    (folder / "link").symlink_to("src/main.py")
+    doc = _manifest(src, "--project", "app")
+    assert (doc["files"], doc["digest"]) == (5, ASCII_DIGEST)
+
+
+# The normaliser: Perl's Unicode::Normalize, else python3, else a refusal.
+FAILING = "#!/bin/sh\nexit 127\n"
+
+
+def _perl_normalises() -> bool:
+    perl = shutil.which("perl", path="/usr/bin:/bin")
+    return perl is not None and subprocess.run([perl, "-MUnicode::Normalize", "-e", "1"]).returncode == 0
+
+
+def _python_normalises() -> bool:
+    py = shutil.which("python3", path="/usr/bin:/bin")
+    return py is not None and subprocess.run([py, "-c", "import unicodedata"], capture_output=True).returncode == 0
+
+
+@pytest.mark.parametrize("engine", ["perl", "python3"])
+def test_each_normaliser_gives_the_definition(src: Host, engine: str) -> None:
+    if not (_perl_normalises() if engine == "perl" else _python_normalises()):
+        pytest.skip(f"{engine} cannot normalise Unicode on this host")
+    src.shim("python3" if engine == "perl" else "perl", FAILING)
+    folder = _unicode_tree(src.projects / "app", "NFD")
+    doc = _manifest(src, "--project", "app")
+    assert (doc["files"], doc["digest"]) == _expected_manifest(folder)
+
+
+TRICKY_NAMES = [
+    "plain",
+    NFC,
+    NFD,
+    "\u212b",  # ANGSTROM SIGN: NFC is U+00C5
+    "\u1100\u1161",  # Hangul jamo: NFC composes them into one syllable
+    "a\u0301\u0327",  # marks out of canonical order
+    "\u0958",  # a composition exclusion: NFC keeps it decomposed
+    "\ufdd0\uffff",  # noncharacters are valid UTF-8
+    "\U0001f600 emoji",
+    f"{NFD}/{NFD}/x",
+]
+TRICKY_BYTES = [n.encode() for n in TRICKY_NAMES] + [
+    b"latin1-\xe9",
+    b"overlong-\xc0\xaf",
+    b"surrogate-\xed\xa0\x80",
+    b"too-high-\xf4\x90\x80\x80",
+    b"truncated-\xe2\x82",
+    b"\xff/" + NFD.encode(),
+]
+
+
+@pytest.mark.parametrize("engine", ["perl", "python3"])
+def test_the_normalisers_agree_name_for_name(src: Host, engine: str) -> None:
+    """Two hosts may pick different normalisers; both must give the same
+    form for every name, including the ones that are not UTF-8."""
+    if not (_perl_normalises() if engine == "perl" else _python_normalises()):
+        pytest.skip(f"{engine} cannot normalise Unicode on this host")
+    src.shim("python3" if engine == "perl" else "perl", FAILING)
+    assert BASH is not None
+    listing = b"".join(n + b"\0" for n in TRICKY_BYTES)
+    mapped = subprocess.run(
+        [BASH, "-c", f'. "{src.bin}/remo-lib.sh"; _remo_move_nfc map'],
+        input=listing, capture_output=True, env=src.env(),
+    )
+    assert mapped.returncode == 0, mapped.stderr.decode()
+    assert mapped.stdout.split(b"\0")[:-1] == [_form(n) for n in TRICKY_BYTES]
+
+
+    def pairs(names: list[bytes]) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [BASH, "-c", f'. "{src.bin}/remo-lib.sh"; _remo_move_nfc pairs'],
+            input=b"".join(n + b"\0" for n in names), capture_output=True, env=src.env(),
+        )
+
+    # NFC and NFD of one name are one name: "pairs" refuses, naming its form.
+    clash = pairs(TRICKY_BYTES)
+    assert (clash.returncode, clash.stdout) == (3, NFC.encode()), clash
+    distinct = [n for n in TRICKY_BYTES if n != NFD.encode()]
+    paired = pairs(distinct)
+    assert paired.returncode == 0, paired.stderr.decode()
+    fields = paired.stdout.split(b"\0")[:-1]
+    assert list(zip(fields[0::2], fields[1::2])) == [(n, f) for f, n in sorted((_form(n), n) for n in distinct)]
+
+
+def test_without_a_normaliser_only_a_non_ascii_tree_is_refused(src: Host, dst: Host) -> None:
+    """With neither Perl's Unicode::Normalize nor python3 a host cannot put
+    names in one form; it says so rather than hash them differently. An ASCII
+    tree needs no normaliser."""
+    for host in (src, dst):
+        host.shim("perl", FAILING)
+        host.shim("python3", FAILING)
+    _unicode_tree(src.projects / "app", "NFC")
+    for words in (("move", "state", "--name", "app", "--estimate"), ("move", "manifest", "--project", "app")):
+        result = src.run(*words, "--json")
+        assert result.returncode == 3, (words, result.stderr)
+        assert "needs Perl's Unicode::Normalize or python3" in result.stderr.decode()
+    plain = dst.projects / "app"
+    plain.mkdir()
+    (plain / "a.txt").write_bytes(b"a\n")
+    doc = _manifest(dst, "--project", "app")
+    assert (doc["files"], doc["digest"]) == _expected_manifest(plain)
+
+
+def test_a_symlink_to_a_non_ascii_name_needs_the_normaliser_too(src: Host) -> None:
+    """Every name is ASCII but one link's target: the target is compared in
+    its form too, so without a normaliser the manifest refuses."""
+    folder = src.projects / "app"
+    folder.mkdir()
+    (folder / "link").symlink_to(NFD)
+    doc = _manifest(src, "--project", "app")
+    assert (doc["files"], doc["digest"]) == _expected_manifest(folder)
+    src.shim("perl", FAILING)
+    src.shim("python3", FAILING)
+    result = src.run("move", "manifest", "--project", "app", "--json")
+    assert result.returncode == 3, result.stderr
+    assert "needs Perl's Unicode::Normalize or python3" in result.stderr.decode()
+
+
+@pytest.mark.parametrize(("pack_with", "receive_with"), TAR_PAIRS, ids=[f"{a}-to-{b}" for a, b in TAR_PAIRS])
+def test_a_git_checkout_with_non_ascii_names_verifies(src: Host, dst: Host, pack_with: str, receive_with: str) -> None:
+    """A Mac's tar extracts names in NFD while the Git index holds them in
+    NFC; git there must still report the copy's working tree as the source's
+    (core.precomposeUnicode), or the move is refused on the Git summary."""
+    repo = src.make_repo()
+    (repo / f"{NFC}.txt").write_bytes(b"tracked\n")
+    (repo / NFC).mkdir()
+    (repo / NFC / "inner.txt").write_bytes(b"inner\n")
+    src.git(repo, "add", "-A")
+    src.git(repo, "commit", "-q", "-m", "unicode")
+    (repo / f"untracked-{NFC}.txt").write_bytes(b"untracked\n")
+    _use_tar(src, pack_with)
+    _use_tar(dst, receive_with)
+    packed = src.run("move", "pack", "--project", "app")
+    assert packed.returncode == 0, packed.stderr.decode()
+    received = dst.run("move", "receive", "--name", "app", "--move-id", MOVE_ID, "--json", stdin=packed.stdout)
+    assert received.returncode == 0, received.stderr.decode()
+    source = _as_manifest(_manifest(src, "--project", "app"))
+    copy = _as_manifest(_manifest(dst, "--staging", MOVE_ID, "--name", "app"))
+    assert describe_difference(source, copy) is None, (source, copy)
 
 
 # ---------------------------------------------------------------------------

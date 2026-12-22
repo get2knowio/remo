@@ -1579,16 +1579,19 @@ move_write_record() {
 }
 
 # The manifest of DIR over the NUL-separated LIST as the JSON object body.
+# "names":"nfc" says paths were compared in NFC (#369); a host without it
+# compares them byte for byte, which differs only for a name not in NFC.
+# Returns remo_move_manifest's status.
 move_manifest_json() {
     local out files bytes digest git head refs status git_json=null
-    out="$(remo_move_manifest "$1" "$2")" || return 5
+    out="$(remo_move_manifest "$1" "$2")" || return
     IFS=$'\t' read -r files bytes digest git <<<"$out"
     if [[ "$git" != none ]]; then
         read -r head refs status <<<"$git"
         git_json="$(printf '{"head":"%s","refs_digest":"%s","status_digest":"%s"}' \
             "$(json_escape "$head")" "$refs" "$status")"
     fi
-    printf '"files":%d,"bytes":%d,"digest":"%s","git":%s' "$files" "$bytes" "$digest" "$git_json"
+    printf '"files":%d,"bytes":%d,"digest":"%s","git":%s,"names":"nfc"' "$files" "$bytes" "$digest" "$git_json"
 }
 
 # ---------------------------------------------------------------------------
@@ -1641,6 +1644,16 @@ cmd_move_state() {
                 list="$(mktemp "${TMPDIR:-/tmp}/remo-move-list.XXXXXX")" || exit 5
                 if ! remo_move_file_list "$dir" "$all" "$list"; then
                     rm -f -- "$list"
+                    move_fail 5 "move state" "could not list the files of $name"
+                fi
+                # Refuse here, before anything is stopped or copied, a tree
+                # whose names the manifest could not compare (#369).
+                local prc=0
+                remo_move_name_pairs "$list" "$list.pairs" || prc=$?
+                rm -f -- "$list.pairs"
+                if (( prc != 0 )); then
+                    rm -f -- "$list"
+                    (( prc == 3 )) && exit 3
                     move_fail 5 "move state" "could not list the files of $name"
                 fi
                 est_f="$(tr -cd '\000' <"$list" | wc -c | tr -d ' ')"
@@ -1843,9 +1856,11 @@ cmd_move_manifest() {
         move_fail 2 "move manifest" "give --project NAME, or --staging ID with --name NAME"
     fi
     if (( rc == 0 )); then
-        body="$(move_manifest_json "$dir" "$list")" || rc=5
+        body="$(move_manifest_json "$dir" "$list")" || rc=$?
     fi
     rm -f -- "$list"
+    # 3: the names cannot be compared; remo_move_name_pairs said why.
+    (( rc != 3 )) || exit 3
     (( rc == 0 )) || move_fail 5 "move manifest" "could not compute the manifest"
     printf '{"protocol_version":%d,%s}\n' "$PROTOCOL_VERSION" "$body"
 }
