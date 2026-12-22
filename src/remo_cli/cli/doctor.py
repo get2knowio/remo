@@ -53,6 +53,10 @@ def doctor(names: tuple[str, ...], all_hosts: bool, as_json: bool, timeout: floa
     from remo_cli.core.known_hosts import match_host_name
     from remo_cli.core.output import emit_json
 
+    from remo_cli.core.stale_scripts import suppress
+
+    # Doctor reports each host's tools version as a check of its own.
+    suppress()
     version = remo_cli.__version__
     checks, hosts = run_workstation_checks(
         version=version, remo_home=get_remo_home_readonly(), ansible_dir=get_ansible_dir()

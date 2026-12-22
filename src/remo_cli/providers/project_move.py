@@ -65,6 +65,7 @@ from remo_cli.core.remo_host_client import (
     remo_host_command_words,
     run_remo_host_words,
 )
+from remo_cli.core.stale_scripts import note_scripts_version
 from remo_cli.core.validation import validate_project_name
 from remo_cli.models.host import KnownHost
 from remo_cli.providers.projects import _host_tools_too_old, resolve_host
@@ -217,6 +218,7 @@ class _Host:
             raise self.unreachable(e) from e
         except RemoHostClientError as e:
             raise OperationFailedError(f"{self.name}: {e}") from e
+        note_scripts_version(self.host, caps.host_tools_version, host_kind=caps.host_kind)
         if not set(operations) <= set(caps.operations):
             raise self.too_old(what)
 

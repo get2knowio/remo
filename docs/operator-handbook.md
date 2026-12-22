@@ -111,7 +111,10 @@ Backup, restore and rebuilding entries from what providers actually have:
 
 Two things upgrade separately: remo itself on your workstation, and the tools
 on each host. Neither happens behind your back; `remo shell` offers a host
-upgrade and waits for an answer. Every upgrade is safe to re-run, so an
+upgrade and waits for an answer, and other host commands warn (once, on
+stderr) when a host's scripts are older than remo. Upgrading remo alone never
+refreshes a host's scripts: run the host upgrade afterwards (`remo local setup`
+for this machine). Every upgrade is safe to re-run, so an
 interrupted one is finished by running it again.
 
 ```bash

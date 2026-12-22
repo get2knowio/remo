@@ -18,6 +18,17 @@ def _no_ambient_tab_identity(monkeypatch):
         monkeypatch.delenv(variable, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_stale_scripts_warning():
+    """The stale-scripts warning is said once per process (one invocation);
+    each test is an invocation of its own."""
+    from remo_cli.core import stale_scripts
+
+    stale_scripts._reset()
+    yield
+    stale_scripts._reset()
+
+
 @pytest.fixture
 def tmp_config_dir(tmp_path):
     """Provide a temporary config directory and set REMO_HOME to it."""
