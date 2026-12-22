@@ -1,24 +1,51 @@
-project_type: ansible_playbook
+project_type: python
 github:
   owner: get2knowio
   repo: remo
   default_branch: main
+# The same gates CI runs (.github/workflows/ci.yml); `uv sync` installs the
+# workspace once, so each gate runs with --no-sync. No model is named here: the
+# tool's default applies.
 validation:
+  sync_cmd:
+  - uv
+  - sync
+  - --all-extras
   format_cmd:
-  - yamllint
-  - .
+  - uv
+  - run
+  - --no-sync
+  - ruff
+  - format
+  - --check
+  - --exclude
+  - src/remo_cli/web
+  - src/remo_cli
+  - scripts/release_manifest.py
+  - scripts/release_integrity.py
   lint_cmd:
-  - ansible-lint
+  - uv
+  - run
+  - --no-sync
+  - ruff
+  - check
+  - src/remo_cli
+  - plugins
+  - scripts/release_manifest.py
+  - scripts/release_integrity.py
+  typecheck_cmd:
+  - uv
+  - run
+  - --no-sync
+  - mypy
+  - src
   test_cmd:
-  - ansible-playbook
-  - --syntax-check
-  - site.yml
+  - uv
+  - run
+  - --no-sync
+  - pytest
   timeout_seconds: 300
   max_errors: 50
-model:
-  model_id: claude-opus-4-5-20251101
-  max_tokens: 64000
-  temperature: 0.0
 notifications:
   enabled: false
 parallel:
