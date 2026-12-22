@@ -164,8 +164,12 @@ choose_tmux() {
     [ -f "$CONF" ] || die 3 "remo's tmux configuration is missing ($CONF)"
 }
 
+# -u: always send UTF-8 to the terminal. Without it tmux trusts LANG/LC_*
+# and, when none says UTF-8, draws every non-ASCII character as "_". A
+# runtime's exec into a Dev Container passes no locale, so that was the
+# common case (Claude Code's markers, box drawing, any accented name).
 T() {
-    "$TMUX_BIN" -S "$SOCK" -f "$CONF" "$@"
+    "$TMUX_BIN" -u -S "$SOCK" -f "$CONF" "$@"
 }
 
 # tmux expands a start directory (-c) as a format, so a folder named with
