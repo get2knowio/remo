@@ -202,7 +202,10 @@ What remo does with `playbook_dir`:
 
 - Installs `DIR/requirements.yml` (if present) once, and again whenever it
   changes, under a marker of its own — after remo's own requirements, so list
-  only the collections you add.
+  only the collections you add. If `ansible-galaxy` fails, `run_playbook`
+  raises `AnsibleCollectionsError` (an `OperationFailedError`) before any play
+  runs; let it propagate, so the command exits 1 and `--json` prints its error
+  document.
 - Runs `ansible-playbook DIR/<name>` **from remo's `ansible/` directory**, so
   remo's `ansible.cfg` applies and remo's shared roles (`user_setup`, `docker`,
   `tmux`, …) resolve by name. Roles in `DIR/roles/` resolve too (Ansible looks

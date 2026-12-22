@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 from click.testing import CliRunner
@@ -361,6 +362,56 @@ class TestSetupOffer:
         assert result.exit_code == 2
         _one_document(result.stdout)
         assert played.call_count == 0
+
+
+@pytest.fixture
+def galaxy_down(mocker, monkeypatch, tmp_path, tmp_config_dir):
+    """Everything present; the real run_playbook runs, and ansible-galaxy fails."""
+    from remo_cli.core import ansible_runner
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    monkeypatch.setattr(provider, "current_manager", lambda: "brew")
+    mocker.patch.object(provider, "check_prerequisites", return_value=FIXED)
+    mocker.patch.object(provider, "find_bash", return_value=("/b/bash", "5.2"))
+    mocker.patch.object(provider, "detect_devcontainer_runtime", return_value=("deacon", "/b/d"))
+    mocker.patch.object(provider, "detect_tmux", return_value=None)
+    mocker.patch.object(provider, "detect_caddy", return_value=None)
+    mocker.patch.object(ansible_runner, "_find_co_installed", side_effect=lambda n: f"/bin/{n}")
+    calls: list[list[str]] = []
+
+    def fake_run(argv, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        calls.append(list(argv))
+        assert argv[0] == "/bin/ansible-galaxy", f"ran past the failed install: {argv}"
+        return subprocess.CompletedProcess(argv, 1, "", "ERROR! galaxy.example unreachable")
+
+    mocker.patch.object(ansible_runner.subprocess, "run", side_effect=fake_run)
+    return calls, tmp_config_dir
+
+
+class TestCollectionsInstallFailure:
+    """Spec 043 T023: a Galaxy failure is a typed error, not a bare exit, so
+    `--json` callers get their error document (exit status unchanged: 1)."""
+
+    def test_text_mode_prints_the_error_and_exits_1(self, runner, galaxy_down):
+        calls, home = galaxy_down
+        result = runner.invoke(local, ["setup"])
+        assert result.exit_code == 1, result.output
+        assert "Failed to install Ansible collections" in result.output
+        assert "galaxy.example unreachable" in result.output
+        assert [c[0] for c in calls] == ["/bin/ansible-galaxy"]
+        assert provider.get_local_host() is None
+        assert not (home / "collections.lock").exists()
+
+    def test_json_mode_prints_one_error_document(self, runner, galaxy_down):
+        result = runner.invoke(local, ["setup", "--json"])
+        assert result.exit_code == 1, result.output
+        doc = _one_document(result.stdout)
+        assert doc["error"]["kind"] == "AnsibleCollectionsError"
+        assert "galaxy.example unreachable" in doc["error"]["message"]
+        assert doc["install"]["outcome"] == "none"
+        assert "Failed to install Ansible collections" in result.stderr
+        assert provider.get_local_host() is None
 
 
 # ---- --json keeps file descriptor 1 for the document (spec 043 FR-024) ----------
