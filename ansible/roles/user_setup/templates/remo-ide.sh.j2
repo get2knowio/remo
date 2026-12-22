@@ -584,8 +584,13 @@ open_container() {
     fi
 }
 
-# The editor must run as the remo user's uid (the door reaches a 0600 socket
-# of that uid) in an image code-server can run in.
+# The editor must run in an image code-server can run in, and, where the door
+# reaches it through a 0600 unix socket shared with the container, as the remo
+# user's uid. On macOS the engine's virtual machine cannot share that socket:
+# the editor listens on the container's loopback and is reached through the
+# exec bridge, so its uid does not matter there. It could not match anyway:
+# the Dev Containers spec updates the container user's uid on Linux only, so a
+# Mac's container user is uid 1000 while the Mac user is usually 501.
 check_image() {
     local out rc=0 uid
     out="$(container_exec "$IMAGE_CHECK" 2>/dev/null)" || rc=$?
@@ -596,7 +601,7 @@ check_image() {
     fi
     uid="${out##*$'\n'}"
     [[ "$uid" =~ ^[0-9]{1,10}$ ]] || fail 5 "could not read the container user's uid"
-    if [[ "$uid" != "$(id -u)" ]]; then
+    if [[ "$uid" != "$(id -u)" && "$(uname -s)" != Darwin ]]; then
         fail 13 "the container's user has uid $uid but the remo user has uid $(id -u); the door reaches the editor's socket only as the same uid. Set the dev container's remoteUser to a user with uid $(id -u) (or leave updateRemoteUserUID at its default)"
     fi
 }
