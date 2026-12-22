@@ -699,18 +699,41 @@ def test_menu_treats_project_names_as_distinct_from_its_controls(host: Host) -> 
 # ---------------------------------------------------------------------------
 
 
-def _engine(host: Host, *, running: str = "", every: str = "", fail: bool = False) -> Path:
-    """A docker shim: `ps -q` prints *running*, `ps -aq` prints *every*; every call is logged."""
+def _engine(
+    host: Host,
+    containers: tuple[tuple[Path | str, bool], ...] = (),
+    *,
+    fail: bool = False,
+    fail_all: bool = False,
+) -> Path:
+    """A docker shim modelling *containers* ``(devcontainer.local_folder, running)``.
+
+    ``ps -q``/``ps -aq --filter label=devcontainer.local_folder=DIR`` print the
+    ids of the matching (running / any) containers; ``ps -a --filter
+    label=devcontainer.local_folder --format …`` prints every container's
+    folder label, plus a container of an unrelated folder. *fail*: every call
+    fails; *fail_all*: only the all-containers queries fail. Every call is
+    logged, one line each.
+    """
     log = host.root / "docker.log"
     log.write_text("")
+    table = host.root / "containers.tsv"
+    table.write_text(
+        "".join(f"{folder}\t{'1' if running else '0'}\tid{i}\n" for i, (folder, running) in enumerate(containers))
+        + "/elsewhere/unrelated\t0\tidx\n"
+    )
+    body = f'echo "$*" >>"{log}"\n'
     if fail:
-        body = f'echo "$*" >>"{log}"\nexit 1'
+        body += "exit 1"
     else:
-        body = (
-            f'echo "$*" >>"{log}"\n'
+        body += (
+            ('case "$*" in *"ps -a"*) exit 1 ;; esac\n' if fail_all else "")
+            + 'want=""\n'
+            'for a in "$@"; do case "$a" in label=devcontainer.local_folder=*) want="${a#label=devcontainer.local_folder=}" ;; esac; done\n'
             'case "$*" in\n'
-            f'  *"ps -aq"*) printf "%s" "{every}" ;;\n'
-            f'  *"ps -q"*) printf "%s" "{running}" ;;\n'
+            f'  *"--format"*) cut -f1 "{table}" ;;\n'
+            f'  *"ps -aq"*) awk -F"\\t" -v w="$want" \'$1 == w {{ print $3 }}\' "{table}" ;;\n'
+            f'  *"ps -q"*) awk -F"\\t" -v w="$want" \'$1 == w && $2 == 1 {{ print $3 }}\' "{table}" ;;\n'
             "esac\nexit 0"
         )
     host._shim("docker", body)
@@ -725,25 +748,25 @@ def _listed(host: Host, name: str) -> dict:
 
 def _devcontainer(host: Host, name: str) -> Path:
     project = host.projects_dir / name  # type: ignore[operator]
-    (project / ".devcontainer").mkdir()
+    (project / ".devcontainer").mkdir(parents=True)
     return project
 
 
 def test_list_reports_a_running_container(host: Host) -> None:
-    _devcontainer(host, "c")
-    _engine(host, running="abc\n", every="abc\n")
+    c = _devcontainer(host, "c")
+    _engine(host, ((c, True),))
     assert _listed(host, "c")["container"] == "running"
 
 
 def test_list_reports_a_stopped_container(host: Host) -> None:
-    _devcontainer(host, "c")
-    _engine(host, running="", every="abc\n")
+    c = _devcontainer(host, "c")
+    _engine(host, ((c, False),))
     assert _listed(host, "c")["container"] == "stopped"
 
 
 def test_list_reports_a_configured_project_with_no_container_as_absent(host: Host) -> None:
-    _devcontainer(host, "c")
-    _engine(host, running="", every="")
+    c = _devcontainer(host, "c")
+    _engine(host, ((f"{c}-other", False), (c.parent, False)))  # near misses only
     assert _listed(host, "c")["container"] == "absent"
 
 
@@ -753,8 +776,9 @@ def test_list_reports_a_project_without_a_dev_container_as_none(host: Host) -> N
 
 
 def test_list_reports_the_config_file_form_as_a_dev_container(host: Host) -> None:
-    (host.projects_dir / "d" / ".devcontainer.json").write_text("{}")  # type: ignore[operator]
-    _engine(host, running="", every="abc\n")
+    d = host.projects_dir / "d"  # type: ignore[operator]
+    (d / ".devcontainer.json").write_text("{}")
+    _engine(host, ((d, False),))
     assert _listed(host, "d")["container"] == "stopped"
 
 
@@ -765,12 +789,8 @@ def test_list_reports_unknown_when_the_engine_cannot_be_queried(host: Host) -> N
 
 
 def test_list_reports_unknown_when_the_all_containers_query_fails(host: Host) -> None:
-    _devcontainer(host, "c")
-    log = host.root / "docker.log"
-    host._shim(
-        "docker",
-        f'echo "$*" >>"{log}"\ncase "$*" in *"ps -aq"*) exit 1 ;; esac\nexit 0',
-    )
+    c = _devcontainer(host, "c")
+    _engine(host, ((c, False),), fail_all=True)
     assert _listed(host, "c")["container"] == "unknown"
 
 
@@ -794,8 +814,88 @@ def test_list_new_fields_are_absent_from_rows_that_are_not_ok(host: Host, tmp_pa
 
 
 def test_list_starts_nothing_and_does_not_run_the_stop_rule(host: Host) -> None:
-    _devcontainer(host, "c")
-    log = _engine(host, running="", every="abc\n")
+    c = _devcontainer(host, "c")
+    log = _engine(host, ((c, False),))
     _listed(host, "c")
     verbs = [line.split()[0] for line in log.read_text().splitlines() if line.strip()]
     assert set(verbs) == {"ps"}  # no start/up/rm/stop/exec
+
+
+def _engine_calls(log: Path) -> list[str]:
+    return [line for line in log.read_text().splitlines() if line.strip()]
+
+
+def _all_containers_queries(log: Path) -> list[str]:
+    """The listing's all-containers queries (not the per-project running checks)."""
+    return [line for line in _engine_calls(log) if line.startswith("ps -a")]
+
+
+def test_list_asks_the_engine_for_all_containers_once_whatever_the_stopped_count(host: Host) -> None:
+    """#382: one bounded `docker ps -a` per listing, not one per stopped project."""
+    pd = host.projects_dir
+    assert pd is not None
+    stopped = [_devcontainer(host, n) for n in ("c", "s1", "s2", "s3")]
+    _devcontainer(host, "a1")  # configured, no container: absent
+    log = _engine(host, tuple((p, False) for p in stopped))
+    result = host.host("projects", "list", "--json")
+    assert result.returncode == 0, result.stderr
+    containers = {p["name"]: p.get("container") for p in json.loads(result.stdout)["projects"]}
+    assert containers == {"a1": "absent", "c": "stopped", "d": "none", "s1": "stopped", "s2": "stopped", "s3": "stopped"}
+    assert len(_all_containers_queries(log)) == 1
+
+
+def test_list_does_not_ask_for_all_containers_when_no_project_needs_it(host: Host) -> None:
+    c = _devcontainer(host, "c")
+    log = _engine(host, ((c, True),))
+    assert _listed(host, "c")["container"] == "running"
+    assert _all_containers_queries(log) == []
+
+
+def test_list_output_is_byte_identical_to_the_per_project_queries(host: Host) -> None:
+    """The exact bytes the per-project `docker ps -aq` listing printed for the
+    same engine state (#382 changes the number of queries, not the answer)."""
+    pd = host.projects_dir
+    assert pd is not None
+    run = _devcontainer(host, "c")
+    stop = _devcontainer(host, "s")
+    _devcontainer(host, "a")
+    (pd / "d" / ".remo-ide").write_text("")
+    _engine(host, ((run, True), (stop, False)))
+    result = host.host("projects", "list", "--json")
+    assert result.returncode == 0, result.stderr
+    rows = [
+        ("a", "absent", "false"),
+        ("c", "running", "false"),
+        ("d", "none", "true"),
+        ("s", "stopped", "false"),
+    ]
+    projects = ",".join(
+        f'{{"name":"{n}","path":"{pd / n}","source":"dir","status":"ok","terminals":0,"container":"{c}","ide":{ide}}}'
+        for n, c, ide in rows
+    )
+    assert result.stdout == f'{{"protocol_version":1,"projects":[{projects}]}}\n'
+
+
+def test_a_hung_engine_costs_one_bounded_query_and_reads_as_unknown(host: Host) -> None:
+    """A hung engine: the one all-containers query times out (10 s), every
+    stopped project's container is unknown, and the listing does not pay the
+    limit once per stopped project (#382)."""
+    names = ("c", "s1", "s2")
+    for n in names:
+        _devcontainer(host, n)
+    log = host.root / "docker.log"
+    log.write_text("")
+    # `ps -q` (the per-project running check) answers "none running"; the
+    # all-containers query hangs. exec, so the timeout's signal ends the sleep.
+    host._shim(
+        "docker",
+        f'echo "$*" >>"{log}"\ncase "$*" in *"ps -a"*) exec sleep 60 ;; esac\nexit 0',
+    )
+    started = time.monotonic()
+    result = host.host("projects", "list", "--json")
+    elapsed = time.monotonic() - started
+    assert result.returncode == 0, result.stderr
+    containers = {p["name"]: p.get("container") for p in json.loads(result.stdout)["projects"]}
+    assert all(containers[n] == "unknown" for n in names)
+    assert len(_all_containers_queries(log)) == 1
+    assert elapsed < 18  # one 10 s limit, not three

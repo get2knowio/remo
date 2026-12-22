@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from remo_cli.core.config import get_ansible_dir, get_remo_home, is_verbose
+from remo_cli.core.errors import AnsibleCollectionsError
 from remo_cli.core.output import BLUE, NC, print_error, print_info, use_color
 
 # ANSI color reset for inline use
@@ -47,6 +48,10 @@ def _ensure_collections(
     requirements_file: Path | None = None, marker_name: str = "collections.lock"
 ) -> None:
     """Install Ansible Galaxy collections if a requirements.yml has changed.
+
+    Raises :class:`AnsibleCollectionsError` when ``ansible-galaxy`` fails, so
+    the CLI boundary reports it like any other failure (exit 1, and the error
+    document under ``--json``) and no marker is written.
 
     Uses a SHA-256 hash of the requirements file stored in REMO_HOME as a
     marker so the install only runs once (or again when requirements change).
@@ -83,8 +88,11 @@ def _ensure_collections(
         text=True,
     )
     if result.returncode != 0:
-        print_error(f"Failed to install Ansible collections:\n{result.stderr.strip()}")
-        sys.exit(1)
+        detail = result.stderr.strip() or f"ansible-galaxy exited {result.returncode}"
+        raise AnsibleCollectionsError(
+            f"Failed to install Ansible collections from {requirements_file}:\n{detail}",
+            str(requirements_file),
+        )
 
     marker_file.write_text(current_hash)
 

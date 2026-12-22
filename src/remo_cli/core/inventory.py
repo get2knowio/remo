@@ -410,10 +410,56 @@ def collect_inventory(
             generated_at, [results[i] for i in range(len(host_list))], unlisted_entries
         )
 
+    from remo_cli.core import ssh as _ssh
+
     updated = dict(cache)
     deadline = time.monotonic() + timeout + DEADLINE_SLACK_S
     pool = ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_PROBES, len(host_list)))
     asked: set[int] = set()
+
+    def query_state(i: int) -> str:
+        try:
+            return _ssh.run_state_hook(host_list[i])
+        except Exception:  # noqa: BLE001 — run_state_hook never raises; belt and braces
+            return "unknown"
+
+    # A host whose provider declares a read-only state query is asked it
+    # ALONGSIDE its probe, not after the probe fails (#381): a stopped instance
+    # reached by direct SSH makes the probe hang to its full timeout, which
+    # would leave a sequential query only the deadline slack. Both share the
+    # host's one deadline; the answer is used only if the probe gets none
+    # (spec 042 FR-010b). The query never runs a pre-connect step.
+    with_state = [i for i, host in enumerate(host_list) if _ssh.declares_state_hook(host)]
+    state_pool = (
+        ThreadPoolExecutor(max_workers=min(MAX_CONCURRENT_PROBES, len(with_state)))
+        if with_state
+        else None
+    )
+    state_futures: dict[int, Future[str]] = {}
+    if state_pool is not None:
+        for i in with_state:
+            state_futures[i] = state_pool.submit(query_state, i)
+
+    def state_of(i: int) -> str:
+        """The state query's answer within the deadline, else ``"unknown"``."""
+        future = state_futures.get(i)
+        if future is None:
+            # No declared query: run_state_hook answers "unknown" at once.
+            return query_state(i)
+        try:
+            return future.result(timeout=max(0.0, deadline - time.monotonic()))
+        except Exception:  # noqa: BLE001 — a timeout or a cancelled query is "unknown"
+            return "unknown"
+
+    def state_if_known(i: int) -> str:
+        """The concurrent query's answer if it has already arrived, without waiting."""
+        future = state_futures.get(i)
+        if future is None or not future.done() or future.cancelled():
+            return "unknown"
+        try:
+            return future.result(timeout=0)
+        except Exception:  # noqa: BLE001
+            return "unknown"
 
     def ask(i: int) -> Observation:
         asked.add(i)
@@ -422,16 +468,7 @@ def collect_inventory(
         except HostNeedsUpgrade:
             raise
         except Exception as e:
-            # Only a host that did not answer is asked its provider's read-only
-            # state query, inside the same deadline (spec 042 FR-010b). It never
-            # runs a pre-connect step.
-            from remo_cli.core.ssh import run_state_hook
-
-            try:
-                state = run_state_hook(host_list[i])
-            except Exception:  # noqa: BLE001 — run_state_hook never raises; belt and braces
-                state = "unknown"
-            raise _NoAnswer(e, state) from e
+            raise _NoAnswer(e, state_of(i)) from e
 
     futures: dict[Future[Observation], int] = {
         pool.submit(ask, i): i for i in range(len(host_list))
@@ -496,10 +533,20 @@ def collect_inventory(
         # Late hosts are abandoned, not awaited: their subprocess timeouts end
         # them in the background (the probe's own timeout bounds each call).
         pool.shutdown(wait=False, cancel_futures=True)
+        if state_pool is not None:
+            state_pool.shutdown(wait=False, cancel_futures=True)
 
     for future in pending:
         i = futures[future]
         from_cache(i, STALE)
+        if state_if_known(i) == "stopped":
+            # The probe is still hanging (a stopped instance reached by direct
+            # SSH), but the concurrent state query said stopped (#381).
+            base[i].state = STOPPED
+            base[i].error = "the instance is stopped"
+            base[i].remedy = None
+            emit(i)
+            continue
         base[i].state = UNREACHABLE
         if i in asked:
             base[i].error = f"no answer within {timeout:g}s"

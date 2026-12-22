@@ -18,6 +18,21 @@ uv sync --all-extras --no-extra hetzner --no-extra ec2
 3. Run the tests as CI does (below)
 4. Submit a pull request; the template lists the checks it must pass
 
+### Pull-request titles
+
+A squash merge uses the pull-request **title** as the commit message, and
+release-please builds the version bump and `CHANGELOG.md` from those messages.
+So every pull-request title must be a
+[Conventional Commit](https://www.conventionalcommits.org/) header,
+`type(scope): summary` (scope optional, `!` after it for a breaking change),
+for example `fix(cli): keep --json errors on stdout`. `pr-title.yml` checks it
+on every title change; `update stuff` fails.
+
+Allowed types: `feat`, `fix`, `perf` and `revert` (these reach the release
+notes), and `docs`, `refactor`, `test`, `build`, `ci`, `chore` and `style`
+(these do not). `feat` bumps the minor version, `fix` the patch, and `!` or a
+`BREAKING CHANGE:` footer the major.
+
 How `main` and releases are protected (required checks, pinned actions,
 permissions, tracked files): [docs/governance.md](docs/governance.md).
 Support claims in the docs must match [docs/support-matrix.md](docs/support-matrix.md),
@@ -411,6 +426,7 @@ Rulesets) to the names printed above.
 | `teardown.yml` | Manual | Teardown Hetzner server |
 | `release-please.yml` | Push to main | Maintain the stable release PR (version bump + CHANGELOG); tag on merge |
 | `release.yml` | Tag push (`v*`) | Qualify the tagged commit against `.github/required-checks.json`; build once; upload wheels + SBOM (never overwriting), attest, verify, attach `manifest.json` last; image to GHCR. Never uploads to PyPI |
+| `pr-title.yml` | Pull request (title opened/edited) | Check the title is a Conventional Commit header (see [Pull-request titles](#pull-request-titles)) |
 | `tmux-build.yml` | Pull request (`scripts/tmux/**`), manual | Build remo's static tmux; manual `publish` creates the non-latest release `tmux-<release>` (see [remo's tmux build](#remos-tmux-build)) |
 
 ## remo's tmux build

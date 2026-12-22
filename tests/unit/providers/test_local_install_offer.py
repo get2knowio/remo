@@ -7,6 +7,7 @@ that records its argument list, and detection is a scripted sequence.
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -279,6 +280,122 @@ class TestOfferGate:
         )
         assert runner.calls[0][0] == ["dnf", "install", "-y", "fzf", "caddy"]
         assert "    dnf install -y fzf caddy" in capsys.readouterr().out
+
+
+class TestHomebrewUpgrade:
+    """Spec 043 T022: an outdated formula Homebrew installed is offered as
+    `brew upgrade NAME` (its `install` would leave it as it is)."""
+
+    OLD_TMUX = P(
+        "tmux >= 3.4",
+        True,
+        "missing",
+        "/opt/homebrew/bin/tmux is tmux 3.3; 3.4 or later is needed",
+        "brew upgrade tmux",
+        package="tmux",
+        upgrade=True,
+    )
+    NEW_TMUX = P("tmux >= 3.4", True, "present", "/opt/homebrew/bin/tmux (3.5)", "")
+
+    def test_an_outdated_formula_is_upgraded_and_present_after_a_yes(
+        self, brew, monkeypatch, capsys
+    ):
+        _answer(monkeypatch, "y")
+        runner = FakeRunner()
+        report = local.offer_install(
+            [_present("git"), self.OLD_TMUX],
+            verb="setup",
+            interactive=True,
+            runner=runner,
+            recheck=lambda: [_present("git"), self.NEW_TMUX],
+        )
+        assert runner.calls == [(["brew", "upgrade", "tmux"], False)]
+        assert report.outcome == "installed" and report.actions["tmux >= 3.4"] == "installed"
+        assert report.command == ["brew", "upgrade", "tmux"]
+        out = capsys.readouterr().out
+        assert "remo can upgrade tmux >= 3.4 with Homebrew" in out
+        assert "brew install" not in out
+
+    def test_installs_and_upgrades_run_in_turn_after_one_yes(self, brew, monkeypatch, capsys):
+        prompts = _answer(monkeypatch, "y")
+        runner = FakeRunner()
+        report = local.offer_install(
+            [*MISSING_FZF_CADDY, self.OLD_TMUX],
+            verb="check",
+            interactive=True,
+            runner=runner,
+            recheck=lambda: [*ALL_PRESENT, self.NEW_TMUX],
+        )
+        assert [argv for argv, _ in runner.calls] == [
+            ["brew", "install", "fzf", "caddy"],
+            ["brew", "upgrade", "tmux"],
+        ]
+        assert len(prompts) == 1
+        assert report.commands == [c for c, _ in runner.calls]
+        doc = report.to_dict()
+        assert doc["install"]["command"] == ["brew", "install", "fzf", "caddy"]
+        rows = {r["name"]: r for r in doc["prerequisites"]}
+        assert rows["tmux >= 3.4"]["install_command"] == "brew upgrade tmux"
+        assert rows["fzf"]["install_command"] == "brew install fzf"
+
+    def test_a_failed_upgrade_is_the_command_reported(self, brew, monkeypatch):
+        _answer(monkeypatch, "y")
+
+        class SecondFails(FakeRunner):
+            def __call__(self, argv, stdout_to_stderr):
+                super().__call__(argv, stdout_to_stderr)
+                return 0 if len(self.calls) == 1 else 5
+
+        runner = SecondFails()
+        report = local.offer_install(
+            [*MISSING_FZF_CADDY, self.OLD_TMUX], verb="setup", interactive=True, runner=runner
+        )
+        assert report.outcome == "failed" and report.exit_status == 5
+        assert report.command == ["brew", "upgrade", "tmux"]
+        with pytest.raises(PrerequisiteInstallError) as info:
+            local.require_prerequisites(report, "setup")
+        assert info.value.command == ["brew", "upgrade", "tmux"] and info.value.exit_status == 5
+        assert "brew upgrade tmux" in str(info.value)
+
+    def test_a_failed_install_does_not_go_on_to_the_upgrade(self, brew, monkeypatch):
+        _answer(monkeypatch, "y")
+        runner = FakeRunner(status=1)
+        report = local.offer_install(
+            [*MISSING_FZF_CADDY, self.OLD_TMUX], verb="setup", interactive=True, runner=runner
+        )
+        assert [argv for argv, _ in runner.calls] == [["brew", "install", "fzf", "caddy"]]
+        assert report.outcome == "failed" and report.command == ["brew", "install", "fzf", "caddy"]
+
+    def test_upgrade_is_homebrew_only(self):
+        assert packages.upgrade_argv("brew", ["tmux", "caddy"]) == ["brew", "upgrade", "tmux", "caddy"]
+        for manager in ("apt", "dnf", "pacman"):
+            with pytest.raises(ValueError):
+                packages.upgrade_argv(manager, ["tmux"])
+        with pytest.raises(ValueError):
+            packages.upgrade_argv("brew", ["--force"])
+
+    def test_brew_installed_reads_brew_list_versions(self):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            out = "tmux 3.3a\n" if argv[-1] == "tmux" else ""
+            return subprocess.CompletedProcess(argv, 0 if out else 1, out, "")
+
+        which = lambda name: "/opt/homebrew/bin/brew"  # noqa: E731
+        assert packages.brew_installed("tmux", which=which, run=run)
+        assert not packages.brew_installed("caddy", which=which, run=run)
+        assert calls == [
+            ["/opt/homebrew/bin/brew", "list", "--versions", "tmux"],
+            ["/opt/homebrew/bin/brew", "list", "--versions", "caddy"],
+        ]
+        assert not packages.brew_installed("tmux", which=lambda name: None, run=run)
+        assert not packages.brew_installed("-x", which=which, run=run)
+
+        def boom(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, 1)
+
+        assert not packages.brew_installed("tmux", which=which, run=boom)
 
 
 class TestRequire:

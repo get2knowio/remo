@@ -1131,11 +1131,19 @@ def _alive(pid: int) -> bool:
         os.kill(pid, 0)
     except OSError:
         return False
+    # A zombie still answers kill(0). Linux shows its state in /proc; macOS
+    # has no /proc, so ask ps there.
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        if Path("/proc/self").exists():
+            return False
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not state:
+            return False
     except OSError:
         return False
-    return state != "Z"
+    return not state.startswith("Z")
 
 
 def _watchdog(host: IdeHost, label: str) -> int:

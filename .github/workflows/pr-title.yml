@@ -1,0 +1,45 @@
+name: PR Title
+
+# release-please builds the version bump and CHANGELOG.md from Conventional
+# Commit messages, and a squash merge uses the pull-request TITLE as the commit
+# message. A title that does not parse ("update stuff") silently drops the
+# change from the release notes and the version bump, so check it here.
+#
+# The allowed types are the ones release-please puts in the changelog (feat,
+# fix, perf, revert) plus the non-releasing ones this repository uses.
+# tests/unit/test_pr_title_workflow.py keeps the list covering every type in
+# recent history. Not yet in .github/required-checks.json: it joins the gate
+# once it has been green on a few pull requests (#361).
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: Conventional PR title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            revert
+            docs
+            refactor
+            test
+            build
+            ci
+            chore
+            style
+          requireScope: false

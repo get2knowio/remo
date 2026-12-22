@@ -41,12 +41,19 @@ audit are in the readiness ledger
 - Every third-party action is pinned to a full commit SHA, with the version in
   a comment. `tests/unit/test_actions_pinned.py` enforces it for every workflow
   and composite action.
+- Every Docker base image is pinned by digest, `image:tag@sha256:<index
+  digest>`, keeping the tag readable; `tests/unit/test_docker_images_pinned.py`
+  enforces it for every tracked Dockerfile.
 - Python dependencies resolve from the committed `uv.lock`; the release
   records the runtime closure as an SBOM ([SECURITY](../SECURITY.md#release-integrity)).
 - Dependabot proposes updates weekly for `uv`, GitHub Actions and Docker base
   images, after a 7-day cooldown (`.github/dependabot.yml`). Major updates
   arrive one per pull request.
 - Code scanning (CodeQL) and dependency review run on every pull request.
+- Pull-request titles must be Conventional Commit headers, because a squash
+  merge's message is the title and release-please builds the version and
+  changelog from it. `pr-title.yml` checks them
+  ([CONTRIBUTING](../CONTRIBUTING.md#pull-request-titles)).
 
 ## Vulnerability reporting
 

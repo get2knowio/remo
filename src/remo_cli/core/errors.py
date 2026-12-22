@@ -83,6 +83,19 @@ class ConsentRequiredError(PreconditionError):
         self.cost_notice = cost_notice
 
 
+class AnsibleCollectionsError(OperationFailedError):
+    """Installing the Ansible Galaxy collections a playbook needs failed.
+
+    Raised before any playbook runs (spec 043 T023), so ``--json`` callers get
+    their error document instead of a bare process exit. ``requirements_file``
+    is the ``requirements.yml`` that could not be installed.
+    """
+
+    def __init__(self, message: str, requirements_file: str) -> None:
+        super().__init__(message)
+        self.requirements_file = requirements_file
+
+
 class PrerequisiteInstallError(OperationFailedError):
     """``remo local``: the package-manager command the person agreed to failed (spec 043).
 

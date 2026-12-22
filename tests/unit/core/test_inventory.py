@@ -523,3 +523,108 @@ def test_render_text_shows_stopped_hosts_and_the_container_state(cache, state_ho
     assert "container: running" in text
     old_line = next(line for line in text.splitlines() if line.strip().startswith("old"))
     assert "container" not in old_line
+
+
+# #381: the state query runs alongside the probe, not after it fails
+
+
+def _stateful_descriptor(name):
+    """A provider declaring a state query and a start step (no provider literal)."""
+    from remo_cli.core.provider_registry import ConnectionSpec, NameFormat, ProviderDescriptor
+
+    return ProviderDescriptor(
+        type_name=name,
+        display_name=name,
+        default_instance_name="",
+        name_format=NameFormat.FLAT,
+        registry_fields=(),
+        connection=ConnectionSpec(state_hook="a.state", pre_connect_hook="a.start"),
+        implementation="remo_cli.providers._nonexistent",
+    )
+
+
+@pytest.fixture
+def stateful(monkeypatch):
+    """A registered stateful provider type and a host of it."""
+    from remo_cli.core.provider_registry import temporary_registration
+
+    with temporary_registration(_stateful_descriptor("cloud381")):
+        yield KnownHost("cloud381", "vm", "198.51.100.7", "dev", access_mode="direct")
+
+
+def test_declares_state_hook_reads_the_descriptor_only(stateful):
+    from remo_cli.core.ssh import declares_state_hook
+
+    assert declares_state_hook(stateful) is True  # "a.state" is never imported
+    assert declares_state_hook(BOX) is False  # the ssh pseudo-type
+    assert declares_state_hook(KnownHost("nosuch381", "x", "h", "u")) is False
+
+
+def test_a_hanging_probe_of_a_stopped_instance_is_reported_stopped(cache, state_hook, stateful):
+    """A stopped instance reached by direct SSH: the probe hangs past the
+    deadline, but the state query asked alongside it said stopped (#381)."""
+    answers, calls = state_hook
+    answers["vm"] = "stopped"
+    release = threading.Event()
+    started = time.monotonic()
+    try:
+        [vm] = _collect(
+            [stateful], cache, {"vm": lambda: (release.wait(30), _obs())[1]}, timeout=0.5
+        ).hosts
+    finally:
+        release.set()
+    assert time.monotonic() - started < 0.5 + inv.DEADLINE_SLACK_S + 1.0
+    assert vm.state == "stopped" and vm.error == "the instance is stopped"
+    assert vm.startable is True  # so Home offers "Start and open"
+    assert calls == ["vm"]
+
+
+def test_a_probe_that_fails_at_its_timeout_leaves_no_slack_to_spare(cache, state_hook, stateful, monkeypatch):
+    """The probe fails only at its full timeout; a state query that needs more
+    than the deadline slack still answers in time, because it started with the
+    probe (#381). Asked after the failure, it would miss the deadline."""
+    monkeypatch.setattr(inv, "DEADLINE_SLACK_S", 0.2)
+    answers, _ = state_hook
+    answers["vm"] = lambda: (time.sleep(0.4), "stopped")[1]
+
+    def probe_times_out():
+        time.sleep(0.5)
+        raise OSError("ssh: connect to host 198.51.100.7 port 22: Operation timed out")
+
+    [vm] = _collect([stateful], cache, {"vm": probe_times_out}, timeout=0.5).hosts
+    assert vm.state == "stopped"
+
+
+@pytest.mark.parametrize("answer", ["running", "unknown", RuntimeError("no creds")])
+def test_a_hanging_probe_with_any_other_state_stays_unreachable(cache, state_hook, stateful, answer):
+    answers, _ = state_hook
+    answers["vm"] = answer
+    release = threading.Event()
+    try:
+        [vm] = _collect(
+            [stateful], cache, {"vm": lambda: (release.wait(30), _obs())[1]}, timeout=0.3
+        ).hosts
+    finally:
+        release.set()
+    assert vm.state == "unreachable" and vm.error == "no answer within 0.3s"
+
+
+def test_a_host_that_answers_is_reachable_whatever_the_state_query_says(cache, state_hook, stateful):
+    answers, _ = state_hook
+    answers["vm"] = "stopped"
+    [vm] = _collect([stateful], cache, {"vm": _obs(("app", 1))}).hosts
+    assert vm.state == "reachable"
+    assert [p.name for p in vm.projects] == ["app"]
+
+
+def test_a_slow_state_query_never_holds_up_the_page(cache, state_hook, stateful):
+    answers, _ = state_hook
+    release = threading.Event()
+    answers["vm"] = lambda: release.wait(30) and "stopped"
+    started = time.monotonic()
+    try:
+        [vm] = _collect([stateful], cache, {"vm": _obs()}, timeout=0.3).hosts
+        assert vm.state == "reachable"
+        assert time.monotonic() - started < 1.0  # not the query's 30 s
+    finally:
+        release.set()

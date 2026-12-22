@@ -140,9 +140,11 @@ connection=ConnectionSpec(
   `1`). Returns `"running"`, `"stopped"` or `"unknown"`; any other value counts
   as `"unknown"`. It must be read-only — never start, stop or modify an
   instance, never prompt — and may raise (treated as `"unknown"`).
-  [`remo home`](home.md) calls it only for a host that did not answer its probe,
-  and offers "Start and open" only for a provider that declares both
-  `state_hook` and `pre_connect_hook`. When your provider also declares a
+  Discovery ([`remo home`](home.md), `remo list`) calls it at the same time as
+  the probe of each of your hosts, within the same per-host budget, and uses
+  the answer only for a host that did not answer — so it runs on every
+  discovery, running host or not. Home offers "Start and open" only for a
+  provider that declares both `state_hook` and `pre_connect_hook`. When your provider also declares a
   `cost_notice`, `remo shell`, `remo ide` and `remo resume` call it once before
   your `pre_connect_hook` on every connect, and print the notice only on
   `"stopped"` — so its bound is latency every connect pays. Declare it with the same guarded
@@ -202,7 +204,10 @@ What remo does with `playbook_dir`:
 
 - Installs `DIR/requirements.yml` (if present) once, and again whenever it
   changes, under a marker of its own — after remo's own requirements, so list
-  only the collections you add.
+  only the collections you add. If `ansible-galaxy` fails, `run_playbook`
+  raises `AnsibleCollectionsError` (an `OperationFailedError`) before any play
+  runs; let it propagate, so the command exits 1 and `--json` prints its error
+  document.
 - Runs `ansible-playbook DIR/<name>` **from remo's `ansible/` directory**, so
   remo's `ansible.cfg` applies and remo's shared roles (`user_setup`, `docker`,
   `tmux`, …) resolve by name. Roles in `DIR/roles/` resolve too (Ansible looks

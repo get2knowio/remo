@@ -1206,20 +1206,54 @@ cmd_projects_remove() {
         "$PROTOCOL_VERSION" "$(json_escape "$name")"
 }
 
+# The dev-container folders of every container the engine knows, running or
+# not: ONE bounded `docker ps -a` per listing (#382), asked only when a listed
+# project needs it. One query per stopped project, each with its own limit,
+# could add up past `remo home`'s per-host budget. Sets _PL_FOLDERS_STATE to
+# "ok" (and _PL_FOLDERS to the label values, one per line) or "failed"; a
+# failed or timed-out query leaves those projects' container "unknown", as a
+# failed per-project query did.
+_PL_FOLDERS_STATE=""
+_PL_FOLDERS=""
+_projects_list_query_folders() {
+    [[ -z "$_PL_FOLDERS_STATE" ]] || return 0
+    if _PL_FOLDERS="$(remo_timeout 10 docker ps -a --filter label=devcontainer.local_folder \
+        --format '{% raw %}{{.Label "devcontainer.local_folder"}}{% endraw %}' 2>/dev/null)"; then
+        _PL_FOLDERS_STATE="ok"
+    else
+        _PL_FOLDERS_STATE="failed"
+        _PL_FOLDERS=""
+    fi
+}
+
+# A listed project whose container state needs the all-containers query.
+# $1 = project path, $2 = the state remo_project_terminal_info reported.
+_projects_list_needs_folders() {
+    [[ "$2" == "stopped" ]] && [[ -d "$1/.devcontainer" || -f "$1/.devcontainer.json" ]]
+}
+
 # The two additive protocol-1 fields of a listed project (spec 042): the dev
 # container's state and whether the project carries the IDE marker. Read-only:
 # it asks the engine, never starts anything, and never runs the stop rule.
-# $1 = project path, $2 = the state remo_project_terminal_info reported.
+# $1 = project path, $2 = the state remo_project_terminal_info reported. A
+# stopped project reads the folders _projects_list_query_folders collected,
+# which the caller runs first (this runs in a command substitution, so it
+# cannot cache the answer itself): a container whose label names the folder
+# exactly is "stopped", none is "absent".
 _projects_list_home_fields() {
-    local dir="$1" state="$2" container="unknown" ide=false ids
+    local dir="$1" state="$2" container="unknown" ide=false
     if [[ ! -d "$dir/.devcontainer" && ! -f "$dir/.devcontainer.json" ]]; then
         container="none"
     else
         case "$state" in
             running) container="running" ;;
             stopped)
-                if ids="$(remo_timeout 10 docker ps -aq --filter "label=devcontainer.local_folder=$dir" 2>/dev/null)"; then
-                    if [[ -n "$ids" ]]; then container="stopped"; else container="absent"; fi
+                if [[ "$_PL_FOLDERS_STATE" == "ok" ]]; then
+                    if [[ $'\n'"$_PL_FOLDERS"$'\n' == *$'\n'"$dir"$'\n'* ]]; then
+                        container="stopped"
+                    else
+                        container="absent"
+                    fi
                 fi
                 ;;
         esac
@@ -1249,6 +1283,9 @@ cmd_projects_list() {
                 extra=',"shadowed":true'
             fi
             if [[ "$pstatus" == "ok" ]]; then
+                if _projects_list_needs_folders "$path" "${info#*$'\t'}"; then
+                    _projects_list_query_folders
+                fi
                 extra="$extra$(_projects_list_home_fields "$path" "${info#*$'\t'}")"
             fi
             entry="$(printf '{"name":"%s","path":"%s","source":"%s","status":"%s","terminals":%s%s}' \
