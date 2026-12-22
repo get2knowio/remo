@@ -39,6 +39,7 @@ from remo_cli.core.errors import (
     ProviderError,
     UserAbortedError,
 )
+from remo_cli.core.config import LOCAL_HOST_TYPE
 from remo_cli.core.known_hosts import upgrade_command_for
 from remo_cli.core.project_move import (
     BACKUP_OPERATIONS,
@@ -54,6 +55,7 @@ from remo_cli.core.project_move import (
     human_bytes,
     new_move_id,
     space_needed,
+    stale_name_form,
 )
 from remo_cli.core.remo_host_client import (
     RemoHostClientError,
@@ -63,6 +65,7 @@ from remo_cli.core.remo_host_client import (
     remo_host_command_words,
     run_remo_host_words,
 )
+from remo_cli.core.stale_scripts import note_scripts_version
 from remo_cli.core.validation import validate_project_name
 from remo_cli.models.host import KnownHost
 from remo_cli.providers.projects import _host_tools_too_old, resolve_host
@@ -215,6 +218,7 @@ class _Host:
             raise self.unreachable(e) from e
         except RemoHostClientError as e:
             raise OperationFailedError(f"{self.name}: {e}") from e
+        note_scripts_version(self.host, caps.host_tools_version, host_kind=caps.host_kind)
         if not set(operations) <= set(caps.operations):
             raise self.too_old(what)
 
@@ -393,6 +397,10 @@ def move_project(
     target_host = resolve_host(opts.to)
     source_host = _resolve_source(opts, target_host, prefix_for, registered, progress)
     target = _Host(target_host, prefix_for)
+    if opts.path and target_host.type != LOCAL_HOST_TYPE:
+        warning = local_home_path_warning(opts.path, target.name)
+        if warning:
+            progress(warning)
     target.require(MOVE_OPERATIONS, "move projects")
     dst = target.state(
         opts.name, path=opts.path, include_ignored=False, estimate=False, engine=True
@@ -605,6 +613,7 @@ def _fresh_move(
             raise MoveVerificationError(
                 stage.value,
                 f"The copy of {name} on {target.name} does not match {source.name}: {difference}. "
+                + _upgrade_hint(source, target, source_manifest, copy_manifest)
                 + _where(stage, name, source, target, staging_cleaned, dst.dest),
             )
         stage = Stage.VERIFIED
@@ -646,6 +655,16 @@ def _fresh_move(
             reason = "interrupted"
         else:
             reason = str(e) or type(e).__name__
+        if stage is Stage.INSTALLED and _retired_by(source, name, move_id):
+            # The retire failed after the source's checkout had left its path
+            # (a leftover .remo-delete folder that would not go): the project
+            # is no longer on both hosts, whatever the failure says (#369).
+            raise MoveInterruptedError(
+                Stage.RETIRED.value,
+                f"The move of {name} stopped ({reason}). {name} moved to {target.name} and "
+                f"{source.name}'s copy was retired, but its cleanup and this machine's tab records "
+                "were not finished. Run the same command again to finish.",
+            ) from e
         raise MoveInterruptedError(
             stage.value,
             f"The move of {name} stopped ({reason}). "
@@ -684,6 +703,35 @@ def _retire(
     return source.call([*words, "--json"], timeout=None)
 
 
+def _retired_by(source: _Host, name: str, move_id: str) -> bool:
+    """True when the source records NAME as retired by this move."""
+    try:
+        state = source.state(name, path=None, include_ignored=False, estimate=False, engine=False)
+    except Exception:  # noqa: BLE001 — unknown means "say what we know", the safe message
+        return False
+    return state.retired is not None and state.retired.move_id == move_id
+
+
+def local_home_path_warning(path: str, target_name: str) -> str | None:
+    """A warning when --path looks like this machine's shell expanded "~".
+
+    ``--path ~/x`` unquoted reaches remo as this machine's home folder, not
+    the destination's. It may still be meant (the same home path on both), so
+    this warns and never refuses.
+    """
+    home = os.path.expanduser("~").rstrip("/")
+    if not home or home == "~":
+        return None
+    if path != home and not path.startswith(home + "/"):
+        return None
+    rest = path[len(home) :]
+    return (
+        f"Warning: --path {path} is under this machine's home folder ({home}). If you meant the home "
+        f"folder on {target_name}, your shell expanded ~ before remo saw it: quote it, as in "
+        f"--path '~{rest}'."
+    )
+
+
 def _discard(target: _Host, name: str, move_id: str, path_words: list[str]) -> bool:
     try:
         target.call(
@@ -693,6 +741,23 @@ def _discard(target: _Host, name: str, move_id: str, path_words: list[str]) -> b
         return True
     except (ProviderError, Exception):  # noqa: BLE001 — reported in the message instead
         return False
+
+
+def _upgrade_hint(
+    source: _Host, target: _Host, source_manifest: Manifest, copy_manifest: Manifest
+) -> str:
+    """When one host's tools still compare file names byte for byte, the copy
+    may differ only in how a name is spelled (#369): name that host and how to
+    upgrade it, so the user is not left with an unexplained mismatch."""
+    stale = stale_name_form(source_manifest, copy_manifest)
+    if stale is None:
+        return ""
+    old = source if stale == "source" else target
+    other = target if old is source else source
+    return (
+        f"{old.name}'s host tools compare file names the old way, unlike {other.name}'s; upgrade them "
+        f"({upgrade_command_for(old.host)}) and run the same command again. "
+    )
 
 
 def _where(
@@ -846,8 +911,9 @@ def _finish_retire(
     if difference is not None:
         raise MoveVerificationError(
             Stage.INSTALLED.value,
-            f"{name} is on both {source.name} and {target.name}, and they differ: {difference}. Nothing was "
-            f"retired. Keep the one you want and remove the other from its host's list "
+            f"{name} is on both {source.name} and {target.name}, and they differ: {difference}. "
+            + _upgrade_hint(source, target, source_manifest, copy_manifest)
+            + "Nothing was retired. Keep the one you want and remove the other from its host's list "
             f"(remo projects remove HOST {name}).",
         )
     result = MoveResult(

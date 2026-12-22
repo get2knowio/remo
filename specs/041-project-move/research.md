@@ -43,6 +43,10 @@ Grounded in `main` @ `2609694` (2026-12-17). File anchors were read, not recalle
   `--all` (every file in the staging tree). `git` is `{head, refs_digest,
   status_digest}` (`for-each-ref`, `rev-parse HEAD`, `status --porcelain=v1 -z
   --untracked-files=all` with `GIT_OPTIONAL_LOCKS=0`) or `null`. Both must match.
+- **Amended 2026-12-22 (#369)**: paths and link targets enter the digest in their
+  compared form (NFC for each valid-UTF-8 component, bytes otherwise) and records are
+  ordered by it, because a Mac's tar writes extracted names in NFD. See the contract's
+  "Compared names".
 - **Rationale**: the content digest proves every byte, mode and link arrived; the Git
   summary is an independent, human-meaningful check that branches, stash and working
   state are the same.

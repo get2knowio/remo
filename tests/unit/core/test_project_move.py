@@ -18,6 +18,7 @@ from remo_cli.core.project_move import (
     human_bytes,
     new_move_id,
     space_needed,
+    stale_name_form,
 )
 
 DIGEST = "a" * 64
@@ -130,10 +131,32 @@ def test_each_difference_is_named(change, says):
     assert says in (describe_difference(_manifest(), _manifest(**change)) or "")
 
 
-@pytest.mark.parametrize("bad", [{"digest": "short"}, {"files": "3"}, {"git": {"head": 1}}, {"git": "x"}])
+@pytest.mark.parametrize("bad", [{"digest": "short"}, {"files": "3"}, {"git": {"head": 1}}, {"git": "x"}, {"names": 1}])
 def test_malformed_manifest(bad):
     with pytest.raises(MalformedHostAnswer):
         _manifest(**bad)
+
+
+def test_the_name_form_is_read_and_optional():
+    assert _manifest(names="nfc").names == "nfc"
+    assert _manifest().names is None  # host tools from before names were normalised (#369)
+
+
+def test_a_host_that_compares_names_the_old_way_is_named_when_digests_differ():
+    """Old host tools hash a name byte for byte, new ones in NFC (#369): for a
+    tree with a name not in NFC they disagree, and the mismatch must say so
+    instead of reading as a corrupt copy."""
+    new, old = _manifest(names="nfc"), _manifest(digest="b" * 64)
+    assert stale_name_form(new, old) == "copy"
+    assert stale_name_form(old, new) == "source"
+    assert "Unicode spelling" in (describe_difference(new, old) or "")
+    # Same digest: nothing to explain. Same form: a real difference.
+    assert stale_name_form(new, _manifest()) is None
+    assert describe_difference(new, _manifest()) is None
+    assert stale_name_form(new, _manifest(names="nfc", digest="b" * 64)) is None
+    assert describe_difference(new, _manifest(names="nfc", digest="b" * 64)) == (
+        "file contents, executable bits or symlink targets differ"
+    )
 
 
 def test_space_and_sizes():
