@@ -1022,11 +1022,84 @@ cleanup_other_manager() {
     esac
 }
 
-# A failed pipx run cannot be rolled back by pipx itself: `pipx install
-# --force` has already replaced the CLI when an inject fails. The install
-# record is left exactly as it was (write_record only runs on success), so it
-# still names the last good install; print the one command that restores it
-# (spec 038 FR-010). Automatic rollback is tracked separately.
+# pipx only: a failed run cannot be rolled back by pipx itself, because
+# `pipx install --force` has already replaced the CLI (and pipx_prune_injected
+# has already removed plugins) by the time an inject fails (#343). So before
+# the first pipx command the existing tool environment is copied aside, and on
+# failure the copy is moved back to the very same path. The same path matters:
+# a venv's scripts name their interpreter by absolute path, so a copy is only
+# valid where it was made. That is why this snapshots and restores in place
+# instead of installing into a second PIPX_HOME and swapping.
+#
+# Also recorded: the links in pipx's bin folder that point into the
+# environment, so a link the failed run removed comes back and one it added
+# (an executable only the new version has) does not dangle. Offline, one
+# attempt, no re-run of anything: a restore that fails falls back to printing
+# the command that restores the recorded install (print_restore_guidance).
+#
+# Nothing is snapshotted when pipx cannot say where its environments live
+# (said, with the reason, and the guidance still printed on failure) or when
+# there is no existing environment (a first install has nothing to go back to).
+PIPX_VENV=""
+PIPX_BIN=""
+PIPX_SNAPSHOT=""
+
+pipx_snapshot() {
+    local venvs link target
+    if ! venvs="$(pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null)" || [ -z "${venvs}" ]; then
+        print_warning "pipx did not say where it keeps its environments (pipx environment --value PIPX_LOCAL_VENVS); a failed install cannot be undone automatically." >&2
+        return 0
+    fi
+    [ -d "${venvs}/${PACKAGE}" ] || return 0
+    PIPX_VENV="${venvs}/${PACKAGE}"
+    PIPX_BIN="$(pipx environment --value PIPX_BIN_DIR 2>/dev/null || true)"
+    PIPX_SNAPSHOT="${WORKDIR}/pipx-snapshot"
+    rm -rf "${PIPX_SNAPSHOT}"
+    mkdir -p "${PIPX_SNAPSHOT}"
+    if ! cp -a "${PIPX_VENV}" "${PIPX_SNAPSHOT}/venv"; then
+        print_warning "Could not copy ${PIPX_VENV} aside; a failed install cannot be undone automatically." >&2
+        rm -rf "${PIPX_SNAPSHOT}"
+        PIPX_SNAPSHOT=""
+        return 0
+    fi
+    : > "${PIPX_SNAPSHOT}/links"
+    if [ -n "${PIPX_BIN}" ] && [ -d "${PIPX_BIN}" ]; then
+        for link in "${PIPX_BIN}"/* "${PIPX_BIN}"/.[!.]*; do
+            [ -L "${link}" ] || continue
+            target="$(readlink "${link}")" || continue
+            case "${target}" in
+                "${PIPX_VENV}"/*) printf '%s\t%s\n' "${link}" "${target}" >> "${PIPX_SNAPSHOT}/links" ;;
+            esac
+        done
+    fi
+}
+
+# Put the snapshot back. Returns non-zero when there was none or it could not
+# be restored; the caller then prints the guidance instead.
+pipx_restore() {
+    [ -n "${PIPX_SNAPSHOT}" ] && [ -d "${PIPX_SNAPSHOT}/venv" ] || return 1
+    local link target
+    rm -rf "${PIPX_VENV}" || return 1
+    mv "${PIPX_SNAPSHOT}/venv" "${PIPX_VENV}" || return 1
+    if [ -n "${PIPX_BIN}" ] && [ -d "${PIPX_BIN}" ]; then
+        for link in "${PIPX_BIN}"/* "${PIPX_BIN}"/.[!.]*; do
+            [ -L "${link}" ] || continue
+            target="$(readlink "${link}")" || continue
+            case "${target}" in
+                "${PIPX_VENV}"/*) [ -e "${link}" ] || rm -f "${link}" ;;
+            esac
+        done
+        while IFS=$'\t' read -r link target; do
+            [ -n "${link}" ] || continue
+            ln -sfn "${target}" "${link}" || return 1
+        done < "${PIPX_SNAPSHOT}/links"
+    fi
+    return 0
+}
+
+# The install record is left exactly as it was (write_record only runs on
+# success), so it still names the last good install; print the one command
+# that restores it (spec 038 FR-010). Used when pipx_restore could not.
 print_restore_guidance() {
     if [ -z "${REC_VERSION}" ]; then
         echo "  No earlier install was recorded, so there is nothing to restore to." >&2
@@ -1095,6 +1168,10 @@ install_remo() {
     # This does re-do work on every run, which is the point: the *outcome* is
     # idempotent (after any run you have what you asked for), and that is what
     # Principle VII asks for.
+    if [ "${INSTALLER}" = pipx ]; then
+        pipx_snapshot
+    fi
+
     local IFS_SAVE="${IFS}" parts first=true
     for c in "${CMDS[@]}"; do
         IFS=$'\037'
@@ -1105,7 +1182,11 @@ install_remo() {
             print_error "Installation failed."
             printf '  Try running manually: %s\n' "$(format_cmd "${c}")" >&2
             if [ "${INSTALLER}" = pipx ]; then
-                print_restore_guidance
+                if pipx_restore; then
+                    echo "  Restored the previous install (${before:-as it was}); the install record is unchanged." >&2
+                else
+                    print_restore_guidance
+                fi
             fi
             exit 1
         fi

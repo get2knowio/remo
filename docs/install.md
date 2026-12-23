@@ -148,9 +148,14 @@ manual procedure is in [SECURITY.md](../SECURITY.md#verifying-a-download).
 
 A failed install leaves the previous one in place: uv keeps the existing tool
 environment when an install fails, and the install record is only rewritten
-after success. With pipx, a failure part-way through injections can leave a
-mixed environment; the installer then prints the exact command that restores
-the previously recorded version and set.
+after success. pipx cannot undo `pipx install --force` once a later
+`pipx inject` fails, so with pipx the installer copies the existing tool
+environment aside before it starts and moves that copy back if any step fails,
+together with the links pipx keeps in its bin folder. It says
+`Restored the previous install (<version>)` and exits non-zero. If it cannot
+take or restore the copy (pipx does not report its folders, or the copy fails),
+it says so and prints the exact command that restores the previously recorded
+version and set instead.
 
 ## Compatibility
 
