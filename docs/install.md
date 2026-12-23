@@ -40,13 +40,15 @@ Stable releases use `v<version>` tags. Pre-releases use `rc-<version>`
 tags and the GitHub pre-release flag. GitHub Releases is the only package
 channel for current Remo releases and first-party plugins.
 
-A release may lack a manifest because it predates the installer or its
-assets have not been attached. If the newest stable release has no manifest,
-the installer checks the 20 most recent entries in GitHub's release list for
-a stable release with one. It reports the version it selects or stops if
-none is available. `--prerelease` selects a manifest-backed pre-release
-from the same list. Tool releases such as `tmux-3.8-r1` are outside both
-channels.
+Releases are staged as GitHub drafts, which the installer cannot see, and
+published only once every asset and `manifest.json` is attached. A published
+release may still lack a manifest because it predates the installer (or the
+draft staging of stable releases), or was published by hand. If the newest
+stable release has no manifest, the installer checks the 20 most recent
+entries in GitHub's release list for a stable release with one. It reports the
+version it selects or stops if none is available. `--prerelease` selects a
+manifest-backed pre-release from the same list. Tool releases such as
+`tmux-3.8-r1` are outside both channels.
 
 The latest stable release at the time of this update is `v4.4.2`, which
 predates the manifest. Check the [latest stable release](https://github.com/get2knowio/remo/releases/latest)
@@ -169,9 +171,14 @@ manual procedure is in [SECURITY.md](../SECURITY.md#verifying-a-download).
 
 A failed install leaves the previous one in place: uv keeps the existing tool
 environment when an install fails, and the install record is only rewritten
-after success. With pipx, a failure part-way through injections can leave a
-mixed environment; the installer then prints the exact command that restores
-the previously recorded version and set.
+after success. pipx cannot undo `pipx install --force` once a later
+`pipx inject` fails, so with pipx the installer copies the existing tool
+environment aside before it starts and moves that copy back if any step fails,
+together with the links pipx keeps in its bin folder. It says
+`Restored the previous install (<version>)` and exits non-zero. If it cannot
+take or restore the copy (pipx does not report its folders, or the copy fails),
+it says so and prints the exact command that restores the previously recorded
+version and set instead.
 
 ## Compatibility
 

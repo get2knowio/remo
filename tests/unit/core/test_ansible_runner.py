@@ -278,6 +278,51 @@ class TestRunPlaybookFiltered:
         call_kwargs = mock_popen.call_args[1]
         assert call_kwargs["cwd"] == str(mock_ansible_dir)
 
+    def test_ctrl_c_during_the_play_is_a_typed_error_with_exit_130(self, mock_ansible_dir, mocker):
+        """Not sys.exit(130): a --json caller must still get its error document.
+        The play is killed, its log removed, and the previous handlers restored."""
+        import signal
+
+        from remo_cli.core.errors import OperationInterruptedError
+        from remo_cli.core.ansible_runner import run_playbook
+
+        mocker.patch("remo_cli.core.ansible_runner.is_verbose", return_value=False)
+        mocker.patch("remo_cli.core.ansible_runner._find_co_installed", return_value="ansible-playbook")
+        mocker.patch("remo_cli.core.ansible_runner.time.sleep")
+        before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+        mock_proc = MagicMock()
+
+        def poll():
+            # Ctrl-C arrives while the play runs.
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+
+        mock_proc.poll.side_effect = poll
+        popen = mocker.patch("remo_cli.core.ansible_runner.subprocess.Popen", return_value=mock_proc)
+        with pytest.raises(OperationInterruptedError) as info:
+            run_playbook("site.yml", verbose=False)
+        assert info.value.exit_code == 130
+        assert "site.yml" in str(info.value)
+        mock_proc.kill.assert_called()
+        assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+        log_path = popen.call_args[1]["stdout"].name
+        assert not __import__("os").path.exists(log_path)
+
+    def test_handlers_are_restored_after_a_play(self, mock_ansible_dir, mocker):
+        import signal
+
+        from remo_cli.core.ansible_runner import run_playbook
+
+        mocker.patch("remo_cli.core.ansible_runner.is_verbose", return_value=False)
+        mocker.patch("remo_cli.core.ansible_runner._find_co_installed", return_value="ansible-playbook")
+        mocker.patch("remo_cli.core.ansible_runner.time.sleep")
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = 0
+        mock_proc.wait.return_value = 0
+        mocker.patch("remo_cli.core.ansible_runner.subprocess.Popen", return_value=mock_proc)
+        before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+        assert run_playbook("site.yml", verbose=False) == 0
+        assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
     def test_filtered_mode_returns_nonzero_on_failure(self, mock_ansible_dir, mocker):
         """Filtered mode returns non-zero exit code on failure."""
         mocker.patch("remo_cli.core.ansible_runner.is_verbose", return_value=False)

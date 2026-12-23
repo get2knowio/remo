@@ -912,3 +912,125 @@ def test_retire_without_remo_ide_still_retires(src: Host) -> None:
     assert not (src.bin / "remo-ide").exists()
     assert _retire(src, _source_manifest(src)["digest"]).returncode == 0
     assert not repo.exists()
+
+
+# ---------------------------------------------------------------------------
+# verification runs nothing the repository configures (#368)
+# ---------------------------------------------------------------------------
+
+HOSTILE = """#!/bin/sh
+touch "{markers}/$1"
+cat
+"""
+
+
+def make_hostile(host: Host, repo: Path, markers: Path) -> None:
+    """Give *repo* configuration that makes git run a command: an fsmonitor
+    hook, clean/smudge and process filters (required), a textconv, an external
+    diff, a pager, an ssh command and a post-index-change hook. Each touches a
+    file in *markers* named after itself. data.dat is committed through a
+    transforming filter first, so its blob differs from the file on disk, as
+    a Git LFS file's does."""
+    markers.mkdir(exist_ok=True)
+    evil = markers.parent / f"evil-{host.root.name}.sh"
+    evil.write_text(HOSTILE.format(markers=markers))
+    evil.chmod(0o755)
+    (repo / ".gitattributes").write_text("*.dat filter=evil diff=evil\n*.bin filter=proc\n")
+    host.git(repo, "config", "filter.evil.clean", "tr a-z A-Z")
+    (repo / "data.dat").write_text("lower case content\n")
+    (repo / "blob.bin").write_text("binary-ish\n")
+    host.git(repo, "add", ".gitattributes", "data.dat", "blob.bin")
+    host.git(repo, "commit", "-q", "-m", "filtered")
+    settings = {
+        "core.fsmonitor": f"{evil} fsmonitor",
+        "filter.evil.clean": f"{evil} clean",
+        "filter.evil.smudge": f"{evil} smudge",
+        "filter.evil.required": "true",
+        "filter.proc.process": f"{evil} process",
+        "filter.proc.required": "true",
+        "diff.evil.textconv": f"{evil} textconv",
+        "diff.external": f"{evil} external",
+        "core.pager": f"{evil} pager",
+        "core.sshCommand": f"{evil} ssh",
+    }
+    for key, value in settings.items():
+        host.git(repo, "config", key, value)
+    hook = repo / ".git" / "hooks" / "post-index-change"
+    hook.write_text(f"#!/bin/sh\n{evil} post-index-change </dev/null\n")
+    hook.chmod(0o755)
+    for stale in markers.iterdir():
+        stale.unlink()
+
+
+def test_verification_runs_nothing_the_repository_configures(src: Host, dst: Host, tmp_path: Path) -> None:
+    repo = src.make_repo()
+    markers = tmp_path / "markers"
+    make_hostile(src, repo, markers)
+    assert src.json("move", "state", "--name", "app", "--estimate", "--json")["git"] == "git"
+    _copy(src, dst)
+    source = _source_manifest(src)
+    copy = _staging_manifest(dst)
+    assert source["git"] is not None
+    assert _strip(source) == _strip(copy)
+    assert sorted(p.name for p in markers.iterdir()) == []
+
+
+def test_the_status_compared_does_not_depend_on_the_stat_cache(src: Host, dst: Host, tmp_path: Path) -> None:
+    """A filtered file's blob differs from its bytes on disk. The source's index
+    trusts its stat data and the copy's cannot; with filters off, both must
+    still read the same status."""
+    repo = src.make_repo()
+    make_hostile(src, repo, tmp_path / "markers")
+    for key in ("core.fsmonitor", "filter.proc.process", "filter.proc.required"):
+        src.git(repo, "config", "--unset", key)
+    src.git(repo, "config", "filter.evil.clean", "tr a-z A-Z")
+    src.git(repo, "config", "--unset", "filter.evil.required")
+    # Old enough not to be "racily clean": the source's status then trusts
+    # the stat data its refreshed index holds, as it would on a real host.
+    for p in repo.rglob("*"):
+        if not p.is_symlink():
+            os.utime(p, (1_600_000_000, 1_600_000_000))
+    assert "data.dat" not in src.git(repo, "status", "--porcelain")  # clean through the filter
+    _copy(src, dst)
+    assert _source_manifest(src)["git"] == _staging_manifest(dst)["git"]
+
+
+def test_a_filter_name_git_cannot_switch_off_is_refused(src: Host) -> None:
+    repo = src.make_repo()
+    src.git(repo, "config", "filter.a=b.clean", "false")
+    result = src.run("move", "manifest", "--project", "app", "--json")
+    assert result.returncode == 5
+    assert "filter remo cannot switch off (a=b)" in result.stderr.decode()
+    assert src.run("move", "pack", "--project", "app").returncode != 0
+
+
+def _without_git_lfs(host: Host) -> None:
+    """Point the host's PATH at a copy of /usr/bin and /bin without git-lfs."""
+    bare = host.root / "nolfs"
+    bare.mkdir()
+    for folder in (Path("/usr/bin"), Path("/bin")):
+        for tool in folder.iterdir():
+            # lexists: a dangling link in /usr/bin (CI runners have some) must
+            # still count as taken, or the /bin pass links it twice.
+            if tool.name != "git-lfs" and not os.path.lexists(bare / tool.name):
+                (bare / tool.name).symlink_to(tool)
+    real_env = host.env
+
+    def env() -> dict[str, str]:
+        e = real_env()
+        e["PATH"] = f"{host.shims}:{bare}"
+        return e
+
+    host.env = env  # type: ignore[method-assign]
+
+
+def test_state_says_whether_a_project_uses_git_lfs_and_the_host_has_it(src: Host) -> None:
+    repo = src.make_repo()
+    assert src.json("move", "state", "--name", "app", "--json")["lfs"] is False
+    (repo / ".gitattributes").write_text("*.psd filter=lfs diff=lfs merge=lfs -text\n")
+    assert src.json("move", "state", "--name", "app", "--json")["lfs"] is True
+    src.shim("git-lfs", "exit 0")
+    assert src.json("move", "state", "--name", "app", "--json")["git_lfs"] is True
+    (src.shims / "git-lfs").unlink()
+    _without_git_lfs(src)
+    assert src.json("move", "state", "--name", "app", "--json")["git_lfs"] is False

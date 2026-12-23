@@ -259,12 +259,33 @@ def test_pipx_core_install_and_plugin(pipx_env: Tier2) -> None:
     )
 
 
-def test_failed_pipx_install_prints_restore_guidance(pipx_env: Tier2) -> None:
+def test_failed_pipx_inject_restores_the_recorded_install(pipx_env: Tier2) -> None:
+    """#343: pipx cannot roll back `install --force` + `inject`, so install.sh
+    snapshots the tool environment first and puts it back when a later step
+    fails. The failing run also drops hetzner (pruned before the injects), so
+    only a real restore brings back both the old version and the old set."""
     pipx_env.install("--version", OLD, "--with", "hetzner")
     before = pipx_env.record.read_bytes()
+    assert "hetzner" in pipx_env.providers().stdout
+
     r = pipx_env.install(
-        "--version", NEW, "--with-pkg", "remo-tier2-no-such-package-xyz==0.0.0", expect=None
+        "--version",
+        NEW,
+        "--without",
+        "hetzner",
+        "--with-pkg",
+        "remo-tier2-no-such-package-xyz==0.0.0",
+        expect=None,
     )
     assert r.returncode != 0
-    assert f"--version {OLD}" in r.stderr and "--with hetzner" in r.stderr
+    assert f"Restored the previous install ({OLD})" in r.stderr, r.stderr
+    assert OLD in pipx_env.version()
+    assert (
+        _dist_version(pipx_env, "remo-provider-hetzner")
+        == _manifest_versions(pipx_env, f"v{OLD}")["remo-provider-hetzner"]
+    )
+    assert "hetzner" in pipx_env.providers().stdout
     assert pipx_env.record.read_bytes() == before
+    # The restored environment is still pipx's own: a later run upgrades it.
+    pipx_env.install("--version", NEW, "--with", "hetzner")
+    assert NEW in pipx_env.version()

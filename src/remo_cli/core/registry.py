@@ -121,6 +121,16 @@ class RegistryNewerVersionError(RegistryError):
 
 
 @dataclass(frozen=True)
+class UnknownTypeEntry:
+    """A registry entry whose provider type is not installed here: its name and
+    type only. The entry itself is kept verbatim in the file; nothing else of
+    it (address, user, provider fields) is exposed by a read."""
+
+    name: str
+    type: str
+
+
+@dataclass(frozen=True)
 class RegistryView:
     """The result of a registry read."""
 
@@ -128,6 +138,8 @@ class RegistryView:
     warnings: list[str]
     source_format: str  # "v2" | "legacy" | "empty"
     unknown_entries: int
+    #: Name and type of each of the ``unknown_entries``, in file order.
+    unknown: tuple[UnknownTypeEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -860,6 +872,23 @@ def read_registry(*, readonly: bool = False) -> RegistryView:
         warnings=parsed.warnings,
         source_format=parsed.source_format,
         unknown_entries=len(parsed.unknown_raw),
+        unknown=_unknown_summary(parsed.unknown_raw),
+    )
+
+
+def _unknown_summary(unknown_raw: list[dict[str, Any]]) -> tuple[UnknownTypeEntry, ...]:
+    """Name and type of each unknown-type entry. Nothing in such an entry was
+    validated, so a missing or non-string value reads ``?`` and control
+    characters are replaced, keeping a terminal that prints it safe."""
+
+    def text(value: object) -> str:
+        if not isinstance(value, str) or not value:
+            return "?"
+        return "".join("?" if ord(c) < 32 or ord(c) == 127 else c for c in value)
+
+    return tuple(
+        UnknownTypeEntry(name=text(entry.get("name")), type=text(entry.get("type")))
+        for entry in unknown_raw
     )
 
 
@@ -898,6 +927,7 @@ def mutate_registry(mutator: Callable[[list[KnownHost]], list[KnownHost]]) -> Re
             warnings=[],
             source_format="v2",
             unknown_entries=len(current.unknown_raw),
+            unknown=_unknown_summary(current.unknown_raw),
         )
 
 
@@ -926,4 +956,5 @@ def replace_registry(hosts: list[KnownHost], *, allow_empty: bool = False) -> Re
             warnings=[],
             source_format="v2",
             unknown_entries=len(unknown_raw),
+            unknown=_unknown_summary(unknown_raw),
         )

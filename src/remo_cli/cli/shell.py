@@ -113,7 +113,7 @@ def shell(
         raise SystemExit(2)
     from remo_cli.core.ssh import resolve_remo_host  # noqa: PLC0415
 
-    host = resolve_remo_host(name)
+    host = exit_on_provider_error(resolve_remo_host)(name)
     # --detach is not an interactive attach, so it neither records nor
     # forwards a tab key (spec 028 R11).
     tab_key = None if detach else this_tab_key()

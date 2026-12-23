@@ -39,9 +39,9 @@ this builds on is [spec 034's baseline](../034-release-readiness-baseline/baseli
 | Live stable release through `release.yml` (`qualify` on the tagged commit) | GitHub | NOT RUN | Needs maintainer approval — #347 |
 | `gh attestation verify` against a real release's wheels and SBOM | GitHub | NOT RUN | No release built by the new pipeline yet — #347 |
 | Ruleset requires `.github/required-checks.json`; auto-merge enabled | GitHub settings | NOT RUN | Maintainer action — #93 |
-| Automatic rollback after a failed pipx inject | Linux | NOT RUN | Not implemented; guidance printed instead — #343 |
+| Automatic rollback after a failed pipx inject (2026-12-23, #343) | Linux (local) | PASS | `REMO_RUN_TIER2=1 REMO_TIER2_REQUIRE_PIPX=1 pytest tests/tier2 -k pipx` — `test_failed_pipx_inject_restores_the_recorded_install` passed (failed on the unmodified installer: `remo 98.1.0` left behind) |
 | Installs constrained to the released dependency inventory | Any | NOT RUN | Not implemented; documented in the trust model — #344 |
-| Draft-staged stable releases | GitHub | NOT RUN | Open decision — #346 |
+| Draft-staged stable releases (decided 2026-12-23, #346) | GitHub | NOT RUN | Implemented and structure-tested (`test_release_workflows.py`); the first live stable release must confirm the tag still triggers `release.yml` and the draft is published last — #347 |
 | Paid provider paths (AWS, Hetzner) | Cloud | NOT RUN | Out of scope for this spec; paid lanes stay outside the required gate — #330 |
 
 ## Local suites

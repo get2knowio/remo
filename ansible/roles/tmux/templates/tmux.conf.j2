@@ -7,7 +7,8 @@
 #
 # Exactly one key is reserved, Ctrl-] (FR-010); everything else reaches the
 # program. remo-term sets @remo_term_cmd (how to run remo-term for this
-# project) and @remo_shell (the login shell's name) on the server it starts.
+# project) and @remo_shell (the login shell's name) on the server it starts,
+# and on each shell terminal the name tmux shows for that terminal's shell.
 
 # ---- keys ----------------------------------------------------------------
 set -g prefix C-]
@@ -28,7 +29,8 @@ bind 7 select-window -t :=7
 bind 8 select-window -t :=8
 bind 9 select-window -t :=9
 # End this terminal everywhere: at once at a shell prompt, after a question
-# when a program is running in it (FR-050).
+# when a program is running in it (FR-050). #{@remo_shell} is the pane's own
+# record of its shell's name when remo-term made one (#316), else the server's.
 bind x if -F "#{==:#{pane_current_command},#{@remo_shell}}" "kill-window" "confirm-before -p 'End terminal #I (#{pane_current_command}) everywhere? (y/n)' kill-window"
 bind , command-prompt -I "#{window_name}" -p "Terminal name:" "rename-window -- '%%%'"
 bind [ copy-mode

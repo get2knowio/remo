@@ -414,6 +414,50 @@ class TestCollectionsInstallFailure:
         assert provider.get_local_host() is None
 
 
+@pytest.fixture
+def play_interrupted(mocker, monkeypatch, tmp_path, tmp_config_dir):
+    """Everything present; the real run_playbook starts the play, and Ctrl-C arrives."""
+    import signal
+
+    from remo_cli.core import ansible_runner
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    monkeypatch.setattr(provider, "current_manager", lambda: "brew")
+    mocker.patch.object(provider, "check_prerequisites", return_value=FIXED)
+    mocker.patch.object(provider, "find_bash", return_value=("/b/bash", "5.2"))
+    mocker.patch.object(provider, "detect_devcontainer_runtime", return_value=("deacon", "/b/d"))
+    mocker.patch.object(provider, "detect_tmux", return_value=None)
+    mocker.patch.object(provider, "detect_caddy", return_value=None)
+    mocker.patch.object(ansible_runner, "_find_co_installed", side_effect=lambda n: f"/bin/{n}")
+    mocker.patch.object(ansible_runner, "_ensure_collections")
+    mocker.patch.object(ansible_runner.time, "sleep")
+    proc = mocker.MagicMock()
+    proc.poll.side_effect = lambda: signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+    mocker.patch.object(ansible_runner.subprocess, "Popen", return_value=proc)
+    return proc
+
+
+class TestInterruptedPlay:
+    """Ctrl-C during the play is a typed error, not sys.exit(130), so `--json`
+    callers get their error document; the exit status stays 130."""
+
+    def test_json_mode_prints_one_error_document_and_exits_130(self, runner, play_interrupted):
+        result = runner.invoke(local, ["setup", "--json"])
+        assert result.exit_code == 130, result.output
+        doc = _one_document(result.stdout)
+        assert doc["error"]["kind"] == "OperationInterruptedError"
+        assert "local_setup.yml" in doc["error"]["message"]
+        play_interrupted.kill.assert_called()
+        assert provider.get_local_host() is None
+
+    def test_text_mode_says_so_and_exits_130(self, runner, play_interrupted):
+        result = runner.invoke(local, ["setup"])
+        assert result.exit_code == 130, result.output
+        assert "Interrupted: the local_setup.yml play was stopped" in result.output
+        assert provider.get_local_host() is None
+
+
 # ---- --json keeps file descriptor 1 for the document (spec 043 FR-024) ----------
 
 _CHILD_WRITES_TO_STDOUT = r"""

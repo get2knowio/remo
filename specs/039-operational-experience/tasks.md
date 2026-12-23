@@ -90,7 +90,7 @@ Format: `- [ ] Tnnn [P?] [USn?] description (path)`.
 ## Implementation Notes
 
 - T012: the stderr assertion lives in the existing `tests/unit/test_provider_plugins.py` (`_warnings_from` now asserts stdout is empty) rather than a new file.
-- T031/T034: hosts of an uninstalled provider type are counted (`unlisted_entries`), not listed as `unknown-type` rows — the registry's read-only view exposes only a count. Tracked as #350. CLI tests are in `tests/unit/cli/test_inventory_cmd.py`.
+- T031/T034: hosts of an uninstalled provider type were first only counted (`unlisted_entries`), because the registry's read-only view exposed only a count. #350 added their name and type to the view (`RegistryView.unknown`); `remo list` now shows each as an `unknown-type` row with the install remedy, and `unlisted_entries` stays (additive). CLI tests are in `tests/unit/cli/test_inventory_cmd.py`.
 - T060: the shared helpers (`remo_jobs_dir`, `remo_new_job_id`, `remo_job_running`, `remo_jobs_prune`, `remo_json_escape`) moved to remo-lib; each script keeps its own job start (remo-host `start_job`, project-launch's detach block) because the two start different worker shapes.
 - T063: the FR-055 registration test is the existing ownership test (it fails in this root container on origin/main too — see evidence.md); a container-path job test (`ContainerJobHost`) was added during review.
 - T064: the detail call is `get_job`.

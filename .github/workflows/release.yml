@@ -275,19 +275,45 @@ jobs:
             echo "Initial release" >> release_notes.md
           fi
 
-      # Notes only. Assets go up below, in a fixed order, through steps that
-      # refuse to overwrite anything (spec 038 FR-001/FR-004).
-      - name: Create Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
-        with:
-          tag_name: ${{ needs.build.outputs.tag }}
-          name: ${{ needs.build.outputs.tag }}
-          body_path: release_notes.md
-          prerelease: ${{ needs.build.outputs.is_prerelease == 'true' }}
-          draft: false
+      # Notes only, on a DRAFT. Assets go up below, in a fixed order, through
+      # steps that refuse to overwrite anything (spec 038 FR-001/FR-004), and
+      # the last step publishes the release (#346, spec 038 amendment
+      # 2026-12-23). release-please creates the stable release as a draft
+      # (`draft: true`) and creates the tag itself at the same moment
+      # (`force-tag-creation: true`): GitHub makes no tag for a draft until it
+      # is published, and the tag is what triggers this workflow. A draft is
+      # invisible to install.sh, `remo self-update` and anyone without write
+      # access, so a half-published or failed release is never public.
+      #
+      # Only gh's "release not found" leads to creating one (a hand-pushed
+      # recovery tag, or a tag release-please made without creating the
+      # release); any other failure stops the run, as in dev-build.yml, since
+      # reading an API error as "absent" would stage a second release. An
+      # already-published release (one from before #346, or published by hand)
+      # is completed as it is, never un-published.
+      - name: Stage the draft release (notes only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          IS_PRE: ${{ needs.build.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          if is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>view.err)"; then
+            if [ "$is_draft" != "true" ]; then
+              echo "::warning::$TAG is already published; completing its assets without un-publishing it."
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+              --notes-file release_notes.md --prerelease="$IS_PRE"
+          elif ! grep -q "release not found" view.err; then
+            cat view.err >&2
+            echo "::error::could not tell whether $TAG already has a release; refusing to create one"
+            exit 1
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "$TAG" --notes-file release_notes.md --prerelease="$IS_PRE"
+          fi
 
-      # What is already on the release (a re-run, or release-please's own
-      # release object) is downloaded so plan-uploads can compare bytes:
+      # What is already on the release (a re-run reusing the draft) is downloaded so plan-uploads can compare bytes:
       # identical -> skipped, different -> the run fails before any change.
       - name: Upload wheels and SBOM (never overwriting)
         env:
@@ -326,12 +352,12 @@ jobs:
           python3 scripts/release_integrity.py verify-release --repo "$GITHUB_REPOSITORY" \
             --assets verify --manifest dist/manifest.json
 
-      # Last, and on its own: a manifest.json asset is how install.sh and
-      # `remo self-update` tell an installable release from one still being
-      # published (#290). release-please publishes the vX.Y.Z release before
-      # this workflow runs, so the release is visible asset-less for a while;
-      # the manifest only appears once every wheel is uploaded, attested and
-      # verified above. Never overwritten: an identical one is skipped.
+      # After everything else that uploads, and on its own: a manifest.json
+      # asset is how install.sh and `remo self-update` tell an installable
+      # release from one still being published (#290). The release is still a
+      # draft here (#346); the manifest stays the installability marker anyway,
+      # for releases published before drafts and for one published by hand.
+      # Never overwritten: an identical one is skipped.
       - name: Attach the manifest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -348,6 +374,18 @@ jobs:
           if [ -n "$plan" ]; then
             gh release upload "$TAG" dist/manifest.json --repo "$GITHUB_REPOSITORY"
           fi
+
+      # Last step of the job (#346): only a release that is complete, attested,
+      # verified and carries its manifest is published. A no-op for a release
+      # that was already published.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          echo "Published $TAG"
 
   publish-image:
     # Publishes the remo-web container image that docker/compose.example.yml

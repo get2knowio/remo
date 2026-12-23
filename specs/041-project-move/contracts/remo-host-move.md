@@ -38,5 +38,20 @@ this rule on every tree whose names are already NFC. The Git working-tree status
 read with `core.precomposeUnicode=true` so git on a Mac reports an NFD name tar wrote
 as the NFC name its index holds (other platforms ignore the setting).
 
+**No repository-configured commands (amended 2026-12-23, #368).** Every git command
+of the move verbs (the file list, `HEAD`, refs, status) runs through
+`remo_move_git` in `remo-lib.sh`: each filter named in any configuration scope gets
+empty `clean`/`smudge`/`process` and `required=false`; `core.fsmonitor=`,
+`core.hooksPath=/dev/null`, `core.pager=cat`, `core.splitIndex=false`,
+`core.untrackedCache=false`, `protocol.allow=never`; `GIT_DIR=.git`,
+`GIT_WORK_TREE=.`, `GIT_OPTIONAL_LOCKS=0`, no pager, no external diff, no terminal
+prompt. A filter name containing `=` exits 5 with the name on stderr. The status
+digest is `git status --porcelain=v1 -z --untracked-files=all
+--ignore-submodules=dirty` against a scratch index (outside the repository) built
+from `ls-files -s -z` with no stat data, so both ends hash every tracked file.
+`move state` adds `"lfs"` (the project uses Git LFS, from `.gitattributes`,
+`.git/info/attributes` or `.git/lfs`) and `"git_lfs"` (`git-lfs` is on `PATH`);
+both are additive.
+
 Environment overrides for tests (never set in production): `REMO_HOST_TABS_DIR`,
 `REMO_HOST_JOBS_DIR` (existing); `REMO_PROJECT_INDEX` (existing).

@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from remo_cli.core.config import get_ansible_dir, get_remo_home, is_verbose
-from remo_cli.core.errors import AnsibleCollectionsError
+from remo_cli.core.errors import AnsibleCollectionsError, OperationInterruptedError
 from remo_cli.core.output import BLUE, NC, print_error, print_info, use_color
 
 # ANSI color reset for inline use
@@ -283,8 +283,13 @@ def run_playbook(
 
     def _signal_handler(signum: int, frame: object) -> None:  # noqa: ARG001
         _cleanup()
-        sys.exit(130)
+        # A typed error, not sys.exit(130): a --json caller still gets its
+        # error document (the exit status is unchanged: 130).
+        raise OperationInterruptedError(
+            f"Interrupted: the {playbook} play was stopped before it finished."
+        )
 
+    previous_handlers = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
     signal.signal(signal.SIGINT, _signal_handler)
     signal.signal(signal.SIGTERM, _signal_handler)
 
@@ -357,15 +362,16 @@ def run_playbook(
                 sys.stdout.write(lf.read())
             print("─────────────────────────────────────────────────")
             os.unlink(log_path)
-            signal.signal(signal.SIGINT, signal.SIG_DFL)
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             return rc
 
         os.unlink(log_path)
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         return rc
 
     except Exception:
         _cleanup()
         raise
+    finally:
+        # Whatever ran before the play handles the next Ctrl-C again (Python's
+        # KeyboardInterrupt, normally), not this play's finished cleanup.
+        signal.signal(signal.SIGINT, previous_handlers[0])
+        signal.signal(signal.SIGTERM, previous_handlers[1])

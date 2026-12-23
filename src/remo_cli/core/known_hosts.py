@@ -7,8 +7,7 @@ parsing, serialization, validation, locking, and migration.
 
 from __future__ import annotations
 
-import sys
-
+from remo_cli.core.errors import UnknownHostError
 from remo_cli.core.registry import (
     MigrationReport,
     migrate_if_needed,
@@ -388,10 +387,12 @@ def resolve_remo_host_by_name(name: str) -> KnownHost:
     form, this function also matches when *name* equals the container part
     alone (the portion after ``"/"``).
 
-    Raises :exc:`SystemExit` with a descriptive error message when no match is
-    found, listing the available environment names so the user can correct the
-    typo.
+    Raises :exc:`~remo_cli.core.errors.UnknownHostError` (exit 1) when no
+    match is found, listing the available environment names so the user can
+    correct the typo. A typed error, not ``sys.exit``, so a ``--json`` caller
+    still gets its error document.
     """
+
     all_hosts = get_known_hosts()
     found = _match_host_name(all_hosts, name)
     if found is not None:
@@ -401,12 +402,11 @@ def resolve_remo_host_by_name(name: str) -> KnownHost:
     available = [h.display_name for h in all_hosts]
     if available:
         listing = "\n  ".join(available)
-        sys.exit(
-            f"Error: no environment named '{name}' found in the registry.\n"
+        raise UnknownHostError(
+            f"no environment named '{name}' found in the registry.\n"
             f"Available environments:\n  {listing}"
         )
-    else:
-        sys.exit(
-            f"Error: no environment named '{name}' found in the registry.\n"
-            "The registry is empty. Use 'remo add' to register an environment."
-        )
+    raise UnknownHostError(
+        f"no environment named '{name}' found in the registry.\n"
+        "The registry is empty. Use 'remo add' to register an environment."
+    )

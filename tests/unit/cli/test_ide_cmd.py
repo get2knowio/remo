@@ -740,3 +740,13 @@ def test_without_print_link_the_secret_is_never_printed_on_any_path(world: World
     world.browser = False
     result = run("box", "-p", "app")
     assert SECRET not in result.stdout and SECRET not in result.stderr
+
+
+def test_an_unknown_host_is_one_error_line(mocker):
+    """resolve_remo_host raises a typed UnknownHostError now (not SystemExit)."""
+    from click.testing import CliRunner as _Runner
+
+    mocker.patch("remo_cli.core.known_hosts.get_known_hosts", return_value=[])
+    result = _Runner().invoke(ide, ["nosuch"])
+    assert result.exit_code == 1, result.output
+    assert "Error: no environment named 'nosuch'" in result.output
