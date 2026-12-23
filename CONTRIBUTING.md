@@ -169,7 +169,8 @@ Releases run through GitHub Actions in **two lanes**:
 - **Stable releases** are automated by **release-please**. It watches
   Conventional Commits on `main` and maintains a "release PR" that bumps the
   version in `pyproject.toml` and updates `CHANGELOG.md`. **Merging that PR**
-  creates the `vX.Y.Z` tag + GitHub release, which triggers `release.yml`. One
+  creates the `vX.Y.Z` tag + a **draft** GitHub release, and the tag triggers
+  `release.yml`, which publishes the draft once it is complete. One
   build produces the wheels (remo-cli plus every plugin) and `manifest.json`;
   those are attached to the GitHub release and attested. **The GitHub release
   assets are the release.** The image goes to GHCR. You never bump the version
@@ -214,8 +215,15 @@ Releases run through GitHub Actions in **two lanes**:
 5. **Verify** the uploaded assets (`verify-release`).
 6. **Attach `manifest.json` last** — the installability marker.
 
-A pre-release is created as a **draft** and only published (`--draft=false`)
-after step 6, so a failed run never leaves a visible, half-built RC.
+Both lanes stage the release as a **draft** and publish it (`--draft=false`)
+only after step 6, so a failed run never leaves a visible, half-built release.
+For a stable release, release-please creates the draft and the tag together
+(`draft: true` + `force-tag-creation: true` in `release-please-config.json`,
+#346): GitHub creates no tag for a draft until it is published, and without
+the tag `release.yml` would never run. A stable run that fails leaves the
+draft: fix the cause and re-run the failed `release.yml` jobs (a re-run reuses
+the draft and skips byte-identical assets), or, with approval, delete the draft
+and its tag.
 
 **Plugin versions move in lockstep with remo-cli** (decided in #345). Every
 release rebuilds every first-party plugin, and the `immutability` step refuses
@@ -340,9 +348,10 @@ You do **not** bump the version or push a tag by hand for stable releases:
 3. Before merging, validate the build locally at the PR's version (check out the
    release-please branch and run the local-test steps above).
 4. **Merge the release PR** (with explicit approval). release-please tags
-   `vX.Y.Z` + creates the GitHub release, which triggers `release.yml` to attach
-   the wheels, `manifest.json` and attestations, and to publish the GHCR image
-   and move `latest`.
+   `vX.Y.Z` + creates the GitHub release as a draft; the tag triggers
+   `release.yml` to attach the wheels, `manifest.json` and attestations, publish
+   the draft as its last step, and then publish the GHCR image and move
+   `latest`.
 
 Users install the stable release with:
 ```bash

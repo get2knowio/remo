@@ -1053,3 +1053,13 @@ class TestPendingSwitchNotice:
     def test_host_without_marker_or_unreachable_is_silent(self, runner, mocker):
         assert "Zellij" not in self._run(runner, mocker, None, "zellij").output
         assert "Zellij" not in self._run(runner, mocker, None, "zellij", error="ssh failed").output
+
+
+def test_an_unknown_host_name_is_one_error_line_not_a_traceback(mocker):
+    """resolve_remo_host raises a typed UnknownHostError now (not SystemExit);
+    `remo shell` still ends with the message and exit 1."""
+    mocker.patch("remo_cli.core.known_hosts.get_known_hosts", return_value=[])
+    result = CliRunner().invoke(shell, ["nosuch"])
+    assert result.exit_code == 1
+    assert "Error: no environment named 'nosuch'" in result.output
+    assert "Traceback" not in result.output

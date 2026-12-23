@@ -32,7 +32,7 @@ A tmux window of the base session.
 | `Terminal.number` | tmux window index, integer 1..99, unchanged while it lives; a new terminal takes the lowest free index (`base-index 1`, `renumber-windows off`) (FR-004). |
 | `Terminal.name` | Optional; matches `[A-Za-z0-9._-]{0,32}`; set with `remo-term name N NAME` or `Ctrl ]` `,` (other characters are removed). |
 | `Terminal.program` | `remo-term shell` (login shell) or `remo-term run -- CMD` (`--exec`). |
-| `Terminal.busy` | True when the pane's foreground command is not the login shell's basename (`#{pane_current_command}`); `remo-term busy N` exits 0 when busy. |
+| `Terminal.busy` | True when the pane's foreground command (`#{pane_current_command}`) is not the login shell's name: the name tmux showed for the shell once it started, recorded by remo-term outside the shell as the pane option `@remo_shell` (#316), else the login shell's basename (the server-wide `@remo_shell`, for a terminal without the record); `remo-term busy N` exits 0 when busy. |
 | `Terminal.env` | `REMO_INSTANCE`, `REMO_PROJECT`, `REMO_TERMINAL=<number>`; `TMUX` and `TMUX_PANE` unset (FR-005 to FR-007). |
 | Cap | 32 per session; `remo-term new` exits 5 beyond it (FR-002). |
 

@@ -80,7 +80,11 @@ def resume(
 
     import os  # noqa: PLC0415
 
-    from remo_cli.cli.preconnect import pre_connect, upgrade_command_hint  # noqa: PLC0415
+    from remo_cli.cli.preconnect import (  # noqa: PLC0415
+        exit_on_provider_error,
+        pre_connect,
+        upgrade_command_hint,
+    )
     from remo_cli.cli.shell import (  # noqa: PLC0415
         connect_to_host,
         tab_recorder,
@@ -116,7 +120,7 @@ def resume(
             key = None
             store_error = True
 
-    # Exact-name scan: resolve_remo_host_by_name raises SystemExit on a miss,
+    # Exact-name scan: resolve_remo_host_by_name raises UnknownHostError on a miss,
     # and a removed host must fall back, not exit (FR-012).
     registered = None
     if record is not None:
@@ -170,7 +174,7 @@ def resume(
         print_info(resume_message(decision, upgrade_hint=upgrade_hint))
 
     if decision.action == "shell":
-        host = resolve_remo_host(decision.requested_name)
+        host = exit_on_provider_error(resolve_remo_host)(decision.requested_name)
         # An unreadable store was already reported; don't warn twice.
         fallback_key = None if store_error else this_tab_key()
         connect_to_host(

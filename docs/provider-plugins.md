@@ -207,7 +207,8 @@ What remo does with `playbook_dir`:
   only the collections you add. If `ansible-galaxy` fails, `run_playbook`
   raises `AnsibleCollectionsError` (an `OperationFailedError`) before any play
   runs; let it propagate, so the command exits 1 and `--json` prints its error
-  document.
+  document. Ctrl-C or SIGTERM during the play kills it and raises
+  `OperationInterruptedError` (exit 130); let that propagate too.
 - Runs `ansible-playbook DIR/<name>` **from remo's `ansible/` directory**, so
   remo's `ansible.cfg` applies and remo's shared roles (`user_setup`, `docker`,
   `tmux`, …) resolve by name. Roles in `DIR/roles/` resolve too (Ansible looks

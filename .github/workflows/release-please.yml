@@ -4,9 +4,10 @@ name: release-please
 #
 # On every push to main, release-please maintains a "release PR" that bumps the
 # version in pyproject.toml and updates CHANGELOG.md. Merging that PR creates the
-# `vX.Y.Z` tag and a GitHub release — which in turn triggers the existing
-# tag-driven `release.yml` (wheels + manifest.json on the GitHub release, and the
-# GHCR remo-web image). Nothing publishes to PyPI: GitHub Releases is remo's only
+# `vX.Y.Z` tag and a DRAFT GitHub release (release-please-config.json: `draft`
+# + `force-tag-creation`, #346) — the tag triggers the existing tag-driven
+# `release.yml`, which uploads the wheels + manifest.json to the draft and
+# publishes it as its last step, then pushes the GHCR remo-web image. Nothing publishes to PyPI: GitHub Releases is remo's only
 # package channel (constitution IX).
 #
 # RCs / pre-releases are NOT handled here: cut those with dev-build.yml

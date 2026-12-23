@@ -93,11 +93,14 @@ up to date (`git rev-parse HEAD` == `git rev-parse origin/main`).
    An `immutability` failure on a plugin wheel means its source changed without
    a version bump (see CONTRIBUTING.md → "The immutability gate and plugin
    versions"); stop and report it.
-5. **Only on explicit approval**, merge it. release-please tags `vX.Y.Z`, which
-   triggers `release.yml`: `qualify` waits for every check in
+5. **Only on explicit approval**, merge it. release-please tags `vX.Y.Z` and
+   creates the release as a **draft** (#346), and the tag triggers
+   `release.yml`: `qualify` waits for every check in
    `.github/required-checks.json` to pass on the tagged commit, then one build
-   uploads wheels + `sbom.cdx.json` (never overwriting), attests them, verifies
-   the uploaded assets and attaches `manifest.json` last; then the GHCR image.
+   uploads wheels + `sbom.cdx.json` to the draft (never overwriting), attests
+   them, verifies the uploaded assets, attaches `manifest.json` and publishes
+   the draft last; then the GHCR image. A failed run leaves an unpublished
+   draft: re-run the failed jobs, or delete the draft and tag (with approval).
    ```bash
    gh pr merge <number> --squash
    ```

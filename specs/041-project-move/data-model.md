@@ -24,6 +24,8 @@ incoming-move record and the backup record.
 | `free_bytes` | int \| null | free space on `dest`'s filesystem |
 | `docker` | bool | the container engine answers |
 | `runtime` | string, `runtime_present` bool | this host's dev container runtime and whether it is installed |
+| `lfs` | bool | the project is a Git checkout that uses Git LFS (amended 2026-12-23, #368; read from files, absent from older host tools) |
+| `git_lfs` | bool | `git-lfs` is installed on this host (amended 2026-12-23, #368; absent from older host tools) |
 | `incoming` | object \| null | `{move_id, from, include_ignored, recorded_at}` |
 | `staging` | [string] | move ids of leftover staging folders for NAME |
 

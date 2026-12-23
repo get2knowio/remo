@@ -1600,9 +1600,9 @@ move_manifest_json() {
 #
 # Read-only. Everything both ends of a move are checked against before
 # anything changes: the project (where, live, jobs, devcontainer, git kind,
-# size estimate with --estimate), the destination folder for NAME on this
-# host and its free space, the container engine (--engine) and runtime, and
-# the move records for NAME.
+# whether it uses Git LFS, size estimate with --estimate), the destination
+# folder for NAME on this host and its free space, the container engine
+# (--engine), runtime and git-lfs, and the move records for NAME.
 # ---------------------------------------------------------------------------
 cmd_move_state() {
     local name="" path="" all=0 estimate=false engine=false json_given=false name_given=false
@@ -1623,7 +1623,7 @@ cmd_move_state() {
     move_plain_text "$path" || move_fail 3 "move state" "invalid --path"
 
     local row="" rc=0 dir="" src="" st="" project_json=null
-    local live=false terminals=null container=false jobs="" has_dc=false gitk=none
+    local live=false terminals=null container=false jobs="" has_dc=false gitk=none lfs=false git_lfs=false
     local est_b=null est_f=null
     row="$(move_project_row "$name")" || rc=$?
     if (( rc == 0 )); then
@@ -1639,6 +1639,12 @@ cmd_move_state() {
                 has_dc=true
             fi
             gitk="$(remo_move_git_kind "$dir")"
+            # Git LFS (#368): read from files, never by running git or
+            # git-lfs in the checkout.
+            if [[ "$gitk" == git ]] && { [[ -d "$dir/.git/lfs" ]] ||
+                grep -qs 'filter=lfs' "$dir/.gitattributes" "$dir/.git/info/attributes"; }; then
+                lfs=true
+            fi
             if $estimate && [[ "$gitk" != linked ]]; then
                 local list kb
                 list="$(mktemp "${TMPDIR:-/tmp}/remo-move-list.XXXXXX")" || exit 5
@@ -1687,6 +1693,9 @@ cmd_move_state() {
     if command -v "$DEVCONTAINER_BIN" >/dev/null 2>&1; then
         runtime_present=true
     fi
+    if command -v git-lfs >/dev/null 2>&1; then
+        git_lfs=true
+    fi
 
     local incoming=null retired=null rid rfrom rall rbackup
     rid="$(move_record_field "$MOVES_DIR/incoming/$name" 1)"
@@ -1711,10 +1720,10 @@ cmd_move_state() {
         sep=","
     done
 
-    printf '{"protocol_version":%d,"name":"%s","project":%s,"live":%s,"terminals":%s,"container_running":%s,"running_jobs":[%s],"has_devcontainer":%s,"git":"%s","estimate_bytes":%s,"estimate_files":%s,"dest":"%s","dest_exists":%s,"free_bytes":%s,"docker":%s,"runtime":"%s","runtime_present":%s,"incoming":%s,"retired":%s,"staging":[%s]}\n' \
+    printf '{"protocol_version":%d,"name":"%s","project":%s,"live":%s,"terminals":%s,"container_running":%s,"running_jobs":[%s],"has_devcontainer":%s,"git":"%s","lfs":%s,"estimate_bytes":%s,"estimate_files":%s,"dest":"%s","dest_exists":%s,"free_bytes":%s,"docker":%s,"runtime":"%s","runtime_present":%s,"git_lfs":%s,"incoming":%s,"retired":%s,"staging":[%s]}\n' \
         "$PROTOCOL_VERSION" "$(json_escape "$name")" "$project_json" "$live" "$terminals" "$container" \
-        "$jobs" "$has_dc" "$gitk" "$est_b" "$est_f" "$(json_escape "$dest")" "$dest_exists" "$free" \
-        "$docker_ok" "$(json_escape "$DEVCONTAINER_BIN")" "$runtime_present" "$incoming" "$retired" "$staging"
+        "$jobs" "$has_dc" "$gitk" "$lfs" "$est_b" "$est_f" "$(json_escape "$dest")" "$dest_exists" "$free" \
+        "$docker_ok" "$(json_escape "$DEVCONTAINER_BIN")" "$runtime_present" "$git_lfs" "$incoming" "$retired" "$staging"
 }
 
 # ---------------------------------------------------------------------------

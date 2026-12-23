@@ -81,6 +81,13 @@ def test_a_checkout_put_back_after_its_move_retired_it_is_a_collision():
     assert decide_stage(older, dest) is Decision.FINISH_RETIRE
 
 
+def test_git_lfs_fields_are_read_and_optional():
+    """#368: older host tools say nothing about Git LFS (None, not False)."""
+    assert (_state().lfs, _state().git_lfs) == (None, None)
+    state = _state(lfs=True, git_lfs=False)
+    assert (state.lfs, state.git_lfs) == (True, False)
+
+
 def test_retired_record_parses():
     state = _state(retired={"move_id": INCOMING["move_id"], "backup": "/p/.remo-backup.app.x"})
     assert state.retired is not None and state.retired.detail == "/p/.remo-backup.app.x"
@@ -96,6 +103,8 @@ def test_retired_record_parses():
         {"project": "x"},
         {"incoming": {"from": "x"}},
         {"name": None},
+        {"lfs": "yes"},
+        {"git_lfs": 1},
     ],
 )
 def test_malformed_state(bad):

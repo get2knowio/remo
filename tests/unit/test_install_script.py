@@ -59,7 +59,7 @@ _LEAKY_ENV = (
 _BASE_TOOLS = (
     "grep", "sed", "awk", "mktemp", "head", "tail", "tr", "sort", "uniq", "cat",
     "rm", "mv", "mkdir", "date", "basename", "dirname", "readlink", "cut", "wc",
-    "chmod", "cp", "touch", "ls", "id", "env", "sleep", "printf", "tee",
+    "chmod", "cp", "touch", "ls", "id", "env", "sleep", "printf", "tee", "ln",
 )
 
 _CURL_SHIM = """#!{py}
@@ -128,8 +128,27 @@ case "$*" in
     "tool list"|"list --short")
         [ -n "${{SHIM_{upper}_LIST:-}}" ] && [ -f "${{SHIM_{upper}_LIST}}" ] && cat "${{SHIM_{upper}_LIST}}"
         exit 0 ;;
+    # pipx's own folders (#343): answered from SHIM_PIPX_VENVS / SHIM_PIPX_BIN,
+    # empty when unset; SHIM_PIPX_ENV_FAIL makes the query itself fail.
+    "environment --value PIPX_LOCAL_VENVS")
+        [ -n "${{SHIM_{upper}_ENV_FAIL:-}}" ] && exit 1
+        echo "${{SHIM_{upper}_VENVS:-}}"; exit 0 ;;
+    "environment --value PIPX_BIN_DIR")
+        [ -n "${{SHIM_{upper}_ENV_FAIL:-}}" ] && exit 1
+        echo "${{SHIM_{upper}_BIN:-}}"; exit 0 ;;
 esac
 ( IFS=$'\t'; echo "$name	$*" >> "$SHIM_LOG" )
+# Like `pipx install --force`: replace the tool environment's contents and its
+# links, so a test can tell a restored environment from the new one.
+case "$*" in
+    "install --force "*)
+        v="${{SHIM_{upper}_VENVS:-}}/remo-cli"
+        if [ -n "${{SHIM_{upper}_VENVS:-}}" ] && [ -d "$v" ]; then
+            echo new > "$v/marker"
+            rm -f "${{SHIM_{upper}_BIN}}/remo"
+            ln -sfn "$v/bin/remo-new-only" "${{SHIM_{upper}_BIN}}/remo-new-only"
+        fi ;;
+esac
 # inject first: a plugin inject names a wheel under the installer's
 # remo-install.XXXXXX workdir, so `*install*` would otherwise swallow it.
 case "$*" in
@@ -1383,3 +1402,106 @@ class TestThirdPartyTrustAndRestore:
         assert r.returncode == 1
         assert sandbox.record.read_bytes() == before
         assert "bash -s --" not in r.stderr
+
+
+# ---------------------------------------------------------------------------
+# #343: a failed pipx run puts the previous tool environment back.
+# ---------------------------------------------------------------------------
+
+
+class TestPipxRestore:
+    @staticmethod
+    def _pipx_home(tmp_path: Path, *, with_venv: bool = True) -> dict[str, str]:
+        venvs = tmp_path / "pipx" / "venvs"
+        venvs.mkdir(parents=True)
+        bin_dir = tmp_path / "pipx-bin"
+        bin_dir.mkdir()
+        if with_venv:
+            v = venvs / "remo-cli"
+            (v / "bin").mkdir(parents=True)
+            (v / "marker").write_text("old\n", encoding="utf-8")
+            (v / "bin" / "remo").write_text("#!/bin/sh\n", encoding="utf-8")
+            (bin_dir / "remo").symlink_to(v / "bin" / "remo")
+        return {"SHIM_PIPX_VENVS": str(venvs), "SHIM_PIPX_BIN": str(bin_dir)}
+
+    def _recorded(self, sandbox, fake_path, env: dict[str, str]) -> bytes:
+        r = sandbox.run("--version", "9.9.9", "--with", "ec2", path=fake_path(pipx=True), env_extra=env)
+        assert r.returncode == 0, r.stderr
+        return sandbox.record.read_bytes()
+
+    def test_failed_inject_restores_the_environment_and_its_links(
+        self, sandbox, fake_path, tmp_path
+    ) -> None:
+        env = self._pipx_home(tmp_path)
+        venv = Path(env["SHIM_PIPX_VENVS"]) / "remo-cli"
+        bin_dir = Path(env["SHIM_PIPX_BIN"])
+        before = self._recorded(sandbox, fake_path, env)
+        # the successful run above replaced the contents; make it the "old" one again
+        (venv / "marker").write_text("old\n", encoding="utf-8")
+        (bin_dir / "remo-new-only").unlink()
+        (bin_dir / "remo").symlink_to(venv / "bin" / "remo")
+
+        r = sandbox.run(
+            "--version", "9.9.9", "--with", "hetzner", path=fake_path(pipx=True),
+            env_extra={**env, "SHIM_PIPX_FAIL_INJECT": "1"},
+        )
+        assert r.returncode == 1
+        assert "Restored the previous install" in r.stderr, r.stderr
+        assert (venv / "marker").read_text(encoding="utf-8") == "old\n"
+        assert (bin_dir / "remo").is_symlink()
+        assert Path(os.readlink(bin_dir / "remo")) == venv / "bin" / "remo"
+        assert not (bin_dir / "remo-new-only").is_symlink(), "a link only the failed run made must go"
+        assert sandbox.record.read_bytes() == before
+        assert "bash -s --" not in r.stderr, "restored: no manual command needed"
+
+    def test_successful_install_keeps_the_new_environment(self, sandbox, fake_path, tmp_path) -> None:
+        env = self._pipx_home(tmp_path)
+        self._recorded(sandbox, fake_path, env)
+        venv = Path(env["SHIM_PIPX_VENVS"]) / "remo-cli"
+        assert (venv / "marker").read_text(encoding="utf-8") == "new\n"
+        assert not list(tmp_path.glob("**/pipx-snapshot")), "the snapshot lives in the workdir and goes with it"
+
+    def test_no_existing_environment_means_nothing_to_restore(self, sandbox, fake_path, tmp_path) -> None:
+        env = self._pipx_home(tmp_path, with_venv=False)
+        r = sandbox.run(
+            "--version", "9.9.9", "--with", "ec2", path=fake_path(pipx=True),
+            env_extra={**env, "SHIM_PIPX_FAIL_INJECT": "1"},
+        )
+        assert r.returncode == 1
+        assert "Restored" not in r.stderr
+        assert "did not say where" not in r.stderr + r.stdout
+        assert "No earlier install was recorded" in r.stderr
+
+    def test_unknown_pipx_folders_fall_back_to_the_printed_command(
+        self, sandbox, fake_path, tmp_path
+    ) -> None:
+        env = self._pipx_home(tmp_path)
+        before = self._recorded(sandbox, fake_path, env)
+        r = sandbox.run(
+            "--version", "9.9.9", "--with", "hetzner", path=fake_path(pipx=True),
+            env_extra={**env, "SHIM_PIPX_FAIL_INJECT": "1", "SHIM_PIPX_ENV_FAIL": "1"},
+        )
+        assert r.returncode == 1
+        assert "pipx did not say where it keeps its environments" in r.stderr
+        assert "Restored" not in r.stderr
+        assert "bash -s -- --version 9.9.9 --with ec2" in r.stderr
+        assert sandbox.record.read_bytes() == before
+
+    def test_a_snapshot_that_cannot_be_taken_falls_back_to_the_printed_command(
+        self, sandbox, fake_path, tmp_path
+    ) -> None:
+        env = self._pipx_home(tmp_path)
+        self._recorded(sandbox, fake_path, env)
+        path = fake_path(pipx=True)
+        cp = Path(path) / "cp"
+        cp.unlink()
+        cp.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        cp.chmod(0o755)
+        r = sandbox.run(
+            "--version", "9.9.9", "--with", "hetzner", path=path,
+            env_extra={**env, "SHIM_PIPX_FAIL_INJECT": "1"},
+        )
+        assert r.returncode == 1
+        assert "Could not copy" in r.stderr
+        assert "Restored" not in r.stderr
+        assert "bash -s -- --version 9.9.9 --with ec2" in r.stderr

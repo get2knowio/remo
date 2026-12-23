@@ -9,6 +9,7 @@ import sys
 import click
 
 from remo_cli.core.config import LOCAL_HOST_TYPE
+from remo_cli.core.errors import UnknownHostError
 from remo_cli.core.known_hosts import resolve_remo_host_by_name
 from remo_cli.core.output import print_error, print_info
 from remo_cli.core.rsync import transfer
@@ -125,10 +126,13 @@ def cp(recursive: bool, progress: bool, args: tuple[str, ...]) -> None:
         src_paths = [spec[2] for spec in src_specs]
 
     # --- Phase 5: Resolve environment ---
-    if remote_env_name:
-        host = resolve_remo_host_by_name(remote_env_name)
-    else:
-        host = resolve_remo_host()
+    try:
+        host = (
+            resolve_remo_host_by_name(remote_env_name) if remote_env_name else resolve_remo_host()
+        )
+    except UnknownHostError as e:
+        print_error(str(e))
+        sys.exit(e.exit_code)
 
     if host.type == LOCAL_HOST_TYPE:
         print_error(
