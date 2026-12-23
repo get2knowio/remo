@@ -1010,7 +1010,9 @@ def _without_git_lfs(host: Host) -> None:
     bare.mkdir()
     for folder in (Path("/usr/bin"), Path("/bin")):
         for tool in folder.iterdir():
-            if tool.name != "git-lfs" and not (bare / tool.name).exists():
+            # lexists: a dangling link in /usr/bin (CI runners have some) must
+            # still count as taken, or the /bin pass links it twice.
+            if tool.name != "git-lfs" and not os.path.lexists(bare / tool.name):
                 (bare / tool.name).symlink_to(tool)
     real_env = host.env
 
