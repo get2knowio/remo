@@ -217,6 +217,50 @@ def test_to_dict_and_text(cache):
     assert "provider types that are not installed" in text
 
 
+def test_unknown_type_entries_are_rows_with_the_install_remedy(cache):
+    """#350, FR-023: an entry whose provider type is not installed is a row in
+    state unknown-type, never probed or cached; the count stays additive."""
+    seen = []
+    probe_calls = []
+
+    def probe(host, timeout):
+        probe_calls.append(host.name)
+        return _obs(("app", 1))
+
+    result = collect_inventory(
+        [BOX],
+        cache_file=cache,
+        probe=probe,
+        now=lambda: T1,
+        unlisted_entries=1,
+        unknown_types=[("far", "future")],
+        on_host=lambda h: seen.append((h.name, h.state)),
+    )
+    box, far = result.hosts
+    assert box.state == "reachable"
+    assert (far.name, far.type, far.state, far.transport) == ("far", "future", "unknown-type", "unknown")
+    assert far.remedy == "install the provider plugin, see remo providers"
+    assert far.projects == [] and far.billable is False
+    assert probe_calls == ["box"]
+    assert seen == [("box", "reachable"), ("far", "unknown-type")]
+    assert "future/far" not in json.loads(cache.read_text())["hosts"]
+    doc = result.to_dict()
+    assert doc["unlisted_entries"] == 1
+    assert doc["hosts"][1]["state"] == "unknown-type"
+    text = inv.render_text(result)
+    assert "far  [future, unknown]  unknown-type" in text
+    assert "→ install the provider plugin, see remo providers" in text
+    # Every unlisted entry is a row: no extra summary line.
+    assert "provider types that are not installed" not in text
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_unknown_type_rows_with_no_other_hosts_and_offline(cache, offline):
+    result = _collect([], cache, {}, offline=offline, unlisted_entries=1, unknown_types=[("far", "future")])
+    assert [(h.name, h.state) for h in result.hosts] == [("far", "unknown-type")]
+    assert "No hosts registered" not in inv.render_text(result)
+
+
 def test_empty_registry_text():
     assert "remo local setup" in inv.render_text(inv.Inventory(T1, []))
 

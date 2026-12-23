@@ -5,7 +5,8 @@ document is ``{"schema": 1, "error": {"kind", "message"}}``, the human message
 also goes to stderr, and the process exits nonzero: a typed error keeps its
 own code — the same codes ``provider_command`` uses (docs/automation.md) — a
 usage error raised by the command keeps Click's 2, and anything else (an
-unreadable registry, say) exits 1.
+unreadable registry, say) exits 1. Ctrl-C that nothing below handled is an
+``OperationInterruptedError`` document, exit 130.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any
 
 import click
 
-from remo_cli.core.errors import ProviderError
+from remo_cli.core.errors import OperationInterruptedError, ProviderError
 
 
 def json_command(fn: Callable[..., Any]) -> Callable[..., None]:
@@ -41,6 +42,15 @@ def json_command(fn: Callable[..., Any]) -> Callable[..., None]:
             if as_json:
                 emit_json(json_error_document(exc))
             sys.exit(exc.exit_code)
+        except KeyboardInterrupt:
+            # Ctrl-C outside anything that handles it: still one document,
+            # with the usual interrupt status (130).
+            if not as_json:
+                raise
+            interrupted = OperationInterruptedError("Interrupted.")
+            print_error(str(interrupted))
+            emit_json(json_error_document(interrupted))
+            sys.exit(interrupted.exit_code)
         except click.ClickException as exc:
             # Click prints the usage message to stderr and keeps its exit code.
             if as_json:

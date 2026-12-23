@@ -8,6 +8,8 @@ validation rules V2-V6 (data-model.md §5).
 
 from __future__ import annotations
 
+import dataclasses
+
 import json
 
 import pytest
@@ -132,6 +134,29 @@ class TestUnknownTypePreservation:
         assert len(view.hosts) == 1
         assert view.hosts[0].type == "incus"
         assert view.hosts[0].name == "nuc/dev1"
+
+    def test_read_only_view_names_each_unknown_entry_by_name_and_type_only(self, tmp_config_dir):
+        """#350: the view carries name and type of each unloadable entry and
+        nothing else of it; a missing name and control characters are made safe."""
+        from remo_cli.core.registry import UnknownTypeEntry
+
+        entries = [
+            build_v2_host_entry("docker", "mybox", "1.2.3.4", "remo"),
+            {"type": "future", "name": "bad\x1b[2Jname", "secret": "s3cr3t"},
+            {"type": "future", "address": "x"},
+            build_v2_host_entry("incus", "nuc/dev1", "dev1.incus", "remo", host_user="paul"),
+        ]
+        write_v2_registry(tmp_config_dir, entries)
+
+        view = read_registry(readonly=True)
+
+        assert view.unknown_entries == 3
+        assert view.unknown == (
+            UnknownTypeEntry("mybox", "docker"),
+            UnknownTypeEntry("bad?[2Jname", "future"),
+            UnknownTypeEntry("?", "future"),
+        )
+        assert [f.name for f in dataclasses.fields(UnknownTypeEntry)] == ["name", "type"]
 
     def test_unknown_entry_survives_a_write_it_never_saw(self, tmp_config_dir):
         entries = [

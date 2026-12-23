@@ -16,7 +16,7 @@ Exit 1 iff any `fail`.
 
 ## InventoryHost / InventoryProject (core/inventory.py)
 
-InventoryHost: `name, type, transport (local|ssh|proxy), billable: bool,
+InventoryHost: `name, type, transport (local|ssh|proxy|unknown), billable: bool,
 state (reachable|unreachable|needs-upgrade|unknown-type|not-probed),
 observed_at: ISO-8601 | None, error: str | None, remedy: str | None,
 host_tools_version: str | None, ide: available|unavailable|unknown,
@@ -28,7 +28,9 @@ freshness (live|stale|cached), observed_at`.
 State transitions per run: probe ok → reachable (cache updated); remo-host
 missing/too old → needs-upgrade; transport failure or deadline → unreachable
 (projects from cache, `stale`); `--offline` → not-probed (projects from cache,
-`cached`); type with no installed provider → unknown-type (not probed).
+`cached`); type with no installed provider → unknown-type (not probed, not
+cached; only name and type, from `RegistryView.unknown`; transport `unknown`;
+remedy `install the provider plugin, see remo providers`; #350).
 
 ## InventoryCache (`<REMO_HOME>/inventory-cache.json`)
 

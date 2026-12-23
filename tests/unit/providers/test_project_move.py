@@ -32,7 +32,7 @@ from remo_cli.core.tab_records import TabRecordError
 from remo_cli.models.host import KnownHost
 from remo_cli.providers import project_move
 from remo_cli.providers.project_move import MoveOptions, move_project
-from tests.unit.test_host_move_verbs import TAB_A, TAB_B, Host
+from tests.unit.test_host_move_verbs import TAB_A, TAB_B, Host, _without_git_lfs, make_hostile
 
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None or shutil.which("git") is None, reason="bash and git required")
@@ -195,6 +195,53 @@ def test_move_to_a_given_path(world: World) -> None:
     result = world.move(path="~/code/app")
     assert result.path == f"{world['box'].home}/code/app"
     assert (Path(result.path) / "notes.txt").exists()
+
+
+def test_a_repository_whose_configuration_runs_commands_moves_without_running_them(
+    world: World, tmp_path: Path
+) -> None:
+    """#368: the copy is verified on the destination before anyone approved it
+    there; an fsmonitor hook, filters, a textconv, an external diff, a pager,
+    an ssh command or a hook in its .git must not run on either host."""
+    repo = world["laptop"].make_repo()
+    markers = tmp_path / "markers"
+    make_hostile(world["laptop"], repo, markers)
+    result = world.move()
+    _assert_moved(world)
+    assert result.verified is not None and result.verified.git is not None
+    assert sorted(p.name for p in markers.iterdir()) == []
+
+
+def test_git_lfs_without_git_lfs_on_the_destination_is_warned_about(world: World) -> None:
+    """#368: the move does not need git-lfs (verification runs no filter), so it
+    goes ahead, and says what the user will see on the destination."""
+    repo = world["laptop"].make_repo()
+    (repo / ".gitattributes").write_text("*.psd filter=lfs diff=lfs merge=lfs -text\n")
+    _without_git_lfs(world["box"])
+    world.move()
+    _assert_moved(world)
+    warnings = [p for p in world.progress if "Git LFS" in p]
+    assert warnings == [
+        "Warning: app uses Git LFS, and git-lfs is not installed on box. The files are copied and verified "
+        "as they are, but Git on box will show the LFS files as modified until git-lfs is installed there "
+        "(then run: git lfs install)."
+    ]
+
+
+def test_git_lfs_on_the_destination_or_no_lfs_is_not_warned_about(world: World) -> None:
+    repo = world["laptop"].make_repo()
+    world["box"].shim("git-lfs", "exit 0")
+    (repo / ".gitattributes").write_text("*.psd filter=lfs -text\n")
+    world.move()
+    assert not [p for p in world.progress if "Git LFS" in p]
+    assert project_move.lfs_warning("app", _state_with(lfs=None), _state_with(git_lfs=False), "box") is None
+    assert project_move.lfs_warning("app", _state_with(lfs=False), _state_with(git_lfs=False), "box") is None
+
+
+def _state_with(**kw: Any) -> project_move.HostMoveState:
+    from tests.unit.core.test_project_move import _state
+
+    return _state(**kw)
 
 
 def test_a_path_under_this_machines_home_is_warned_about(

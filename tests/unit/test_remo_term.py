@@ -44,7 +44,15 @@ if shutil.which("busybox"):
 class Term:
     """A project's remo-term, in a private tools folder and socket folder."""
 
-    def __init__(self, root: Path, *, project: str = "demo", shell: str = "sh", tmux: str | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        project: str = "demo",
+        shell: str = "sh",
+        tmux: str | None = None,
+        login: Path | None = None,
+    ) -> None:
         self.tmux = require_tmux()
         self.root = root
         self.project = project
@@ -70,7 +78,10 @@ class Term:
         # (Linux), and /bin/sh is "bash" there. Only an unaliased path gives one
         # answer on both. remo-term compares that name with $SHELL's basename
         # (busy, Ctrl-] x), so the test must too.
-        login = Path(os.path.realpath(shutil.which("bash") or shutil.which("sh") or "/bin/sh"))
+        # (A test about a shell tmux names otherwise passes its own ``login``
+        # and does not use wait_shell.)
+        if login is None:
+            login = Path(os.path.realpath(shutil.which("bash") or shutil.which("sh") or "/bin/sh"))
         self.shell_name = login.name
         self.env = clean_env(
             {"HOME": str(home), "SHELL": str(login), "REMO_TEST_OUT": str(self.out), "ENV": "", "BASH_ENV": ""}
@@ -238,6 +249,84 @@ def test_busy_print_names_the_foreground_program_only_when_busy(term: Term) -> N
     assert term.run("busy", "9", "--print").returncode == 4
     assert term.run("end", "1").returncode == 0
     assert term.run("end", "2").returncode == 0
+
+
+def _bash() -> Path:
+    found = shutil.which("bash")
+    if not found:
+        pytest.skip("bash is not installed")
+    return Path(os.path.realpath(found))
+
+
+def _aliased_login(root: Path, how: str) -> Path:
+    """A login shell named ``sh`` that is really bash, the way macOS's /bin/sh is.
+
+    ``link``: a symlink named ``sh`` to bash. tmux names it ``bash`` on macOS
+    (the executable's own name) and ``sh`` on Linux (the name it was started
+    under). ``wrapper``: a program named ``sh`` that execs bash, as macOS's
+    /bin/sh does; tmux names that ``bash`` everywhere."""
+    folder = root / "aliased"
+    folder.mkdir(exist_ok=True)
+    login = folder / "sh"
+    if how == "link":
+        login.symlink_to(_bash())
+    else:
+        login.write_text(f'#!/bin/sh\nexec {_bash()} "$@"\n', encoding="utf-8")
+        login.chmod(0o755)
+    return login
+
+
+@pytest.mark.parametrize("how", ["link", "wrapper"])
+def test_a_shell_tmux_names_differently_from_shell_reads_idle_at_its_prompt(how: str) -> None:
+    """#316: busy (and Ctrl-] x) compared the foreground program with $SHELL's
+    basename, so a terminal whose shell tmux names otherwise (macOS's /bin/sh
+    is "bash") always read busy. remo-term records the name tmux shows for the
+    shell once it has started, as the pane's @remo_shell, and compares with
+    that; a command started at the prompt still reads busy."""
+    with short_dir() as root:
+        login = _aliased_login(root, how)
+        t = Term(root, login=login)
+        try:
+            assert t.run("new").stdout.strip() == "1"
+            wait_for(lambda: t.run("busy", "1").returncode == 1, what="terminal 1 to read idle at its prompt")
+            assert t.run("busy", "1", "--print").stdout == ""
+            record: list[str] = []
+
+            def recorded() -> bool:
+                record.append(t.tmuxcmd("show-options", "-pqv", "-t", "=remo:1", "@remo_shell").strip())
+                return record[-1] != ""
+
+            wait_for(recorded, what="the terminal's own record of its shell's name")
+            shown = t.tmuxcmd("display-message", "-p", "-t", "=remo:1", "#{pane_current_command}").strip()
+            assert record[-1] == shown
+            # The wrapper is bash to tmux everywhere; the link is "sh" on Linux, "bash" on macOS.
+            assert (shown == _bash().name) if how == "wrapper" else (shown in {"sh", _bash().name})
+            # The server-wide fallback is still $SHELL's basename.
+            assert t.tmuxcmd("show-options", "-gqv", "@remo_shell").strip() == "sh"
+            assert t.run("busy", "1").returncode == 1
+            t.tmuxcmd("send-keys", "-t", "=remo:1", "sleep 100", "Enter")
+            wait_for(lambda: t.run("busy", "1").returncode == 0, what="terminal 1 to run sleep")
+            assert t.run("busy", "1", "--print").stdout.splitlines() == ["sleep"]
+        finally:
+            t.kill()
+
+
+def test_a_terminal_without_its_own_shell_record_falls_back_to_shell_basename(term: Term) -> None:
+    """A terminal made by an older remo-term has no pane @remo_shell: busy uses
+    the server-wide one ($SHELL's basename), as before."""
+    assert term.run("new").stdout.strip() == "1"
+    term.wait_shell(1)
+    wait_for(
+        lambda: term.tmuxcmd("show-options", "-pqv", "-t", "=remo:1", "@remo_shell").strip() != "",
+        what="the terminal's own record",
+    )
+    term.tmuxcmd("set-option", "-pu", "-t", "=remo:1", "@remo_shell")
+    assert term.tmuxcmd("show-options", "-pqv", "-t", "=remo:1", "@remo_shell").strip() == ""
+    assert term.run("busy", "1").returncode == 1  # the basename matches: idle
+    term.tmuxcmd("set-option", "-g", "@remo_shell", "not-this-shell")
+    assert term.run("busy", "1").returncode == 0  # the fallback is what decides
+    term.tmuxcmd("set-option", "-gu", "@remo_shell")
+    assert term.run("busy", "1").returncode == 1  # no option at all: $SHELL
 
 
 def test_idle_is_yes_only_when_the_server_is_certainly_gone(term: Term) -> None:
@@ -737,6 +826,32 @@ def test_ctrl_bracket_x_on_an_idle_shell_ends_it_at_once(term: Term) -> None:
         wait_for(lambda: term.lines() == ["1"], what="terminal 2 to end")
     finally:
         viewer.close()
+
+
+def test_ctrl_bracket_x_ends_an_idle_shell_tmux_names_differently_from_shell_at_once() -> None:
+    """#316: Ctrl-] x reads the same record as busy (the pane's own
+    @remo_shell before the server's), so a wrapper-started shell at its prompt
+    ends without a question."""
+    with short_dir() as root:
+        t = Term(root, login=_aliased_login(root, "wrapper"))
+        try:
+            t.run("new")
+            t.run("new")
+            for n in (1, 2):
+                wait_for(
+                    lambda n=n: t.tmuxcmd("show-options", "-pqv", "-t", f"=remo:{n}", "@remo_shell").strip() != "",
+                    what=f"terminal {n}'s record of its shell's name",
+                )
+            viewer = t.viewer("attach", "2")
+            try:
+                wait_for(lambda: b"\x1b" in bytes(viewer.output), what="the viewer to draw")
+                viewer.send(b"\x1dx")
+                wait_for(lambda: t.lines() == ["1"], what="terminal 2 to end")
+                assert "(y/n)" not in _screen_text(viewer)
+            finally:
+                viewer.close()
+        finally:
+            t.kill()
 
 
 def test_ctrl_bracket_x_on_a_running_program_asks_naming_it_and_ends_only_on_y(term: Term) -> None:

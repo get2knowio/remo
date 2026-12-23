@@ -22,7 +22,7 @@ from remo_cli.core.known_hosts import (
     no_hosts_message,
     resolve_remo_host_by_name,
 )
-from remo_cli.core.errors import PreconditionError
+from remo_cli.core.errors import PreconditionError, UnknownHostError
 from remo_cli.core.host_access import SSH_MENU_COMMAND, TUNNEL_REFUSAL, get_host_access
 from remo_cli.core.output import print_info, print_warning
 from remo_cli.core.tab_records import TabAttachmentBusyError, TabRecordError, attachment_lock
@@ -360,8 +360,9 @@ def resolve_remo_host(name: str | None = None) -> KnownHost:
 
     Raises
     ------
-    SystemExit
-        If no hosts are registered.
+    UnknownHostError
+        If no hosts are registered, or none matches *name* (typed, so a
+        ``--json`` command still prints its error document).
     """
     if name is not None:
         return resolve_remo_host_by_name(name)
@@ -369,7 +370,7 @@ def resolve_remo_host(name: str | None = None) -> KnownHost:
     hosts = get_known_hosts()
 
     if not hosts:
-        raise SystemExit(f"Error: {no_hosts_message()}")
+        raise UnknownHostError(no_hosts_message())
 
     if len(hosts) == 1:
         return hosts[0]

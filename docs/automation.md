@@ -64,9 +64,11 @@ again) or `advice` (remo does not install it). The package manager's own
 output goes to stderr.
 
 `remo list` host `state` is one of `reachable`, `unreachable`,
-`needs-upgrade` or `not-probed` (`--offline`). Registered hosts whose provider
-type is not installed are not listed as rows; `unlisted_entries` counts them
-and the text output names the count. Each project's
+`needs-upgrade`, `stopped`, `not-probed` (`--offline`) or `unknown-type`. A
+registered host whose provider type is not installed is an `unknown-type` row
+showing only its name and type (`transport` is `unknown`), never asked, with the
+remedy `install the provider plugin, see remo providers`; `unlisted_entries`
+still counts them for older consumers. Each project's
 `freshness` is `live` (just observed), `stale` (the host did not answer; last
 observation shown) or `cached` (`--offline`).
 
@@ -78,6 +80,7 @@ observation shown) or `cached` (`--offline`).
 | 1 | failure (`remo doctor`: at least one check failed) |
 | 2 | usage error: unknown option, missing argument |
 | 3 | declined or aborted, including no answer at a confirmation |
+| 130 | interrupted (Ctrl-C, or SIGTERM during an Ansible play); with `--json` the error document's kind is `OperationInterruptedError` |
 
 `remo shell -p P --exec CMD` exits with the command's own status.
 

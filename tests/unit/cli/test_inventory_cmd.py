@@ -98,3 +98,34 @@ def test_project_completion_from_the_cache(probe):
 def test_completion_never_raises(tmp_config_dir):
     (tmp_config_dir / "registry.json").write_text("{broken")
     assert complete_host_names(click.Context(list_command), None, "") == []  # type: ignore[arg-type]
+
+
+def test_entries_of_an_uninstalled_provider_type_are_unknown_type_rows(tmp_config_dir, probe):
+    """#350: `remo list` shows each registry entry whose provider type is not
+    installed as an unknown-type row with the install remedy, in --json
+    ``hosts`` too, and keeps ``unlisted_entries``; nothing else of the entry
+    is shown and it is never probed."""
+    from remo_cli.core.registry import known_host_to_entry
+    from tests.conftest import write_v2_registry
+
+    write_v2_registry(
+        tmp_config_dir,
+        [
+            known_host_to_entry(BOX),
+            {"type": "future", "name": "far", "host": "203.0.113.9", "user": "secretuser"},
+        ],
+    )
+    result = CliRunner().invoke(list_command, ["--json", "--timeout", "2"])
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["unlisted_entries"] == 1
+    far = doc["hosts"][-1]
+    assert (far["name"], far["type"], far["state"]) == ("far", "future", "unknown-type")
+    assert far["remedy"] == "install the provider plugin, see remo providers"
+    assert "203.0.113.9" not in result.stdout and "secretuser" not in result.stdout
+    assert [c.args[0].name for c in probe.call_args_list] == ["box"]
+
+    text = CliRunner().invoke(list_command, ["--offline"]).stdout
+    assert "far  [future, unknown]  unknown-type" in text
+    assert "install the provider plugin, see remo providers" in text
+    assert "203.0.113.9" not in text

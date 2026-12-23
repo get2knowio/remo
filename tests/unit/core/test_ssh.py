@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -302,13 +301,15 @@ class TestResolveRemoHost:
 
         assert result is host
 
-    def test_without_name_no_hosts_raises_system_exit(self, mocker):
-        """With no name and no registered hosts, raises SystemExit."""
+    def test_without_name_no_hosts_raises_a_typed_error(self, mocker):
+        """With no name and no registered hosts: UnknownHostError, not SystemExit,
+        so a --json command keeps its error document."""
         mocker.patch("remo_cli.core.ssh.get_known_hosts", return_value=[])
 
+        from remo_cli.core.errors import UnknownHostError
         from remo_cli.core.ssh import resolve_remo_host
 
-        with pytest.raises(SystemExit, match="No remo environments registered"):
+        with pytest.raises(UnknownHostError, match="No remo environments registered"):
             resolve_remo_host()
 
     def test_without_name_multiple_hosts_invokes_picker(self, mocker):

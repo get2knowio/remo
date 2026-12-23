@@ -48,6 +48,12 @@ NOT_PROBED = "not-probed"
 #: The host did not answer and its provider's read-only state query says the
 #: instance is stopped (spec 042 FR-010b, FR-014).
 STOPPED = "stopped"
+#: A registry entry whose provider type is not installed here: shown by name
+#: and type, never probed (FR-023, #350).
+UNKNOWN_TYPE = "unknown-type"
+UNKNOWN_TYPE_REMEDY = "install the provider plugin, see remo providers"
+#: The transport of an unknown-type row: nothing but its name and type is read.
+UNKNOWN_TRANSPORT = "unknown"
 
 # A project's dev container, as the host reports it (spec 042 FR-010a).
 CONTAINER_VALUES = ("running", "stopped", "absent", "none", "unknown")
@@ -103,8 +109,10 @@ class InventoryHost:
 class Inventory:
     generated_at: str
     hosts: list[InventoryHost]
-    #: Registry entries of provider types that are not installed: kept in the
-    #: registry, not listable here (FR-020 edge case).
+    #: How many registry entries are of provider types that are not installed
+    #: (FR-020 edge case). Each is also a ``hosts`` row in state
+    #: ``unknown-type`` when the caller passed its name and type (#350); the
+    #: count stays for older consumers.
     unlisted_entries: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -348,8 +356,14 @@ def collect_inventory(
     unlisted_entries: int = 0,
     write_cache: bool = True,
     on_host: Callable[[InventoryHost], None] | None = None,
+    unknown_types: Iterable[tuple[str, str]] = (),
 ) -> Inventory:
     """Inventory *hosts*. Bounded: returns within ``timeout + DEADLINE_SLACK_S``.
+
+    *unknown_types* are ``(name, type)`` pairs of registry entries whose
+    provider type is not installed (``RegistryView.unknown``): each becomes a
+    row after the hosts, in state ``unknown-type`` with the install remedy,
+    never probed and never cached (FR-023, #350).
 
     *on_host*, when given, is called once per host, in completion order, with
     the host's final result as soon as it is known (spec 042: rows of hosts
@@ -359,6 +373,7 @@ def collect_inventory(
     from remo_cli.core.known_hosts import upgrade_command_for
 
     host_list = list(hosts)
+    unknown_rows = [_unknown_type_row(name, type_) for name, type_ in unknown_types]
     path = cache_file or cache_path()
     cache = load_cache(path, warn)
     probe_fn = probe or default_probe
@@ -402,13 +417,25 @@ def collect_inventory(
             item.ide = ide if ide in (IDE_AVAILABLE, IDE_UNAVAILABLE) else IDE_UNKNOWN
         results[i] = item
 
+    def finish() -> Inventory:
+        for row in unknown_rows:
+            if on_host is not None:
+                try:
+                    on_host(row)
+                except Exception as e:  # noqa: BLE001 — as emit()
+                    if warn is not None:
+                        warn(f"Inventory callback failed for {row.name}: {e}")
+        return Inventory(
+            generated_at,
+            [results[i] for i in range(len(host_list))] + unknown_rows,
+            unlisted_entries,
+        )
+
     if offline or not host_list:
         for i in base:
             from_cache(i, CACHED)
             emit(i)
-        return Inventory(
-            generated_at, [results[i] for i in range(len(host_list))], unlisted_entries
-        )
+        return finish()
 
     from remo_cli.core import ssh as _ssh
 
@@ -564,7 +591,19 @@ def collect_inventory(
             if warn is not None:
                 warn(f"Could not update the inventory cache {path}: {e}")
 
-    return Inventory(generated_at, [results[i] for i in range(len(host_list))], unlisted_entries)
+    return finish()
+
+
+def _unknown_type_row(name: str, type_: str) -> InventoryHost:
+    return InventoryHost(
+        name=name,
+        type=type_,
+        transport=UNKNOWN_TRANSPORT,
+        billable=False,
+        state=UNKNOWN_TYPE,
+        error="no provider for this type is installed",
+        remedy=UNKNOWN_TYPE_REMEDY,
+    )
 
 
 def render_text(inventory: Inventory) -> str:
@@ -602,10 +641,12 @@ def render_text(inventory: Inventory) -> str:
                 lines.append(f"  {p.name:<{width}}  terminals: {count}{container}{note}")
         elif host.state == REACHABLE:
             lines.append("  (no projects)")
-    if inventory.unlisted_entries:
+    # Entries counted but not passed as rows (a caller without their names).
+    unshown = inventory.unlisted_entries - sum(h.state == UNKNOWN_TYPE for h in inventory.hosts)
+    if unshown > 0:
         lines.append("")
         lines.append(
-            f"{inventory.unlisted_entries} registered host(s) use provider types that are not installed "
+            f"{unshown} registered host(s) use provider types that are not installed "
             "(see `remo providers`)."
         )
     return "\n".join(lines)

@@ -35,7 +35,8 @@ and any failed step stops the run before the release becomes installable:
    `install.sh` only installs a release that has one, so a run that stops early
    leaves nothing installable behind.
 
-Pre-releases are staged as a draft and published only after step 6. Release
+Every release, stable and pre-release, is staged as a draft and published
+only after step 6, so a run that stops early leaves no public release. Release
 assets of the separate helper-tool releases (for example the tmux builds) are
 not part of this pipeline. Publishing a stable release always needs explicit
 maintainer approval (merging the release-please pull request).

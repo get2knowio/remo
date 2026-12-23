@@ -520,6 +520,22 @@ def _ignored_warning(src: HostMoveState, include_ignored: bool) -> str:
     )
 
 
+def lfs_warning(name: str, src: HostMoveState, dst: HostMoveState, target_name: str) -> str | None:
+    """A warning when NAME uses Git LFS and the destination has no git-lfs (#368).
+
+    The move itself does not need git-lfs on either host (verification runs no
+    filter), so this never refuses; but without it, Git on the destination
+    shows every LFS file as modified. Unknown (older host tools) says nothing.
+    """
+    if src.lfs is not True or dst.git_lfs is not False:
+        return None
+    return (
+        f"Warning: {name} uses Git LFS, and git-lfs is not installed on {target_name}. The files are copied "
+        f"and verified as they are, but Git on {target_name} will show the LFS files as modified until "
+        "git-lfs is installed there (then run: git lfs install)."
+    )
+
+
 def _live_text(src: HostMoveState) -> str:
     parts = []
     if src.terminals is None:
@@ -553,6 +569,9 @@ def _fresh_move(
             f"Warning: could not tell how much space is free on {target.name} for {os.path.dirname(dst.dest)}; "
             "the space check was skipped."
         )
+    lfs = lfs_warning(name, src, dst, target.name)
+    if lfs:
+        progress(lfs)
     progress(
         f"Moving {name} from {source.name} to {target.name}: about {src.estimate_files or 0} entries, "
         f"{human_bytes(src.estimate_bytes)} (free on {target.name}: {free})."
