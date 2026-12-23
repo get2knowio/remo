@@ -8,6 +8,7 @@ import sys
 
 import click
 
+from remo_cli.cli._json import json_command
 from remo_cli.cli.providers.factory import provider_command
 
 
@@ -157,6 +158,53 @@ def status_cmd(name: str) -> int:
     from remo_cli.providers.connector import status as provider_status  # noqa: PLC0415
 
     return provider_status(name)
+
+
+_JSON_HELP = "Print one JSON document on stdout."
+
+
+def _change_exposure(name: str, pair: str, *, expose: bool, as_json: bool) -> None:
+    from remo_cli.core.output import emit_json, print_info, print_success  # noqa: PLC0415
+    from remo_cli.providers.connector import change_exposure  # noqa: PLC0415
+
+    change = change_exposure(name, pair, expose=expose)
+    if as_json:
+        emit_json({"exposure": change.to_dict()})
+    elif change.changed:
+        print_success(change.message())
+    else:
+        print_info(change.message())
+
+
+@connector.command("expose")
+@click.argument("name")
+@click.argument("pair", metavar="HOST/PROJECT")
+@click.option("--json", "as_json", is_flag=True, default=False, help=_JSON_HELP)
+@json_command
+def expose_cmd(name: str, pair: str, as_json: bool) -> None:
+    """Expose one HOST/PROJECT on the enrolled connector NAME.
+
+    Edits the connector's exposure file in place over SSH; nothing is
+    reinstalled. HOST must already be one the connector reaches (exposed at
+    enrollment). Already exposed: says so and exits 0. Use
+    'remo connector enroll ... --expose' to set the whole list at once.
+    """
+    _change_exposure(name, pair, expose=True, as_json=as_json)
+
+
+@connector.command("unexpose")
+@click.argument("name")
+@click.argument("pair", metavar="HOST/PROJECT")
+@click.option("--json", "as_json", is_flag=True, default=False, help=_JSON_HELP)
+@json_command
+def unexpose_cmd(name: str, pair: str, as_json: bool) -> None:
+    """Stop exposing one HOST/PROJECT on the enrolled connector NAME.
+
+    Edits the connector's exposure file in place over SSH; new sessions to
+    the pair are refused, sessions already attached keep running. Not
+    exposed: says so and exits 0.
+    """
+    _change_exposure(name, pair, expose=False, as_json=as_json)
 
 
 @connector.command("unenroll")

@@ -28,7 +28,8 @@ contains escape sequences.
 
 Commands with `--json`: `remo list`, `remo doctor`, `remo jobs list`,
 `remo jobs show`, `remo projects move`, `remo projects backups list`,
-`remo local check`, `remo local setup`, and `--dry-run` on `remo configure`
+`remo local check`, `remo local setup`, `remo connector expose`,
+`remo connector unexpose`, and `--dry-run` on `remo configure`
 and every provider's `upgrade`.
 
 Every document is one object with `"schema": 1` at the top. Fields are only
@@ -54,6 +55,7 @@ unknown option) happen before the command runs and print no document.
 | `remo projects backups list HOST --json` | `{"schema", "host", "backups": [{"id", "project", "path", "moved_to", "created_at", "status"}]}` |
 | `remo local check --json` | `{"schema", "package_manager", "install": {"command", "asked", "outcome", "exit_status"}, "prerequisites": [{"name", "required", "status", "detail", "action", "install_command", "advice"}], "local_host": {"name", "set_up", "scripts_version"}}` |
 | `remo local setup --json` | as `check` without `local_host`, plus `"setup": {"name", "changed"}`; a failure keeps the report beside `error` |
+| `remo connector expose NAME HOST/PROJECT --json` | `{"schema", "exposure": {"connector", "host", "project", "outcome", "changed", "exposures": [{"host", "projects"}]}}` — `outcome` is `exposed` or `already-exposed`; `unexpose` is the same with `unexposed` or `not-exposed` |
 | `… --dry-run --json` | `{"schema", "plan": {"host", "type", "reachable", "current_version", "target_version", "tools_only", "tools_skip", "command", "error", "recovery"}}` |
 
 `remo local` `install.outcome` is `none` (nothing to offer), `installed`,

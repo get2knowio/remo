@@ -68,7 +68,7 @@ src/remo_cli/              # Python CLI package (src layout, hatchling build)
 │   ├── cp.py              # remo cp — upload/download via core/rsync.transfer(host_label=); a directory needs -r in both directions (037)
 │   ├── added.py           # remo add / remo remove / remo configure — provider-neutral SSH host registration (014) and configure (022)
 │   ├── web.py             # remo web {serve,check,sync,push,status,adopt} — serve/check lazy-import remo_cli.web.* (NFR-008); sync/push/status/adopt use core/web_sync + core/web_adopt + core/web_drift only (adopt aliases push; push is the deprecated one-way force path — sync is the bi-directional merge)
-│   ├── connector.py       # remo connector {enroll,attach,document,status,unenroll} — SSM connector, a preview (025, 037); Click wiring only, lazy imports, no remo_cli.web import
+│   ├── connector.py       # remo connector {enroll,expose,unexpose,attach,document,status,unenroll} — SSM connector, a preview (025, 037); Click wiring only, lazy imports, no remo_cli.web import
 │   ├── projects.py        # remo projects {list,add,remove} HOST — any host's project index from anywhere (030); remo projects move NAME --to HOST and remo projects backups {list,remove} HOST (041); Click wiring only, lazy provider import
 │   ├── inventory.py       # remo list [--json] [--offline] [--timeout] (039); also the registry-only host-name and cached project-name shell completers
 │   ├── doctor.py          # remo doctor [NAME...] [--all] [--json] [--timeout] (039); exit 1 when a check fails
@@ -86,7 +86,7 @@ src/remo_cli/              # Python CLI package (src layout, hatchling build)
 │   ├── incus_descriptor.py    # metadata-only ProviderDescriptor declaration, no SDK imports
 │   ├── proxmox_descriptor.py  # metadata-only ProviderDescriptor declaration, no SDK imports
 │   ├── added.py            # Business logic for remo add / remo remove / remo configure — registration (014) + generic configure play (022)
-│   ├── connector.py        # SSM connector business logic: launcher (attach), document, enroll/status/unenroll (025); prepare_enroll()/run_enroll(): install-pin origin gate + registration probe (037)
+│   ├── connector.py        # SSM connector business logic: launcher (attach), document, enroll/status/unenroll (025); prepare_enroll()/run_enroll(): install-pin origin gate + registration probe (037); change_exposure(): expose/unexpose one pair over SSH (#210)
 │   ├── projects.py         # remo projects business logic: generic add/remove/list over any host via get_host_access + remo-host, upgrade-command advice on unsupported verbs (030)
 │   ├── project_move.py     # remo projects move/backups business logic (041): resolve/detect the source, preflight both hosts (`move state`), stop → `move pack` piped into `move receive` through this process → compare manifests → install → retire with a re-check; reruns finish from host-side records; typed MoveInterruptedError naming the stage
 │   ├── jobs.py             # remo jobs business logic: list/show/cancel over any host via get_host_access + remo-host jobs verbs; upgrade-command advice on hosts that predate them (039)
@@ -121,6 +121,7 @@ src/remo_cli/              # Python CLI package (src layout, hatchling build)
 │   ├── stale_scripts.py   # Stale host-scripts warning: note_local_host() (LocalAccess.command_prefix/interactive_argv read ~/.remo-version, no extra process) and note_scripts_version(host, caps.host_tools_version) from capabilities answers remo ide / projects move already fetch; one stderr line per host per invocation naming both versions and upgrade_command_for(); releases/pre-releases only (dev/unknown/unparsable or newer scripts → silent); remo shell (mark_reported) and remo doctor (suppress) compare versions themselves
 │   ├── attach.py          # build_attach_argv() — host-agnostic "ssh -tt … remo-host sessions attach" builder shared by web/terminal.py (now a thin wrapper) and the SSM connector launcher; no remo_cli.web import (025)
 │   ├── connector.py       # SSM connector contract: TargetV1 codec, exposure gate (default deny), ErrorCode/format_error_line, ConnectorState, document loader (ships core/remo_attach_document.json), connector_attach_argv() (025); PREVIEW_NOTICE, release_predates_contract() (037)
+│   ├── connector_exposure_edit.py # stdlib-only script piped to the connector's python3 by `remo connector expose/unexpose`: one pair added/removed in exposure.json (refuses unenrolled/invalid, atomic 0600 run-as-owned write, role-identical format) (#210)
 │   ├── tab_identity.py    # Tab identity precedence (TMUX_PANE > WEZTERM_PANE > KITTY_WINDOW_ID > ITERM_SESSION_ID > TERM_SESSION_ID > WT_SESSION), derive_tab_key() HMAC → 32 hex, TAB_KEY_RE; pure, stdlib only (028)
 │   ├── tab_records.py     # Workstation tab store under REMO_HOME: tab-records.json + tab-secret (0600) + lock sidecar; record/load/forget/forget_all/repoint (041), 30-day/500 prune, TabRecordError (028)
 │   ├── project_move.py    # Project-move pure pieces (041): move id, HostMoveState/Manifest parsing, describe_difference(), decide_stage() over both hosts' state, MOVE_OPERATIONS; no I/O, no provider names
@@ -381,6 +382,8 @@ uv run remo web sync URL          # Bi-directional registry sync with a deployme
 uv run remo connector enroll NAME --activation-id ID --region REGION --expose HOST/PROJECT
 uv run remo connector attach -- TARGET    # invoked by the remo-attach session document only
 uv run remo connector document            # print the shipped remo-attach session document
+uv run remo connector expose NAME HOST/PROJECT [--json]    # add one pair, no re-enrollment (#210)
+uv run remo connector unexpose NAME HOST/PROJECT [--json]  # remove one pair
 uv run remo connector status NAME
 uv run remo connector unenroll NAME [--purge] [--yes]
 

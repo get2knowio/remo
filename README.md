@@ -946,6 +946,8 @@ remo projects backups list|remove HOST …      # Backups a move kept on its sou
 # SSM connector (preview: verified for one shape — see docs/ssm-connector.md)
 remo connector enroll NAME --activation-id ID --region REGION --expose HOST/PROJECT
                                      # Turn a registered host into a connector (asks for the activation code only if not yet registered)
+remo connector expose NAME HOST/PROJECT     # Expose one more pair without re-enrolling
+remo connector unexpose NAME HOST/PROJECT   # Stop exposing one pair
 remo connector status NAME          # Agent state, managed-node id, region, exposed targets
 remo connector unenroll NAME [--purge] [--yes]   # Stop the agent, remove local registration
 remo connector document             # Print the shipped remo-attach session document
