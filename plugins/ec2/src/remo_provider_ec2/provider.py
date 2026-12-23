@@ -190,11 +190,10 @@ def auto_start_aws_if_stopped(host: KnownHost) -> KnownHost:
         import boto3  # noqa: PLC0415
     except ImportError:
         # Mirror the bash behavior: silently return when boto3 is missing.
-        # NOTE: currently unreachable — boto3 is an unconditional dependency
-        # (see pyproject.toml), so this ImportError branch cannot fire in
-        # practice. A future optional-boto3 change (issue #94) would re-arm
-        # it; see also the second missing-boto3 path in _require_boto3()
-        # below, which behaves differently (raises instead of returning).
+        # Reached only by a broken install: boto3 is a hard dependency of
+        # this distribution (plugins/ec2/pyproject.toml), and remo-cli itself
+        # carries no boto3 (#94, #258). See also the second missing-boto3 path
+        # in _require_boto3() below, which raises instead of returning.
         return host
 
     region = get_aws_region(host.name)

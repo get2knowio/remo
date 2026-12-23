@@ -24,6 +24,7 @@ import click
 from remo_cli.core.config import DEVCONTAINER_RUNTIMES
 
 from remo_cli.core.errors import MissingDependencyError, PreconditionError
+from remo_cli.core.install_hint import install_command
 
 # ---------------------------------------------------------------------------
 # Enums / sentinels
@@ -351,17 +352,12 @@ def get_provider(type_name: str) -> ModuleType:
         module = importlib.import_module(descriptor.implementation)
     except ImportError as exc:
         if descriptor.sdk_extra:
-            # NOTE: the built-in sdk_extra value ("aws") names an extra that
-            # does not exist in pyproject.toml's [project.optional-dependencies]
-            # — boto3 is still an unconditional runtime dependency (see
-            # pyproject.toml, issue #94). This message is aspirational until #94
-            # introduces that extra; descriptor.sdk_extra itself is left unchanged.
+            # A first-party plugin declares its SDK as its own dependency
+            # (#258), so a clean install never lands here: only an SDK that was
+            # removed or broken after the plugin was installed does.
             raise MissingDependencyError(
                 f"{descriptor.display_name} support requires the '{descriptor.sdk_extra}' extra. "
-                "Install it with: curl -fsSL "
-                "https://raw.githubusercontent.com/get2knowio/remo/main/install.sh "
-                f"| bash -s -- --with {descriptor.sdk_extra} "
-                f"(from a source checkout: uv sync --extra {descriptor.sdk_extra})"
+                f"Install it with: {install_command(descriptor.sdk_extra)}"
             ) from exc
         raise
     _MODULE_CACHE[type_name] = module

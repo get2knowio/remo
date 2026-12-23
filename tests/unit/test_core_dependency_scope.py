@@ -60,3 +60,21 @@ def test_core_collections_carry_no_plugin_only_collection() -> None:
         n for n in _plugin_collections() if not n.startswith(("community.general", "ansible."))
     }
     assert not core_names & plugin_only, core_names & plugin_only
+
+
+def test_each_plugin_is_one_extra_named_like_its_command_and_installer_name() -> None:
+    """#94: a default install has no plugin, and `remo <type>` for a missing one
+    answers `install.sh --with <extra>` (core/install_hint.py). That line is only
+    right if the extra, the installer's manifest name (the distribution minus
+    `remo-provider-`, scripts/release_manifest.py) and the command (the
+    `remo.providers` entry-point key) are one and the same name."""
+    core = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    extras = core["project"]["optional-dependencies"]
+    for plugin in _plugin_projects():
+        dist = plugin["project"]["name"]
+        assert dist.startswith("remo-provider-"), dist
+        manifest_name = dist[len("remo-provider-") :]
+        commands = set(plugin["project"]["entry-points"]["remo.providers"])
+        carrying = {name for name, reqs in extras.items() if dist in {_name(r) for r in reqs}}
+        assert carrying == {manifest_name}, (dist, carrying)
+        assert commands == {manifest_name}, (dist, commands)

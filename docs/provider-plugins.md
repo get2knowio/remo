@@ -299,6 +299,15 @@ entry point, its type is an off-union string to the web console (the console
 keeps its colour through a hand-written map), and `REMO_DISABLE_PROVIDER_PLUGINS=1`
 hides it like any other plugin.
 
+A first-party plugin uses one name for four things: its `remo.providers`
+entry-point key (the command), the `remo-cli` extra that requires it, its
+distribution name after `remo-provider-`, and so its installer `--with` name.
+`tests/unit/test_core_dependency_scope.py` enforces that, because a default
+install has no plugin and `remo <name>` then answers with
+`install.sh --with <name>` read from `remo-cli`'s own extras
+(`core/install_hint.py`). Its SDK is its own dependency, never `remo-cli`'s, and
+its Ansible collections go in its own `requirements.yml`.
+
 ## Testing your plugin
 
 The in-repo fixture distribution `tests/fixtures/remo_fixture_provider/` is a
