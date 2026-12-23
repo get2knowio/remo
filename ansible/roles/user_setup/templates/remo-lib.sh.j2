@@ -1267,13 +1267,58 @@ remo_move_valid_id() {
     [[ "${1:-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]]
 }
 
+# remo_move_git ARGS...: git, run in the top of a checkout, for listing and
+# verifying a move, unable to run any command the repository's configuration
+# names (#368). The copy is checked on the destination BEFORE anyone approved
+# the project there (spec 035), and its .git/config came from the source: a
+# core.fsmonitor hook, a filter's clean/smudge/process command, a hook, a
+# pager or a transport would otherwise run as the destination's user. Both
+# ends use this, so what they compare is computed the same way.
+#   - every filter driver named in any configuration scope gets empty
+#     clean/smudge/process commands and is not required (an empty command is
+#     no filter); a name git -c cannot carry (it holds "=") is refused, never
+#     run;
+#   - core.fsmonitor empty (off, in every git that has it), hooks from
+#     /dev/null (writing a temp index runs post-index-change), no pager, no
+#     external diff, no transport at all (a partial clone would fetch a
+#     missing object over core.sshCommand), no split index and no untracked
+#     cache (either would write next to the repository's index);
+#   - GIT_DIR and GIT_WORK_TREE are this folder: no discovery upward into a
+#     parent repository, and core.worktree cannot point elsewhere;
+#   - no optional locks: nothing is written into the repository.
+# Returns 6 when a filter name cannot be neutralised (said on stderr).
+remo_move_git() {
+    local -a neutral=()
+    local key name
+    while IFS= read -r -d '' key; do
+        name="${key#filter.}"
+        name="${name%.*}"
+        if [[ "$name" == *=* ]]; then
+            echo "remo-host: the Git configuration names a filter remo cannot switch off ($name); rename it to verify a move" >&2
+            return 6
+        fi
+        neutral+=(-c "filter.$name.clean=" -c "filter.$name.smudge=" -c "filter.$name.process="
+            -c "filter.$name.required=false")
+    done < <(GIT_DIR=.git git config -z --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' 2>/dev/null)
+    _remo_move_git_plain "${neutral[@]}" "$@"
+}
+
+# remo_move_git without the filter overrides, for commands that never read
+# file content (rev-parse): everything else above still applies.
+_remo_move_git_plain() {
+    GIT_DIR=.git GIT_WORK_TREE=. GIT_OPTIONAL_LOCKS=0 GIT_PAGER=cat GIT_EXTERNAL_DIFF= \
+        GIT_TERMINAL_PROMPT=0 git --no-pager \
+        -c core.fsmonitor= -c core.hooksPath=/dev/null -c core.pager=cat \
+        -c core.splitIndex=false -c core.untrackedCache=false -c protocol.allow=never "$@"
+}
+
 # "git" when DIR is the top of a Git checkout with its own .git folder,
 # "linked" when .git is a file (a linked worktree or a submodule checkout,
 # whose repository lives elsewhere and would not travel), else "none".
 remo_move_git_kind() {
     local dir="$1"
     if [[ -d "$dir/.git" && ! -L "$dir/.git" ]]; then
-        if git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+        if (cd "$dir" && _remo_move_git_plain rev-parse --git-dir) >/dev/null 2>&1; then
             echo git
             return 0
         fi
@@ -1304,7 +1349,7 @@ remo_move_file_list() {
             err="$(mktemp "${TMPDIR:-/tmp}/remo-move-err.XXXXXX")" || exit 5
             q=0
             (
-                LC_ALL=C git -c core.quotepath=off ls-files -z --cached --others --exclude-standard 2>"$err" |
+                LC_ALL=C remo_move_git -c core.quotepath=off ls-files -z --cached --others --exclude-standard 2>"$err" |
                     while IFS= read -r -d '' p; do
                         p="${p%/}"
                         if [[ -L "$p" || -f "$p" ]]; then
@@ -1318,7 +1363,7 @@ remo_move_file_list() {
                             done || exit 5
                         fi
                         # A tracked file deleted from the working tree is not listed.
-                    done || exit 5
+                    done || { grep '^remo-host: ' "$err" >&2 || true; exit 5; }
                 if grep -q -e 'could not open' -e 'Permission denied' "$err"; then
                     sed 's/^/remo-host: /' "$err" >&2
                     echo "remo-host: some folders cannot be read; fix their permissions so the move can copy them" >&2
@@ -1594,13 +1639,14 @@ remo_move_manifest() {
         exec 3<&-
         printf '%s' "$files" >"$work/count" || exit 5
         if [[ "$(remo_move_git_kind .)" == git ]]; then
-            head="$(git symbolic-ref -q HEAD 2>/dev/null || true):$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)"
-            refs="$(git for-each-ref --format='%(objectname) %(refname)' 2>/dev/null | remo_sha256)" || exit 5
-            # core.precomposeUnicode: git on a Mac then reports a name tar
-            # wrote in NFD as the NFC name the index holds, instead of a
-            # deleted file plus an untracked one (#369). Other platforms
-            # ignore the setting.
-            status="$(GIT_OPTIONAL_LOCKS=0 git -c core.precomposeUnicode=true status --porcelain=v1 -z --untracked-files=all 2>/dev/null | remo_sha256)" || exit 5
+            # Every git here is remo_move_git: nothing the repository
+            # configures runs (#368).
+            head="$(remo_move_git symbolic-ref -q HEAD 2>/dev/null || true):$(remo_move_git rev-parse -q --verify HEAD 2>/dev/null || echo none)"
+            refs="$(remo_move_git for-each-ref --format='%(objectname) %(refname)' 2>"$work/err" | remo_sha256)" || {
+                grep '^remo-host: ' "$work/err" >&2 || true
+                exit 5
+            }
+            status="$(_remo_move_git_status "$work" | remo_sha256)" || exit 5
             printf '%s %s %s' "$head" "$refs" "$status" >"$work/git" || exit 5
         else
             printf 'none' >"$work/git" || exit 5
@@ -1617,6 +1663,36 @@ remo_move_manifest() {
         3) return 3 ;;
         *) return 5 ;;
     esac
+}
+
+# _remo_move_git_status WORK: `git status --porcelain=v1 -z` of the checkout
+# in the current folder, computed so both ends of a move get the same answer
+# without running a filter (#368). The repository's index carries the
+# source's stat data, which the copy cannot match, so git re-reads every file
+# on the destination and trusts the stat cache on the source: with filters
+# switched off, a filtered file (Git LFS) would read as modified on one side
+# only. Status therefore runs against a scratch index (in WORK, outside the
+# repository) holding the same entries with no stat data, so BOTH ends hash
+# every tracked file as it is on disk. Submodules are compared by commit
+# only (--ignore-submodules=dirty): their files are in the content digest,
+# and checking them for changes would run git inside them.
+# core.precomposeUnicode: git on a Mac then reports a name tar wrote in NFD
+# as the NFC name the index holds, instead of a deleted file plus an
+# untracked one (#369). Other platforms ignore the setting.
+_remo_move_git_status() {
+    local work="$1" rc=0
+    (
+        set -o pipefail
+        remo_move_git ls-files -s -z 2>"$work/err" |
+            GIT_INDEX_FILE="$work/index" remo_move_git update-index -z --index-info 2>>"$work/err"
+    ) || rc=$?
+    if (( rc == 0 )); then
+        GIT_INDEX_FILE="$work/index" remo_move_git -c core.precomposeUnicode=true \
+            status --porcelain=v1 -z --untracked-files=all --ignore-submodules=dirty 2>>"$work/err" || rc=$?
+    fi
+    (( rc == 0 )) || grep '^remo-host: ' "$work/err" >&2 || true
+    rm -f -- "$work/index" "$work/err"
+    return "$rc"
 }
 
 # Every file and symlink under DIR, NUL-separated and C-sorted, relative to

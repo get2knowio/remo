@@ -84,6 +84,13 @@ def _opt_int(payload: dict[str, Any], key: str) -> int | None:
     return value
 
 
+def _opt_bool(payload: dict[str, Any], key: str) -> bool | None:
+    value = payload.get(key)
+    if value is None or isinstance(value, bool):
+        return value
+    raise MalformedHostAnswer(f"'{key}' is not true or false")
+
+
 @dataclass(frozen=True)
 class MoveRecord:
     move_id: str
@@ -116,6 +123,10 @@ class HostMoveState:
     incoming: MoveRecord | None
     retired: MoveRecord | None
     staging: tuple[str, ...]
+    #: The project uses Git LFS, and this host has git-lfs (#368). None from
+    #: host tools that do not say.
+    lfs: bool | None = None
+    git_lfs: bool | None = None
 
     @property
     def has_project(self) -> bool:
@@ -152,6 +163,8 @@ class HostMoveState:
             incoming=_record(incoming, "from"),
             retired=_record(retired, "backup"),
             staging=tuple(str(s) for s in staging),
+            lfs=_opt_bool(payload, "lfs"),
+            git_lfs=_opt_bool(payload, "git_lfs"),
         )
 
 

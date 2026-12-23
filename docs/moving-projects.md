@@ -65,6 +65,8 @@ repository would not travel with it.
    are compared between the two copies, and for a Git checkout so are every
    branch, tag and stash, the checked-out commit and the working-tree status.
    Any difference discards the staging copy and leaves the source as it was.
+   Verification runs no command the repository's own configuration names (see
+   [Verification runs nothing from the repository](#verification-runs-nothing-from-the-repository)).
 5. **Put the copy in place** and add it to the destination's project list.
 6. **Retire the source** — only now, and only after checking once more that it
    is not open and still matches the verified copy. Its checkout is renamed to a
@@ -125,6 +127,33 @@ line from remo's reference-runtime approval file there, so a different checkout
 later placed at the same path does not inherit it. Deacon keeps its own
 approvals; revoke the old path there by hand if you approved it
 (see [workspace-trust.md](workspace-trust.md#deacon)).
+
+## Verification runs nothing from the repository
+
+The copy is listed and verified with Git on both hosts, and on the destination
+that happens before you have approved the project there. A repository's
+configuration can make Git run commands — a `core.fsmonitor` hook, a filter's
+`clean`/`smudge`/`process` command, a hook, a pager, an `ssh` command — so every
+Git command a move runs switches those off: each filter named in any Git
+configuration gets no command, `core.fsmonitor` is off, hooks are read from
+`/dev/null`, no pager or external diff runs, no transport is allowed, Git is
+pointed at the project's own `.git` (no search upward into a parent folder), and
+nothing is written into the repository. Both hosts compute what they compare the
+same way, so the copies still match.
+
+Because filters do not run, the working-tree status is computed from what is on
+disk: both hosts re-read every tracked file once (the status does not trust the
+stat cache in the index, which a copy cannot match), and a filtered file, such as
+a Git LFS file, may count as modified on both — identically, so the move
+verifies. Submodules are compared by their checked-out commit; their files are
+compared with everything else. A filter whose name contains `=` cannot be
+switched off this way, so a project with one is refused with its name (rename
+the filter in the Git configuration to move it).
+
+**Git LFS.** The move does not need `git-lfs` on either host: the files and the
+`.git/lfs` store are copied as they are. When the project uses Git LFS and the
+destination has no `git-lfs`, the move warns: Git there will show the LFS files
+as modified until you install `git-lfs` and run `git lfs install`.
 
 ## Limits
 
