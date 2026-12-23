@@ -19,6 +19,7 @@ the variables below.
 | `--dir` | `$PWD` | Absolute project/workspace folder; the terminal's start folder; part of `Session.key`. |
 | `--tmux` | `<dirname $0>/tmux` | The tmux binary for a **new** server; an existing server is always attached with the path in its `<key>.tmux` record (FR-063). |
 | `--mouse` | `on` | Viewer verbs only. |
+| `--status` | `off` | *(Added 2026-12-23, T070(c), issue #312.)* Viewer verbs only: `on` sets `@remo_status 1` on the viewer's session, which shows the project status segment of the status row (tmux-config.md). Any other value than `on`/`off` is exit 2. The host passes `--status on` when `~/.config/remo/tmux-status-on` exists. |
 
 *Amendment (2026-12-06, slice 1 review):* `--project` accepts any name remo's
 project index accepts (not empty, no control character, no `/`, no leading
@@ -55,6 +56,7 @@ terminal of the project); reproduced on private sockets, not on tmux 3.8.
 | `view --new` | create a terminal and attach to it (slice 2 surfaces; implemented in slice 1) | — | 0; 5 |
 | `view --terminal N\|NAME` | attach to that terminal (slice 2 surfaces; implemented in slice 1) | on failure, the `list` lines on stderr | 0; 4 |
 | `view --exec CMD` | new terminal running CMD through `run`; attach; exit with CMD's status when the terminal ends (FR-072) | — | CMD's status; 5 at the cap |
+| `status-line` | *(Added 2026-12-23, T070(c).)* none (writes only its cache) | the project status on one line, or nothing: see below | always 0 (2 for an argument) |
 | `shell` | internal: the program of a terminal (unset `TMUX`/`TMUX_PANE`, export `REMO_INSTANCE`, `REMO_PROJECT`, `REMO_TERMINAL`, `cd`, exec the login shell) | — | — |
 | `run -- CMD` | internal: run CMD with `sh -c`, write its status to the per-launch status file named by `REMO_TERM_STATUS`, exit with it | — | CMD's |
 
@@ -79,6 +81,38 @@ folder unsafe (wrong owner or mode).
   `remo-term` prints.
 - `shellcheck -s sh` clean; runs under dash, busybox ash and bash.
 
+
+### `status-line` (added 2026-12-23, T070(c), issue #312)
+
+Called by tmux, through `#(#{@remo_term_cmd} status-line)` in the status
+format, for every viewer whose session has `@remo_status` set, on every status
+refresh (`status-interval 1`). tmux shows the last output of such a command and
+replaces it with `<'COMMAND' not ready>` when a run has printed nothing for a
+second, so the verb never waits:
+
+- It prints the cached text (`<socket folder>/<key>.status-line`: line 1 the
+  refresh time in epoch seconds, line 2 the text) and exits. When the cache is
+  5 seconds old or more (or missing), it starts a background refresh with its
+  standard streams on `/dev/null` and does not wait for it.
+- A refresh takes a lock first (`<key>.status-line.lock`, created with a hard
+  link so it is atomic; one older than 10 seconds is a refresh that died), so a
+  project runs at most one `git` at a time however many viewers ask. It runs
+  `git -C DIR -c core.fsmonitor=false --no-optional-locks status
+  --porcelain=v2 --branch` with `GIT_OPTIONAL_LOCKS=0`, and kills it after 1
+  second (a `sleep` watchdog: there is no `timeout` on macOS or in many
+  images). It reports on the project folder (`--dir`), never on a terminal's
+  current folder.
+- Text: the branch, or `@` and a 7-character commit when detached; `*` when
+  anything changed (tracked or untracked); then ` ↑N` and `↓N` against the
+  upstream when not zero (`main* ↑2↓1`). The branch is reduced to printable
+  ASCII (no control character, so no escape sequence), shortened to 24
+  characters (the last one `~`), and every `#` is doubled, so tmux draws it as
+  text and a name like `#[range=user|detach]` or `#(cmd)` styles, ranges and
+  runs nothing.
+- Nothing when `git` is missing, the folder is not a repository or `git`
+  fails; when `git` is too slow, the last text marked `?` (or nothing when there
+  was none). Nothing, and no cache written, when the socket folder is not
+  private (rule above). Never anything on stderr.
 
 ### Terminal-selection attachment receipt
 

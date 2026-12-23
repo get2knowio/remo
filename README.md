@@ -332,6 +332,15 @@ natively. To turn the mouse off for a remo user on a host, create the marker
 `~/.config/remo/tmux-mouse-off` there; the hint is still shown and the keys work
 as before, only clicking does nothing.
 
+**Project status.** The status row can also show the project's git state just
+left of the detach hint: the branch (or `@` and a short commit), `*` when
+anything changed, and `↑N`/`↓N` ahead of and behind the upstream, for example
+`main* ↑2`. It is off by default; to turn it on for a remo user on a host,
+create the marker `~/.config/remo/tmux-status-on` there (new viewers pick it
+up). It is computed in the background at most every 5 seconds, with git
+stopped after a second (a trailing `?` means the last refresh was too slow),
+and it is hidden on narrow rows (below 60 columns, or 100 with tabs).
+
 **Two screens.** Each viewer picks its own shown terminal, and a terminal takes
 the size of the viewer that attached or was typed in last, so a phone and a
 laptop can share one (the other viewer shows a cropped picture with filler).
