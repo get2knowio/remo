@@ -367,12 +367,14 @@ make_workdir() {
 # ---------------------------------------------------------------------------
 # Release lookup through the GitHub API (#290).
 #
-# A GitHub release exists before its assets do: release-please publishes
-# vX.Y.Z at once, and release.yml attaches the wheels and manifest.json only
-# after its tests and build pass, or never, if it fails. So "newest release" is
-# not enough here: the answer is the newest release on the channel that
-# already carries a manifest.json. core/version.py's get_latest_github_release
-# applies the same rule for `remo self-update` and the update notice.
+# A GitHub release can exist without its assets: stable releases are drafts
+# (invisible here) until release.yml has attached everything (#346), but
+# releases published before that, or a release published by hand, can still
+# lack them, and release.yml attaches the manifest only after its tests and
+# build pass, or never, if it fails. So "newest release" is not enough here:
+# the answer is the newest release on the channel that already carries a
+# manifest.json. core/version.py's get_latest_github_release applies the same
+# rule for `remo self-update` and the update notice.
 #
 # Unauthenticated: 60 requests/hour per IP, and no `gh` login to arrange on a
 # fresh machine. No JSON parser either, so nothing here can be missing on a

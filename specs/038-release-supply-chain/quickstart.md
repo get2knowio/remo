@@ -52,7 +52,13 @@ sources changed since the last pre-release (OD-1).
    `gh attestation verify v/remo_cli-*.whl --repo get2knowio/remo`.
    Re-run the same workflow run: it must skip every upload and change nothing.
 3. **Stable** (owner approval, release-please PR merge): the `qualify` job must
-   pass before any asset appears; then repeat step 2's checks on `v<ver>`, plus
+   pass before any asset appears. Since 2026-12-23 (#346) also check that the
+   `v<ver>` tag exists right after the merge and triggered `release.yml`, that
+   the release is a draft (`gh release view v<ver> --json isDraft`) until the
+   `Publish the release` step, and that it is then public and marked latest
+   (if the tag never appears, publish the draft by hand or set `draft: false`
+   in `release-please-config.json` and re-push the tag). Then repeat step 2's
+   checks on `v<ver>`, plus
    the default install, `--version` pin, `self-update`, and rollback with
    `--version <previous>`.
 4. **WSL2**: on a Windows host with WSL2 Ubuntu, clone the branch, run the Tier

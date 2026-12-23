@@ -157,10 +157,11 @@ def get_latest_github_release(repo: str, channel: str) -> str:
 
     Stable tracks non-draft, non-prerelease ``v<ver>`` releases, prerelease the
     ``rc-<ver>`` pre-releases. Only a release that already carries its
-    ``manifest.json`` asset counts: release-please publishes ``vX.Y.Z`` before
-    release.yml attaches the assets, and never attaches them if release.yml
-    fails, so ``releases/latest`` could name a version that cannot be installed
-    (#290). The API list is newest-first, so the first match is the newest.
+    ``manifest.json`` asset counts: stable releases stay drafts until
+    release.yml has attached everything (#346), but releases published before
+    that (release-please used to publish ``vX.Y.Z`` before its assets existed)
+    or published by hand can lack it, so ``releases/latest`` could name a
+    version that cannot be installed (#290). The API list is newest-first, so the first match is the newest.
     Raises :class:`ReleaseLookupError` rather than returning empty, so
     self-update can name the cause.
     """
