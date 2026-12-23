@@ -8,7 +8,9 @@ channel); none of it can be exercised without a real tag push.
 """
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -96,15 +98,14 @@ class TestReleaseYml:
     def test_release_job_attaches_wheels_and_manifest_and_attests(self) -> None:
         job = self.jobs["release"]
         assert "build" in job["needs"]
-        step = _step_with_uses(job, "softprops/action-gh-release")
-        # Spec 038: the release action writes notes only; every asset goes up
-        # through the ordered, never-overwriting steps after it.
-        assert "files" not in step["with"]
         steps = job["steps"]
+        # #346: the release is staged as a draft carrying notes only; every
+        # asset goes up through the ordered, never-overwriting steps after it.
+        stage = _index(job, lambda s: "gh release create" in s.get("run", ""))
         order = _publication_order(job)
         # #290 + FR-001: wheels/SBOM, then attestation, then verification of
         # the uploaded copy, and the manifest (the installability marker) last.
-        assert steps.index(step) < order["upload"] < order["attest"] < order["verify"] < order["manifest"]
+        assert stage < order["upload"] < order["attest"] < order["verify"] < order["manifest"]
         assert order["manifest"] == max(
             i for i, s in enumerate(steps) if "gh release upload" in s.get("run", "")
         )
@@ -112,6 +113,98 @@ class TestReleaseYml:
         assert perms["id-token"] == "write"
         assert perms["attestations"] == "write"
         assert perms["contents"] == "write"
+
+    def test_stable_release_stays_a_draft_until_its_last_step(self) -> None:
+        """#346 / spec 038 amendment 2026-12-23: publish is the job's final step,
+        after the manifest; nothing before it publishes or creates a public release."""
+        job = self.jobs["release"]
+        steps = job["steps"]
+        order = _publication_order(job)
+        publish = _index(job, lambda s: "--draft=false" in s.get("run", ""))
+        assert publish == len(steps) - 1
+        assert order["manifest"] < publish
+        stage_run = steps[_index(job, lambda s: "gh release create" in s.get("run", ""))]["run"]
+        create = stage_run.split("gh release create", 1)[1]
+        assert "--draft" in create and "--verify-tag" in create
+        assert "dist/" not in stage_run, "the staging step uploads nothing"
+        # No release action that could publish (or attach files) on its own.
+        assert not any(u.startswith("softprops/") for u in _uses(job))
+        for i, s in enumerate(steps):
+            if i != publish:
+                assert "--draft=false" not in s.get("run", ""), s.get("name")
+
+    def test_staging_never_reads_an_api_error_as_no_release(self) -> None:
+        job = self.jobs["release"]
+        run = job["steps"][_index(job, lambda s: "gh release create" in s.get("run", ""))]["run"]
+        view = next(line for line in run.splitlines() if "gh release view" in line)
+        assert "2>/dev/null" not in view
+        assert 'grep -q "release not found"' in run
+        assert "isDraft" in run
+
+    _FAKE_GH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$GH_LOG"
+if [ "$1 $2" = "release view" ]; then
+    case "$GH_MODE" in
+        draft) echo true ;;
+        published) echo false ;;
+        absent) echo "release not found" >&2; exit 1 ;;
+        *) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;
+    esac
+fi
+exit 0
+"""
+
+    def _stage(self, tmp_path: Path, mode: str, is_pre: str = "false"):
+        job = self.jobs["release"]
+        run = job["steps"][_index(job, lambda s: "gh release create" in s.get("run", ""))]["run"]
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text(self._FAKE_GH, encoding="utf-8")
+        gh.chmod(0o755)
+        log = tmp_path / "gh.log"
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "GH_LOG": str(log),
+            "GH_MODE": mode,
+            "TAG": "v9.9.9",
+            "IS_PRE": is_pre,
+            "GITHUB_REPOSITORY": "o/r",
+        }
+        r = subprocess.run(
+            ["bash", "-c", run], cwd=tmp_path, env=env, capture_output=True, text=True
+        )
+        calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        return r, [c for c in calls if not c.startswith("release view")]
+
+    def test_staging_reuses_release_pleases_draft(self, tmp_path: Path) -> None:
+        r, calls = self._stage(tmp_path, "draft")
+        assert r.returncode == 0, r.stderr
+        assert len(calls) == 1 and calls[0].startswith("release edit v9.9.9")
+        assert "--notes-file release_notes.md" in calls[0] and "--prerelease=false" in calls[0]
+        assert "--draft=false" not in calls[0]
+
+    def test_staging_creates_a_draft_for_a_tag_without_a_release(self, tmp_path: Path) -> None:
+        r, calls = self._stage(tmp_path, "absent", is_pre="true")
+        assert r.returncode == 0, r.stderr
+        assert len(calls) == 1 and calls[0].startswith("release create v9.9.9")
+        assert "--draft" in calls[0] and "--verify-tag" in calls[0]
+        assert "--prerelease=true" in calls[0]
+
+    def test_staging_completes_an_already_published_release(self, tmp_path: Path) -> None:
+        r, calls = self._stage(tmp_path, "published")
+        assert r.returncode == 0, r.stderr
+        assert "already published" in r.stdout
+        assert len(calls) == 1 and calls[0].startswith("release edit v9.9.9")
+        assert "--draft" not in calls[0]
+
+    def test_staging_stops_on_an_unreadable_release(self, tmp_path: Path) -> None:
+        r, calls = self._stage(tmp_path, "error")
+        assert r.returncode == 1
+        assert "refusing to create one" in r.stdout
+        assert "HTTP 502" in r.stderr
+        assert calls == []
 
     def test_has_no_pypi_publish_job(self) -> None:
         assert "publish" not in self.jobs
@@ -263,14 +356,16 @@ class TestNothingIsOverwritten:
 
 
 class TestReleasePleaseAndTagGuards:
-    """FR-008: stable v-tags only from release-please, unchanged config."""
+    """FR-008: stable v-tags only from release-please (config amended by #346)."""
 
     def test_release_please_config(self) -> None:
         import json  # noqa: PLC0415
 
         cfg = json.loads((WF.parents[1] / "release-please-config.json").read_text(encoding="utf-8"))
         pkg = cfg["packages"]["."]
-        assert pkg["draft"] is False
+        # #346: drafts, with the tag created at once so release.yml still fires.
+        assert pkg["draft"] is True
+        assert pkg["force-tag-creation"] is True
         assert pkg["prerelease"] is False
         assert pkg["include-component-in-tag"] is False
 
