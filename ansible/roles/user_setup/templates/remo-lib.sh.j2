@@ -511,6 +511,14 @@ remo_mouse_args() {
     fi
 }
 
+# `--status on` for remo-term when the person turned the project status in the
+# status row on (issue #312; off by default).
+remo_status_args() {
+    if [[ -e "$HOME/.config/remo/tmux-status-on" ]]; then
+        printf '%s\n' "--status on"
+    fi
+}
+
 # Run remo-term on THIS host (a project without a dev container): remo's own
 # tmux, remo's own socket folder, never tmux's default socket. Never called for
 # a dev-container project: its terminals are reached only through

@@ -250,6 +250,21 @@ def test_plain_project_exec_and_mouse_marker(session: Session, tmp_path: Path) -
     assert call.endswith("--socket-dir " + f"{session.home}/.local/state/remo/tmux --mouse off view --exec make")
 
 
+def test_status_marker_passes_status_on_and_its_absence_passes_nothing(session: Session, tmp_path: Path) -> None:
+    # Issue #312: the project status in the status row is off by default.
+    session.project(tmp_path / "plain", devcontainer=False)
+    assert session.run("plain").returncode == 0
+    (call,) = session.calls()
+    assert "--status" not in call
+    marker = session.home / ".config" / "remo" / "tmux-status-on"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("")
+    session.log.write_text("")
+    assert session.run("plain").returncode == 0
+    (call,) = session.calls()
+    assert call.endswith("--socket-dir " + f"{session.home}/.local/state/remo/tmux --status on view")
+
+
 def test_missing_terminal_in_a_plain_project_does_not_create_state(session: Session, tmp_path: Path) -> None:
     session.project(tmp_path / "plain", devcontainer=False)
     result = session.run("plain", extra_args=("--terminal", "old name"), extra_env={"TERM_RC": "4"})

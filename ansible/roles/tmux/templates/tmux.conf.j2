@@ -107,6 +107,15 @@ set -g detach-on-destroy on
 # narrows, in FR-121's order: the hint shortens to the key alone (below 60
 # columns with tabs, 44 without), then the tabs lose their names (below 44),
 # then tmux truncates the list.
+#
+# The project status (git branch, "*" when changed, ahead/behind; issue #312)
+# is a segment just left of the hint, shown only to viewers started with
+# `remo-term --status on` (the session option @remo_status, from the host
+# marker ~/.config/remo/tmux-status-on) and only on a wide row: 60 columns with
+# one terminal, 100 with tabs, so it goes before the hint shortens or a tab is
+# touched. tmux runs the command in the background and shows its last output;
+# `remo-term status-line` answers from a cache at once, its text at most about
+# 35 columns, with every "#" doubled so a branch name cannot inject a format.
 set -g status on
 set -g status-position bottom
 set -g status-interval 1
@@ -115,5 +124,5 @@ set -g status-left ""
 set -g status-right ""
 set -g window-status-separator ""
 setw -g pane-border-status off
-set -g status-format[0] "#[align=left list=on]#{?#{e|>:#{session_windows},1},#{W:#[range=window|#{window_index}] #{window_index}#{?#{&&:#{window_name},#{e|>=:#{client_width},44}}, #{window_name},} #[norange default],#[range=window|#{window_index} reverse] #{window_index}#{?#{&&:#{window_name},#{e|>=:#{client_width},44}}, #{window_name},} #[norange default]},}#[nolist align=right]#[range=user|detach]#{?#{e|>=:#{client_width},#{?#{e|>:#{session_windows},1},60,44}},detach: Ctrl-] d,C-] d}#[norange default] "
+set -g status-format[0] "#[align=left list=on]#{?#{e|>:#{session_windows},1},#{W:#[range=window|#{window_index}] #{window_index}#{?#{&&:#{window_name},#{e|>=:#{client_width},44}}, #{window_name},} #[norange default],#[range=window|#{window_index} reverse] #{window_index}#{?#{&&:#{window_name},#{e|>=:#{client_width},44}}, #{window_name},} #[norange default]},}#[nolist align=right]#{?#{&&:#{@remo_status},#{e|>=:#{client_width},#{?#{e|>:#{session_windows},1},100,60}}},#(#{@remo_term_cmd} status-line) ,}#[range=user|detach]#{?#{e|>=:#{client_width},#{?#{e|>:#{session_windows},1},60,44}},detach: Ctrl-] d,C-] d}#[norange default] "
 {% endraw %}

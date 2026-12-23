@@ -8,8 +8,10 @@ tmux fails the test (it never skips).
 
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -404,4 +406,87 @@ def test_window_size_latest_follows_the_client_that_typed_last() -> None:
             narrow.close()
             if wide is not None:
                 wide.close()
+            srv.kill()
+
+
+# ------------------------------------------- project status (issue #312)
+
+
+def _status_server(root: Path, text: str) -> tuple[Server, Path]:
+    """A server whose @remo_term_cmd is a real remo-term, with a fresh status
+    cache holding ``text`` (so no git runs)."""
+    srv = Server(root)
+    srv.start()
+    sockdir = root / "rs"
+    sockdir.mkdir(mode=0o700)
+    workdir = root / "work"
+    workdir.mkdir()
+    key = f"demo-{hashlib.sha256(str(workdir).encode()).hexdigest()[:8]}"
+    cache = sockdir / f"{key}.status-line"
+    cache.write_text(f"{int(time.time()) + 3600}\n{text}\n", encoding="utf-8")
+    cmd = f"sh '{srv.tools / 'remo-term'}' --project demo --dir '{workdir}' --socket-dir '{sockdir}'"
+    srv.run("set-option", "-g", "@remo_term_cmd", cmd)
+    return srv, cache
+
+
+def test_project_status_segment_is_off_unless_the_session_asks_for_it() -> None:
+    with short_dir() as root:
+        srv, cache = _status_server(root, "main*")
+        client = ControlClient(srv.tmux, srv.sock, "remo", (120, 20))
+        try:
+            for _ in range(3):
+                row = _status(srv, client)
+                assert "main" not in row and "detach: Ctrl-] d" in row
+                time.sleep(1)
+            # The command never ran: tmux evaluates only the chosen branch.
+            cache.write_text("0\nmain*\n", encoding="utf-8")
+            time.sleep(1.5)
+            assert cache.read_text() == "0\nmain*\n"
+        finally:
+            client.close()
+            srv.kill()
+
+
+def test_project_status_segment_shows_left_of_the_hint_on_a_wide_row() -> None:
+    with short_dir() as root:
+        srv, _ = _status_server(root, "main* ↑2")
+        srv.run("set-option", "-t", "remo", "@remo_status", "1")
+        client = ControlClient(srv.tmux, srv.sock, "remo", (80, 20))
+        try:
+            wait_for(lambda: "main* ↑2" in _status(srv, client), what="the status text in the row")
+            row = _status(srv, client)
+            assert row.index("main* ↑2") < row.index("detach: Ctrl-] d")
+            assert "range=user|detach" not in row[: row.index("main")]  # not inside the clickable hint
+            client.resize(59, 20)  # one terminal: below 60 columns it goes first
+            narrow = _status(srv, client)
+            assert "main" not in narrow and "detach: Ctrl-] d" in narrow
+            srv.run("new-window", "-d", "-t", "remo:2", "sleep 600")
+            client.resize(99, 20)  # with tabs: below 100 columns
+            assert "main" not in _status(srv, client)
+            client.resize(100, 20)
+            wait_for(lambda: "main* ↑2" in _status(srv, client), what="the status text with tabs")
+        finally:
+            client.close()
+            srv.kill()
+
+
+def test_project_status_text_is_drawn_as_text_never_as_a_format() -> None:
+    # remo-term doubles every "#"; tmux draws "##" as "#", so a branch named
+    # like a style or a range shows as itself and changes nothing.
+    with short_dir() as root:
+        srv, _ = _status_server(root, "x##[fg=red]##[range=user|detach]y")
+        srv.run("set-option", "-t", "remo", "@remo_status", "1")
+        env = clean_env()
+        viewer = PtyClient(
+            [srv.tmux, "-u", "-S", str(srv.sock), "-f", str(srv.tools / "tmux.conf"), "attach", "-t", "remo"],
+            env=env,
+            cols=120,
+        )
+        try:
+            wait_for(
+                lambda: b"x#[fg=red]#[range=user|detach]y" in bytes(viewer.output),
+                what="the literal text in the drawn row",
+            )
+        finally:
+            viewer.close()
             srv.kill()
