@@ -86,6 +86,7 @@ def list_command(as_json: bool, offline: bool, timeout: float) -> None:
         offline=offline,
         warn=print_warning,
         unlisted_entries=view.unknown_entries,
+        unknown_types=[(entry.name, entry.type) for entry in view.unknown],
     )
     if as_json:
         emit_json(inventory.to_dict())
