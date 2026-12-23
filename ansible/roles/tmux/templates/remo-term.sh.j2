@@ -300,6 +300,53 @@ start_server() {
     return 0
 }
 
+# The name tmux gives a terminal's login shell (#316). busy and Ctrl-] x call
+# a terminal idle when its foreground program has the shell's name, and tmux
+# does not always name the shell after $SHELL: macOS reports /bin/sh as
+# "bash", a symlink by its target's name, and a shell that a wrapper or the
+# person's profile starts by its own. So the remo-term that made the terminal,
+# outside it, watches it once the shell has been started (cmd_shell marks
+# that just before it execs the shell, unchanged) and records the name tmux
+# then shows, as the pane's own @remo_shell, which tmux formats read before
+# the server-wide one. A terminal that has no record (made by an older
+# remo-term) keeps the server-wide one: $SHELL's basename. $1 = terminal.
+remember_shell() {
+    pane=$(T display-message -p -t "=remo:$1" '#{pane_id}' 2>/dev/null) || return 0
+    case $pane in %[0-9]*) ;; *) return 0 ;; esac
+    tries=0
+    seen=
+    same=0
+    # A name counts once it holds for three looks in a row (the moment
+    # between the mark and the exec, and a wrapper that execs the real
+    # shell, both show another name briefly). At most ten seconds.
+    while [ "$tries" -lt 100 ]; do
+        tries=$((tries + 1))
+        sleep 0.1
+        started=$(T show-options -pqv -t "$pane" @remo_shell_started 2>/dev/null) || return 0
+        cur=$(T display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null) || return 0
+        if [ "$started" != 1 ] || [ -z "$cur" ]; then
+            same=0
+            continue
+        fi
+        if [ "$cur" = "$seen" ]; then
+            same=$((same + 1))
+        else
+            seen=$cur
+            same=1
+        fi
+        if [ "$same" -ge 3 ]; then
+            T set-option -p -t "$pane" @remo_shell "$cur" 2>/dev/null
+            return 0
+        fi
+    done
+    return 0
+}
+
+# Watch a new shell terminal in the background, so the caller is not held up.
+remember_shell_later() {
+    (remember_shell "$1") </dev/null >/dev/null 2>&1 &
+}
+
 # Create a terminal; print its number. $1 = program, $2/$3 = extra env.
 create_terminal() {
     tries=0
@@ -491,6 +538,7 @@ cmd_new() {
         fi
         die 7 "could not create a terminal"
     }
+    [ -n "$prog" ] || remember_shell_later "$n"
     if [ -n "$select_session" ]; then
         T select-window -t "$select_session:$n" 2>/dev/null || true
     else
@@ -550,7 +598,9 @@ cmd_busy() {
     choose_tmux
     term_exists "$1" || die 4 "no terminal $1"
     fg=$(T display-message -p -t "=remo:$1" '#{pane_current_command}' 2>/dev/null)
-    mine=$(T show-options -gv @remo_shell 2>/dev/null)
+    # The terminal's own record of its shell's name, else the server's (see
+    # remember_shell); the same lookup Ctrl-] x makes.
+    mine=$(T display-message -p -t "=remo:$1" '#{@remo_shell}' 2>/dev/null)
     if [ -z "$mine" ]; then
         mine=$(login_shell)
         mine=${mine##*/}
@@ -598,6 +648,7 @@ cmd_view() {
                 target=$(shown_terminal)
             else
                 target=$(create_terminal "$(program_for_shell)") || die 7 "could not create a terminal"
+                remember_shell_later "$target"
             fi
             ;;
         new)
@@ -605,6 +656,7 @@ cmd_view() {
                 [ $? -eq 5 ] && die 5 "terminal limit ($CAP) reached"
                 die 7 "could not create a terminal"
             }
+            remember_shell_later "$target"
             ;;
         terminal)
             if ! have_socket || ! target=$(lookup_terminal "$arg"); then
@@ -641,12 +693,21 @@ cmd_view() {
 
 # Internal: the program of a terminal.
 cmd_shell() {
+    pane=${TMUX_PANE:-}
     unset TMUX TMUX_PANE
     REMO_PROJECT=$PROJECT
     REMO_INSTANCE=$(instance)
     export REMO_PROJECT REMO_INSTANCE
     [ -z "${REMO_TERMINAL:-}" ] || export REMO_TERMINAL
     cd "$DIR" 2>/dev/null || cd "${HOME:-/}" || true
+    # Tell remember_shell the next program here is the login shell (the
+    # terminal's maker passed the tmux it chose as --tmux).
+    case ${pane:-} in
+        %[0-9]*)
+            TMUX_BIN=${TMUX_ARG:-$TOOLS/tmux}
+            T set-option -p -t "$pane" @remo_shell_started 1 >/dev/null 2>&1 || true
+            ;;
+    esac
     exec "$(login_shell)" -l
 }
 
