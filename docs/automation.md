@@ -78,6 +78,7 @@ observation shown) or `cached` (`--offline`).
 | 1 | failure (`remo doctor`: at least one check failed) |
 | 2 | usage error: unknown option, missing argument |
 | 3 | declined or aborted, including no answer at a confirmation |
+| 130 | interrupted (Ctrl-C, or SIGTERM during an Ansible play); with `--json` the error document's kind is `OperationInterruptedError` |
 
 `remo shell -p P --exec CMD` exits with the command's own status.
 

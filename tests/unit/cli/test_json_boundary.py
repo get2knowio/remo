@@ -9,7 +9,13 @@ import pytest
 from click.testing import CliRunner
 
 from remo_cli.cli._json import json_command
-from remo_cli.core.errors import OperationFailedError, PreconditionError, UserAbortedError
+from remo_cli.core.errors import (
+    OperationFailedError,
+    OperationInterruptedError,
+    PreconditionError,
+    UnknownHostError,
+    UserAbortedError,
+)
 
 
 def _command(behaviour):
@@ -24,7 +30,13 @@ def _command(behaviour):
 
 @pytest.mark.parametrize(
     ("exc", "code"),
-    [(PreconditionError("p"), 1), (OperationFailedError("o"), 1), (UserAbortedError("u"), 3)],
+    [
+        (PreconditionError("p"), 1),
+        (OperationFailedError("o"), 1),
+        (UserAbortedError("u"), 3),
+        (OperationInterruptedError("i"), 130),
+        (UnknownHostError("no environment named 'x'"), 1),
+    ],
 )
 def test_json_failure_is_an_error_document_and_keeps_the_exit_code(exc, code):
     def fail():
@@ -114,3 +126,24 @@ def test_post_command_hints_go_to_stderr(mocker):
     assert "A new remo is available." in result.stderr
     assert "Completion is stale." in result.stderr
     assert "A new remo is available." not in result.stdout
+
+
+def test_json_ctrl_c_is_an_error_document_with_exit_130():
+    def interrupted():
+        raise KeyboardInterrupt
+
+    result = CliRunner().invoke(_command(interrupted), ["--json"])
+    assert result.exit_code == 130
+    assert json.loads(result.stdout) == {
+        "schema": 1,
+        "error": {"kind": "OperationInterruptedError", "message": "Interrupted."},
+    }
+
+
+def test_text_ctrl_c_propagates_unchanged():
+    def interrupted():
+        raise KeyboardInterrupt
+
+    result = CliRunner().invoke(_command(interrupted), [])
+    assert result.stdout == ""
+    assert result.exit_code != 0 and result.exit_code != 130

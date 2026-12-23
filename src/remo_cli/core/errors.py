@@ -45,6 +45,20 @@ class UserAbortedError(ProviderError):
     exit_code = 3
 
 
+class OperationInterruptedError(ProviderError):
+    """Ctrl-C or SIGTERM stopped the operation (an Ansible play, say).
+
+    Exits 130 (128 + SIGINT), as the bare ``sys.exit(130)`` it replaces did,
+    while letting ``--json`` callers get their error document.
+    """
+
+    exit_code = 130
+
+
+class UnknownHostError(PreconditionError):
+    """No registered host matches the name given; the message lists the ones that do."""
+
+
 class MoveInterruptedError(OperationFailedError):
     """A project move stopped part-way (spec 041).
 

@@ -3,6 +3,7 @@
 import pytest
 
 from remo_cli.core.config import get_registry_backup_path
+from remo_cli.core.errors import UnknownHostError
 from remo_cli.core.known_hosts import (
     clear_known_hosts_by_prefix,
     clear_known_hosts_by_type,
@@ -398,29 +399,31 @@ class TestResolveRemoHostByName:
         assert result.type == "cloudvm"
         assert result.name == "dev"
 
-    def test_system_exit_when_not_found_with_available(self, tmp_config_dir):
-        """Raises SystemExit with helpful message listing available environments."""
+    def test_unknown_host_error_when_not_found_with_available(self, tmp_config_dir):
+        """A typed error (not SystemExit, so --json keeps its document) listing the hosts."""
         save_known_host(_make_host(type_="incus", name="myhost/dev"))
         save_known_host(_make_host(type_="cloudvm", name="webserver"))
-        with pytest.raises(SystemExit) as exc_info:
+        with pytest.raises(UnknownHostError) as exc_info:
             resolve_remo_host_by_name("nonexistent")
         error_msg = str(exc_info.value)
         assert "nonexistent" in error_msg
         assert "Available environments" in error_msg
+        assert exc_info.value.exit_code == 1
+        assert not error_msg.startswith("Error:")  # the CLI boundary adds it
 
-    def test_system_exit_when_registry_empty(self, tmp_config_dir):
-        """Raises SystemExit with empty-registry message when no hosts exist."""
-        with pytest.raises(SystemExit) as exc_info:
+    def test_unknown_host_error_when_registry_empty(self, tmp_config_dir):
+        """UnknownHostError with the empty-registry message when no hosts exist."""
+        with pytest.raises(UnknownHostError) as exc_info:
             resolve_remo_host_by_name("anything")
         error_msg = str(exc_info.value)
         assert "anything" in error_msg
         assert "registry is empty" in error_msg
         assert "remo add" in error_msg
 
-    def test_system_exit_message_uses_display_name(self, tmp_config_dir):
+    def test_unknown_host_message_uses_display_name(self, tmp_config_dir):
         """The error listing uses display_name for readability."""
         save_known_host(_make_host(type_="incus", name="myhost/devcontainer"))
-        with pytest.raises(SystemExit) as exc_info:
+        with pytest.raises(UnknownHostError) as exc_info:
             resolve_remo_host_by_name("nonexistent")
         error_msg = str(exc_info.value)
         # display_name for incus "myhost/devcontainer" is "devcontainer (on myhost)"
@@ -446,7 +449,7 @@ class TestResolveRemoHostByName:
         """Short-name matching only works for incus type hosts."""
         # An AWS host with a name like "org/machine" won't match "machine" as short name.
         save_known_host(_make_host(type_="cloudvm", name="org/machine", host="1.2.3.4"))
-        with pytest.raises(SystemExit):
+        with pytest.raises(UnknownHostError):
             resolve_remo_host_by_name("machine")
 
 

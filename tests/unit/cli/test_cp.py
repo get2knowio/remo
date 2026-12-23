@@ -460,8 +460,9 @@ class TestCpQualification:
         mocker.patch("remo_cli.core.known_hosts.get_known_hosts", return_value=[])
         transfer = mocker.patch("remo_cli.cli.cp.transfer", return_value=0)
         result = CliRunner().invoke(cp, ["nosuch:/tmp/x", str(tmp_path)])
-        assert result.exit_code != 0
-        assert "no environment named 'nosuch'" in result.output
+        assert result.exit_code == 1
+        assert "Error: no environment named 'nosuch'" in result.output
+        assert "The registry is empty" in result.output
         transfer.assert_not_called()
 
     def test_help_documents_directories_and_trailing_slash(self):
