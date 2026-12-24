@@ -30,6 +30,7 @@ export function PairToSync(): JSX.Element {
   const copyResetHandle = useRef<ReturnType<typeof setTimeout>>();
   // Track "open" for the unmount cleanup below without stale-closure issues.
   const openRef = useRef(false);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref read by the unmount cleanup (see the comment above); written during render on purpose.
   openRef.current = open;
 
   const close = useCallback(() => {

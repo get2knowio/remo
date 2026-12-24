@@ -156,7 +156,7 @@ function reauthenticate(): never {
   if (_reauthGaveUp) {
     throw _reauthFailedError();
   }
-  let last = 0;
+  let last: number;
   try {
     last = Number(sessionStorage.getItem(_REAUTH_KEY) ?? 0) || 0;
   } catch {
