@@ -38,6 +38,8 @@ Validation order in the launcher: length/pattern → decode → `v` → field pr
 
 Semantics: `is_exposed(host, project)` is true iff some entry has that host and that project. Absent file, `exposures == []`, or `version != 1` → deny all (`not-exposed`); a file that is not valid JSON/object → `config-unreadable` (names the path). Written only by enrollment (whole-file template, 0600, run-as user); re-enrollment overwrites it from the new `--expose` set.
 
+*Amendment (issue #210):* `remo connector expose|unexpose NAME HOST/PROJECT` also writes it — one pair added or removed in place, never a file that fails validation, same mode/owner/format as the role (atomic rename), and `expose` only for a host already in E5. Re-enrollment still converges the whole set.
+
 ## E3. Connector state record (`/var/lib/remo-connector/connector.json`)
 
 ```json

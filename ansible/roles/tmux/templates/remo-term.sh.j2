@@ -5,12 +5,12 @@
 # remo-term: the one interface to a project's terminals (spec 033, FR-020).
 #
 #   remo-term [--project NAME] [--dir DIR] [--tmux PATH] [--mouse on|off]
-#             [--socket-dir DIR] VERB [ARGS]
+#             [--status on|off] [--socket-dir DIR] VERB [ARGS]
 #
 # Runs where the tmux server runs: inside the dev container (the host runs
 # `<runtime> exec ... sh <tools>/remo-term VERB ...` with fixed arguments) or
 # on the host for a project without a dev container. Verbs: list, count, idle,
-# new, attach, end, name, busy, view; internal: shell, run.
+# new, attach, end, name, busy, view, status-line; internal: shell, run.
 #
 # Exit statuses: 0 ok, 1 negative answer (idle, busy), 2 usage, 3 tmux missing
 # or older than 3.4, 4 no such terminal, 5 terminal cap (32) reached, 6 socket
@@ -33,7 +33,7 @@ die() {
 }
 
 usage() {
-    die 2 "usage: remo-term [--project NAME] [--dir DIR] [--tmux PATH] [--mouse on|off] [--socket-dir DIR] VERB [ARGS]"
+    die 2 "usage: remo-term [--project NAME] [--dir DIR] [--tmux PATH] [--mouse on|off] [--status on|off] [--socket-dir DIR] VERB [ARGS]"
 }
 
 # Single-quote a value for a shell command line that tmux will run.
@@ -51,6 +51,7 @@ PROJECT=${REMO_PROJECT:-}
 DIR=
 TMUX_ARG=
 MOUSE=on
+STATUS=off
 SOCKDIR_ARG=
 while [ "$#" -gt 0 ]; do
     case $1 in
@@ -58,6 +59,7 @@ while [ "$#" -gt 0 ]; do
         --dir) [ "$#" -ge 2 ] || usage; DIR=$2; shift 2 ;;
         --tmux) [ "$#" -ge 2 ] || usage; TMUX_ARG=$2; shift 2 ;;
         --mouse) [ "$#" -ge 2 ] || usage; MOUSE=$2; shift 2 ;;
+        --status) [ "$#" -ge 2 ] || usage; STATUS=$2; shift 2 ;;
         --socket-dir) [ "$#" -ge 2 ] || usage; SOCKDIR_ARG=$2; shift 2 ;;
         --) shift; break ;;
         -*) usage ;;
@@ -83,6 +85,7 @@ if printf '%s' "$PROJECT" | LC_ALL=C grep -q '[[:cntrl:]]'; then
     die 2 "--project must not contain control characters"
 fi
 case $MOUSE in on | off) ;; *) die 2 "--mouse must be on or off" ;; esac
+case $STATUS in on | off) ;; *) die 2 "--status must be on or off" ;; esac
 [ -n "$DIR" ] || DIR=$PWD
 case $DIR in /*) ;; *) die 2 "--dir must be an absolute path" ;; esac
 
@@ -389,6 +392,9 @@ attach_viewer() {
         set-option mouse "$MOUSE"
     if [ "$bare" = bare ]; then
         set -- "$@" ';' set-option status off
+    elif [ "$STATUS" = on ]; then
+        # The project status segment of the row (tmux.conf, status-line).
+        set -- "$@" ';' set-option @remo_status 1
     fi
     if [ -n "$endwin" ]; then
         # The hook runs inside the server after the window is gone, so the
@@ -756,6 +762,153 @@ cmd_run() {
     exit "$code"
 }
 
+# ---- status-line: a short project status for the status row --------------
+# tmux runs `#(remo-term ... status-line)` for every viewer on every status
+# refresh (each second) and shows its last output; a run that has printed
+# nothing after a second is shown as "<'COMMAND' not ready>". So this verb never
+# waits for anything: it prints the cached text at once and, when the cache is
+# older than STATUS_TTL, refreshes it in the background: one refresh at a time
+# per project (a lock), git killed after STATUS_TIMEOUT seconds. Missing,
+# failing or slow git degrades to nothing (or the last text, marked "?").
+STATUS_TTL=5
+STATUS_TIMEOUT=1
+STATUS_LOCK_STALE=10
+STATUS_MAX_NAME=24
+
+status_now() {
+    date +%s 2>/dev/null || echo 0
+}
+
+# Take the refresh lock: a hard link is created atomically and fails when the
+# lock exists. A lock older than STATUS_LOCK_STALE is a refresh that died.
+status_lock() {
+    lock=$1
+    lock_tmp=$lock.$$
+    (umask 077 && status_now >"$lock_tmp") 2>/dev/null || return 1
+    if ln "$lock_tmp" "$lock" 2>/dev/null; then
+        rm -f "$lock_tmp"
+        return 0
+    fi
+    held=$(sed -n '1p' "$lock" 2>/dev/null)
+    case $held in '' | *[!0-9]*) held=0 ;; esac
+    if [ "$(( $(status_now) - held ))" -ge "$STATUS_LOCK_STALE" ]; then
+        rm -f "$lock"
+        if ln "$lock_tmp" "$lock" 2>/dev/null; then
+            rm -f "$lock_tmp"
+            return 0
+        fi
+    fi
+    rm -f "$lock_tmp"
+    return 1
+}
+
+# Print the status text for $DIR, ready for a tmux format: the branch (or
+# "@" and a short commit when detached), "*" when anything changed, then
+# "↑N" and "↓N" against the upstream. Status 124 when git was too slow.
+status_compute() {
+    command -v git >/dev/null 2>&1 || return 0
+    git_out=$SOCKDIR/$KEY.status-git.$$
+    # A repository's own configuration must not make git run a command
+    # (core.fsmonitor) or take a lock another git would wait on.
+    GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 \
+        git -C "$DIR" -c core.fsmonitor=false --no-optional-locks \
+        status --porcelain=v2 --branch </dev/null >"$git_out" 2>/dev/null &
+    git_pid=$!
+    (sleep "$STATUS_TIMEOUT"; kill -9 "$git_pid") </dev/null >/dev/null 2>&1 &
+    watch_pid=$!
+    wait "$git_pid"
+    git_st=$?
+    kill "$watch_pid" 2>/dev/null
+    if [ "$git_st" -gt 128 ]; then
+        # Killed (git's own fatal errors are 128): too slow.
+        rm -f "$git_out"
+        return 124
+    fi
+    if [ "$git_st" -ne 0 ]; then
+        # Not a repository, a repository git refuses, a broken git: nothing.
+        rm -f "$git_out"
+        return 0
+    fi
+    parsed=$(awk '
+        /^# branch\.oid / { oid = $3 }
+        /^# branch\.head / { head = substr($0, 15) }
+        /^# branch\.ab / { ahead = substr($3, 2); behind = substr($4, 2) }
+        /^[12u?] / { dirty = 1 }
+        END {
+            if (head == "(detached)") head = "@" substr(oid, 1, 7)
+            print (dirty ? "*" : "-")
+            print ahead + 0
+            print behind + 0
+            print head
+        }' "$git_out" 2>/dev/null)
+    rm -f "$git_out"
+    {
+        read -r mark
+        read -r ahead
+        read -r behind
+        IFS= read -r head
+    } <<EOT
+$parsed
+EOT
+    # The name is text, never a format: printable ASCII only (no control
+    # character, no escape sequence), at most STATUS_MAX_NAME characters,
+    # and every "#" doubled so tmux draws it as a "#" (no #[style], #[range],
+    # #{format} or #(command) from a branch name).
+    head=$(printf '%s' "${head:-}" | LC_ALL=C tr -cd ' -~')
+    [ -n "$head" ] || return 0
+    if [ "${#head}" -gt "$STATUS_MAX_NAME" ]; then
+        head="$(printf '%s' "$head" | cut -c1-$((STATUS_MAX_NAME - 1)))~"
+    fi
+    head=$(printf '%s\n' "$head" | sed 's/#/##/g')
+    [ "${mark:-}" = "*" ] || mark=
+    text=$head$mark
+    case ${ahead:-} in '' | *[!0-9]*) ahead=0 ;; esac
+    case ${behind:-} in '' | *[!0-9]*) behind=0 ;; esac
+    [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ] || text="$text "
+    [ "$ahead" -eq 0 ] || text="${text}↑${ahead}"
+    [ "$behind" -eq 0 ] || text="${text}↓${behind}"
+    printf '%s\n' "$text"
+}
+
+status_refresh() {
+    cache=$1
+    status_lock "$cache.lock" || return 0
+    text=$(status_compute)
+    if [ "$?" -eq 124 ]; then
+        # Too slow this time: the last good text, marked stale.
+        text=$(sed -n '2p' "$cache" 2>/dev/null)
+        case $text in '' | *'?') ;; *) text="$text?" ;; esac
+    fi
+    cache_tmp=$cache.$$
+    if (umask 077 && printf '%s\n%s\n' "$(status_now)" "$text" >"$cache_tmp") 2>/dev/null; then
+        mv -f "$cache_tmp" "$cache"
+    else
+        rm -f "$cache_tmp"
+    fi
+    rm -f "$cache.lock"
+}
+
+cmd_status_line() {
+    [ "$#" -eq 0 ] || usage
+    # Only a private socket folder holds the cache; anything else: no status.
+    safe_sockdir 2>/dev/null || return 0
+    cache=$SOCKDIR/$KEY.status-line
+    stamp=
+    text=
+    if [ -f "$cache" ] && [ ! -L "$cache" ]; then
+        {
+            read -r stamp
+            IFS= read -r text
+        } <"$cache"
+    fi
+    case ${stamp:-} in '' | *[!0-9]*) stamp=0 ;; esac
+    [ -z "${text:-}" ] || printf '%s\n' "$text"
+    if [ "$(( $(status_now) - stamp ))" -ge "$STATUS_TTL" ]; then
+        (status_refresh "$cache") </dev/null >/dev/null 2>&1 &
+    fi
+    return 0
+}
+
 valid_receipt() {
     case $1 in *[!0123456789abcdef]*) return 1 ;; esac
     [ "${#1}" -eq 32 ]
@@ -786,6 +939,7 @@ case $VERB in
     busy) cmd_busy "$@" ;;
     view) cmd_view "$@" ;;
     check-receipt) cmd_check_receipt "$@" ;;
+    status-line) cmd_status_line "$@" ;;
     shell) cmd_shell ;;
     run) cmd_run "$@" ;;
     *) usage ;;
