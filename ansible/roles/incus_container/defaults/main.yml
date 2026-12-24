@@ -92,7 +92,7 @@ incus_container_domain: ""
 #
 # Example:
 #   incus_container_mounts:
-#     - source: "/home/{{ ansible_user_id }}/projects"
+#     - source: "/home/{{ ansible_facts['user_id'] }}/projects"
 #       target: "/home/remo/projects"
 #       device_name: "projects"
 #     - source: "/mnt/data/{{ incus_container_name }}"

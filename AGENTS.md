@@ -297,6 +297,11 @@ when: my_result.rc | default(1) == 0
 msg: "{{ my_result.stdout | default('N/A') }}"
 ```
 
+### Facts and apt sources (forward-compatible with later ansible-core)
+
+- Read facts only as `ansible_facts['os_family']`, never as a top-level fact variable: ansible-core 2.24 stops injecting those by default, and `ansible/ansible.cfg` already sets `inject_facts_as_vars = False`. Magic/connection variables (`ansible_host`, `ansible_user`, `ansible_become`, ...) are unaffected.
+- Add apt repositories with `ansible.builtin.deb822_repository` (needs `python3-debian` on the host), never `apt_repository` (removed in ansible-core 2.25); a role that used to write a one-line `.list` file deletes it first. `tests/unit/test_ansible_deprecations.py` enforces both.
+
 ### Ansible Pre-Commit Checklist
 
 Before committing Ansible code (the repo-wide checklist is under [Quality Gates](#quality-gates)):
@@ -436,7 +441,7 @@ download/rc-<version>/remo_cli-<version>-py3-none-any.whl"
 # Frontend (requires Node; see frontend/package.json)
 cd frontend && npm ci
 npm run build                     # tsc -b && vite build -> frontend/dist
-npm run lint                      # tsc --noEmit
+npm run lint                      # tsc --noEmit + ESLint (typescript-eslint, react-hooks; 0 warnings)
 npm run test                      # Vitest unit/component suite (jsdom, no backend)
 npm run test:geometry             # Playwright terminal-geometry suite (no backend; serves its own
                                   #   fixture. jsdom has no layout engine, so this is the only place

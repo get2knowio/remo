@@ -9,7 +9,7 @@
 - name: Verify sudo/root privileges are available
   ansible.builtin.assert:
     that:
-      - ansible_user_uid == 0 or ansible_become is defined
+      - ansible_facts['user_uid'] == 0 or ansible_become is defined
     fail_msg: |
 
       ERROR: Insufficient privileges to bootstrap Incus host.
@@ -31,7 +31,7 @@
         3. For localhost, run with sudo:
            sudo ansible-playbook -i inventory/hosts playbooks/incus_bootstrap.yml
 
-      Current user: {{ ansible_user_id }} (UID: {{ ansible_user_uid }})
+      Current user: {{ ansible_facts['user_id'] }} (UID: {{ ansible_facts['user_uid'] }})
       Become enabled: {{ ansible_become | default(false) }}
 
     success_msg: "Privilege check passed: Running with sufficient permissions"
@@ -124,9 +124,9 @@
 - name: Display detected operating system family
   ansible.builtin.debug:
     msg: |
-      Detected OS Family: {{ ansible_os_family }}
-      Distribution: {{ ansible_distribution }}
-      Distribution Version: {{ ansible_distribution_version }}
+      Detected OS Family: {{ ansible_facts['os_family'] }}
+      Distribution: {{ ansible_facts['distribution'] }}
+      Distribution Version: {{ ansible_facts['distribution_version'] }}
 
       This information will be used to determine the correct package manager
       and package names for installing Incus on this system.
@@ -136,7 +136,7 @@
 
 - name: Set OS family fact for easy reference
   ansible.builtin.set_fact:
-    detected_os_family: "{{ ansible_os_family }}"
+    detected_os_family: "{{ ansible_facts['os_family'] }}"
   tags:
     - preflight
     - validation
@@ -144,19 +144,19 @@
 - name: Verify OS family is supported
   ansible.builtin.assert:
     that:
-      - ansible_os_family in incus_supported_os_families
+      - ansible_facts['os_family'] in incus_supported_os_families
     fail_msg: |
 
       ERROR: Unsupported operating system detected.
 
-      Detected OS: {{ ansible_distribution }} {{ ansible_distribution_version }} (Family: {{ ansible_os_family }})
+      Detected OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }} (Family: {{ ansible_facts['os_family'] }})
       Supported OS families: {{ incus_supported_os_families | join(', ') }}
 
       This Incus bootstrap role currently supports OpenSUSE (Suse family) and Ubuntu/Debian (Debian family).
       Support for additional distributions (Fedora, etc.) is planned but not yet implemented.
 
       How you can help:
-        - If you would like to add support for {{ ansible_distribution }}, contributions are welcome!
+        - If you would like to add support for {{ ansible_facts['distribution'] }}, contributions are welcome!
         - Review the extension points documented in ansible/roles/incus_bootstrap/defaults/main.yml
         - Add distribution-specific package installation tasks to ansible/roles/incus_bootstrap/tasks/main.yml
         - Test the bootstrap on your distribution and submit a pull request
@@ -165,7 +165,7 @@
         - File an issue: {{ project_issues_url }}
         - Contribution guide: See README.md in the repository root
 
-    success_msg: "OS family '{{ ansible_os_family }}' is supported"
+    success_msg: "OS family '{{ ansible_facts['os_family'] }}' is supported"
   tags:
     - preflight
     - validation
@@ -219,7 +219,7 @@
       - incus-tools
       - iptables
     state: present
-  when: ansible_os_family == 'Suse'
+  when: ansible_facts['os_family'] == 'Suse'
   tags:
     - packages
     - incus_install
@@ -229,7 +229,7 @@
     name: gpg
     state: present
     update_cache: true
-  when: ansible_os_family == 'Debian'
+  when: ansible_facts['os_family'] == 'Debian'
   tags:
     - packages
     - incus_install
@@ -239,7 +239,7 @@
     path: /etc/apt/keyrings
     state: directory
     mode: "0755"
-  when: ansible_os_family == 'Debian'
+  when: ansible_facts['os_family'] == 'Debian'
   tags:
     - packages
     - incus_install
@@ -249,7 +249,7 @@
     url: https://pkgs.zabbly.com/key.asc
     dest: /etc/apt/keyrings/zabbly.asc
     mode: "0644"
-  when: ansible_os_family == 'Debian'
+  when: ansible_facts['os_family'] == 'Debian'
   register: incus_zabbly_gpg_key
   until: incus_zabbly_gpg_key is succeeded
   retries: 3
@@ -258,12 +258,42 @@
     - packages
     - incus_install
 
-- name: Add Zabbly Incus apt repository (Debian/Ubuntu)
-  ansible.builtin.apt_repository:
-    repo: "deb [signed-by=/etc/apt/keyrings/zabbly.asc] https://pkgs.zabbly.com/incus/stable {{ ansible_distribution_release }} main"
-    filename: zabbly-incus-stable
+# ansible.builtin.deb822_repository imports python3-debian on the host and
+# does not install it itself.
+- name: Ensure python3-debian is available for deb822_repository (Debian/Ubuntu)
+  ansible.builtin.apt:
+    name: python3-debian
     state: present
-  when: ansible_os_family == 'Debian'
+  when: ansible_facts['os_family'] == 'Debian'
+  tags:
+    - packages
+    - incus_install
+
+# Earlier remo versions wrote this repository as the one-line source
+# zabbly-incus-stable.list with apt_repository (removed in ansible-core 2.25).
+# Drop it before the deb822 file lands so apt never reads the repository
+# twice; a no-op on every later run.
+- name: Remove the legacy one-line Zabbly Incus source (Debian/Ubuntu)
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/zabbly-incus-stable.list
+    state: absent
+  when: ansible_facts['os_family'] == 'Debian'
+  tags:
+    - packages
+    - incus_install
+
+# Writes /etc/apt/sources.list.d/zabbly-incus-stable.sources, the layout
+# Zabbly's own instructions use; the downloaded key above is named as-is.
+- name: Add Zabbly Incus apt repository (Debian/Ubuntu)
+  ansible.builtin.deb822_repository:
+    name: zabbly-incus-stable
+    types: [deb]
+    uris: https://pkgs.zabbly.com/incus/stable
+    suites: ["{{ ansible_facts['distribution_release'] }}"]
+    components: [main]
+    signed_by: /etc/apt/keyrings/zabbly.asc
+    state: present
+  when: ansible_facts['os_family'] == 'Debian'
   tags:
     - packages
     - incus_install
@@ -274,7 +304,7 @@
       - incus
     state: present
     update_cache: true
-  when: ansible_os_family == 'Debian'
+  when: ansible_facts['os_family'] == 'Debian'
   tags:
     - packages
     - incus_install
@@ -314,11 +344,11 @@
            journalctl -u {{ incus_system_socket_unit }} -n 50
 
         2. Verify Incus packages are installed correctly:
-           {% if ansible_os_family == 'Suse' %}
+           {% if ansible_facts['os_family'] == 'Suse' %}
            zypper search -i incus
-           {% elif ansible_os_family == 'Debian' %}
+           {% elif ansible_facts['os_family'] == 'Debian' %}
            dpkg -l | grep incus
-           {% elif ansible_os_family == 'RedHat' %}
+           {% elif ansible_facts['os_family'] == 'RedHat' %}
            rpm -qa | grep incus
            {% else %}
            # Check installed packages using your distribution's package manager

@@ -211,7 +211,6 @@ export class XtermRenderer implements RendererAdapter {
       this.webglAddon = addon;
     } catch (error) {
       this.webglAddon = null;
-      // eslint-disable-next-line no-console
       console.warn("[remo] WebGL terminal renderer unavailable; using DOM/canvas.", error);
     }
   }

@@ -31,6 +31,7 @@ describe("checked-in OpenAPI artifact", () => {
           `to exist, but it could not be read: ${err instanceof Error ? err.message : err}. ` +
           "Generate it with `uv run python scripts/export_openapi.py` from the repo root. " +
           "See docs/maintaining-generated-types.md.",
+        { cause: err },
       );
     }
     expect(raw.length).toBeGreaterThan(0);
@@ -48,6 +49,7 @@ describe("checked-in OpenAPI artifact", () => {
           `${err instanceof Error ? err.message : err}. Regenerate it with ` +
           "`uv run python scripts/export_openapi.py` from the repo root. " +
           "See docs/maintaining-generated-types.md.",
+        { cause: err },
       );
     }
 

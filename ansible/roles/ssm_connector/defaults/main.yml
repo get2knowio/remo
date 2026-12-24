@@ -15,7 +15,7 @@ ssm_region: "" # required
 
 ssm_agent_deb_url: >-
   https://amazon-ssm-{{ ssm_region }}.s3.{{ ssm_region }}.amazonaws.com/latest/debian_{{
-  'arm64' if (ansible_architecture | default('') in ['aarch64', 'arm64']) else 'amd64' }}/amazon-ssm-agent.deb
+  'arm64' if (ansible_facts['architecture'] | default('') in ['aarch64', 'arm64']) else 'amd64' }}/amazon-ssm-agent.deb
 
 connector_exposures: [] # E2 shape: [{host, projects: [...]}]
 connector_registry_json: "" # E5 content (a whole registry.json document, pre-rendered)

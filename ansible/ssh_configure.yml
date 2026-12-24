@@ -160,10 +160,10 @@
     - name: Fail on a non-apt host before any role starts changing it
       ansible.builtin.assert:
         that:
-          - ansible_os_family | default('') == 'Debian'
+          - ansible_facts['os_family'] | default('') == 'Debian'
         fail_msg: >-
-          {{ ansible_host }} runs {{ ansible_distribution | default('an unknown
-          distribution') }} {{ ansible_distribution_version | default('') }};
+          {{ ansible_host }} runs {{ ansible_facts['distribution'] | default('an unknown
+          distribution') }} {{ ansible_facts['distribution_version'] | default('') }};
           every remo role is apt-based (Ubuntu and Debian are supported).
           Nothing was changed.
         quiet: true

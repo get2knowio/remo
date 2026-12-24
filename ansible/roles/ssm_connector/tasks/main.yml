@@ -18,7 +18,7 @@
 - name: Assert Debian family and required connector inputs
   ansible.builtin.assert:
     that:
-      - ansible_os_family | default('') == 'Debian'
+      - ansible_facts['os_family'] | default('') == 'Debian'
       - ssm_activation_id is defined and (ssm_activation_id | string | length) > 0
       - ssm_region is defined and (ssm_region | string | length) > 0
       - (remo_required_host_key_policy | default('') | length) > 0
@@ -209,7 +209,7 @@
   ansible.builtin.set_fact:
     ssm_enrolled_at: >-
       {{ ((ssm_existing_state_slurp.content | default('e30=') | b64decode | from_json).enrolled_at)
-         | default(ansible_date_time.iso8601 | default(''), true) }}
+         | default((ansible_facts['date_time'] | default({})).iso8601 | default(''), true) }}
 
 - name: Write the connector's state record (connector.json)
   ansible.builtin.copy:
