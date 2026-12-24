@@ -17,7 +17,14 @@ import time
 
 import pytest
 
-from remo_cli.core.remo_host_client import ProjectEntry, SshTransportError
+from remo_cli.core.remo_host_client import (
+    IncompatibleProtocolError,
+    MalformedResponseError,
+    PayloadTooLargeError,
+    ProjectEntry,
+    RemoHostCommandError,
+    SshTransportError,
+)
 from remo_cli.models.capability import RemoteCapability
 from remo_cli.models.discovery import InstanceStatus, TypedError
 from remo_cli.models.session_target import DevcontainerRunning, ZellijState
@@ -934,3 +941,104 @@ async def test_timeout_error_message_names_the_total_budget(tmp_config_dir, monk
     assert snap.status is InstanceStatus.TIMEOUT
     total_budget = 2 * 3.0 + 5.0
     assert f"{total_budget:.0f}s" in snap.error.message
+
+
+# ---------------------------------------------------------------------------
+# #203: one source of truth for "retryable" (retention set vs. TypedError flag)
+# ---------------------------------------------------------------------------
+
+_TIMEOUT_BRANCH = object()
+
+#: Every failure branch `_discover_one` classifies, with the status it must
+#: produce. A new branch (or a new `InstanceStatus`) needs a row here — the
+#: coverage test below fails until it has one.
+_FAILURE_BRANCHES = [
+    pytest.param(_TIMEOUT_BRANCH, InstanceStatus.TIMEOUT, id="outer-wait-for-timeout"),
+    pytest.param(
+        lambda: IncompatibleProtocolError(99), InstanceStatus.INCOMPATIBLE_PROTOCOL, id="protocol"
+    ),
+    pytest.param(lambda: MalformedResponseError("bad"), InstanceStatus.MALFORMED, id="malformed"),
+    pytest.param(lambda: PayloadTooLargeError(10, 5), InstanceStatus.MALFORMED, id="too-large"),
+    pytest.param(
+        lambda: RemoHostCommandError(127, "remo-host: command not found", verb="capabilities"),
+        InstanceStatus.NO_REMO_HOST,
+        id="no-remo-host",
+    ),
+    pytest.param(
+        lambda: RemoHostCommandError(1, "boom", verb="capabilities"),
+        InstanceStatus.MALFORMED,
+        id="remo-host-error",
+    ),
+    pytest.param(
+        lambda: SshTransportError("Connection timed out", returncode=255),
+        InstanceStatus.TIMEOUT,
+        id="ssh-timeout",
+    ),
+    pytest.param(
+        lambda: SshTransportError("Permission denied (publickey)", returncode=255),
+        InstanceStatus.AUTH_FAILED,
+        id="ssh-auth",
+    ),
+    pytest.param(
+        lambda: SshTransportError("Connection refused", returncode=255),
+        InstanceStatus.UNREACHABLE,
+        id="ssh-unreachable",
+    ),
+    pytest.param(lambda: RuntimeError("surprise"), InstanceStatus.UNREACHABLE, id="unexpected"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("raise_exc", "expected_status"), _FAILURE_BRANCHES)
+async def test_every_failure_branch_flags_retryable_exactly_when_retention_would(
+    tmp_config_dir, monkeypatch, raise_exc, expected_status
+):
+    """The console's `error.retryable` and the retention trigger must agree
+    for every classification site (#203): a status retention treats as
+    deterministic must not be advertised as retryable, and vice versa."""
+    _write_registry(tmp_config_dir, [("incus", "host0")])
+    monkeypatch.setattr(discovery_module, "list_sessions", lambda *a, **k: _entries("proj1"))
+    if raise_exc is _TIMEOUT_BRANCH:
+        monkeypatch.setattr(discovery_module, "get_capabilities", lambda *a, **k: _capability())
+        monkeypatch.setattr(discovery_module, "asyncio", _FakeAsyncioWaitForTimesOut())
+    else:
+
+        def _fail(ssh_argv_prefix, *, timeout=None, **kwargs):
+            raise raise_exc()
+
+        monkeypatch.setattr(discovery_module, "get_capabilities", _fail)
+
+    service = DiscoveryService(WebSettings(discovery_timeout_s=5.0))
+    await service.refresh()
+
+    snap = service.get_snapshot()[0]
+    assert snap.status is expected_status
+    assert snap.error is not None
+    assert snap.error.retryable is (snap.status in discovery_module._RETRYABLE_STATUSES)
+
+
+def test_failure_branch_table_covers_every_failure_status():
+    covered = {p.values[1] for p in _FAILURE_BRANCHES}
+    failure_statuses = {s for s in InstanceStatus if s is not InstanceStatus.OK}
+    assert covered == failure_statuses
+
+
+def test_retryable_set_matches_spec_024():
+    """Spec 024 FR-005: retryable is exactly {timeout, unreachable}."""
+    assert discovery_module._RETRYABLE_STATUSES == frozenset(
+        {InstanceStatus.TIMEOUT, InstanceStatus.UNREACHABLE}
+    )
+
+
+def test_no_classification_site_spells_its_own_retryable_flag():
+    """Structural guard (#203): `retryable` is derived in one place.
+
+    A literal `retryable=True/False` at a classification site is exactly the
+    second source of truth that could drift from `_RETRYABLE_STATUSES`.
+    """
+    import inspect
+    import re
+
+    source = inspect.getsource(discovery_module)
+    assert not re.search(r"retryable\s*=\s*(True|False)", source)
+    assert source.count("TypedError(") == 1

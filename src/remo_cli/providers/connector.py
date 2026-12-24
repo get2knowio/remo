@@ -30,6 +30,7 @@ from remo_cli.core.ansible_runner import run_playbook
 from remo_cli.core.connector import (
     DOCUMENT_NAME,
     DOCUMENT_VERSION,
+    FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT,
     LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT,
     LAUNCHER_PATH,
     RUN_AS_USER_DEFAULT,
@@ -409,7 +410,9 @@ def _default_pin() -> str:
     raise PreconditionError(
         f"This remo ({version}) is not an installed release (a source checkout, or an "
         "install whose release cannot be determined), so there is no release to pin. "
-        f"Choose one: --remo-version X.Y.Z (a GitHub release) or --remo-source {_SOURCE_PIN_EXAMPLE}"
+        "Choose one: --remo-version X.Y.Z (a GitHub release that carries the connector: "
+        f"{FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT} or newer) or "
+        f"--remo-source {_SOURCE_PIN_EXAMPLE}"
     )
 
 
@@ -422,8 +425,8 @@ def _resolve_release(version: str) -> ReleaseWheel:
         raise PreconditionError(
             f"Remo {version} predates the connector's verified install contract (releases "
             f"up to {LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT} lack 'remo connector "
-            "host-key-policy'). Use a newer GitHub release with --remo-version, or "
-            f"--remo-source {_SOURCE_PIN_EXAMPLE}"
+            "host-key-policy'). Use a newer GitHub release, e.g. --remo-version "
+            f"{FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT}, or --remo-source {_SOURCE_PIN_EXAMPLE}"
         )
     try:
         return get_release_cli_wheel(version)

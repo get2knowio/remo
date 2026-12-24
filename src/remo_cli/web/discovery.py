@@ -148,6 +148,19 @@ def _discover_one_sync(
     return capability, entries
 
 
+#: Exactly the failure statuses eligible for retention (spec FR-001/FR-005,
+#: Assumptions: "new statuses added later default to non-retryable unless
+#: classified otherwise").
+#:
+#: This is the ONE source of truth for "retryable" in discovery (#203): the
+#: retention merge keys off it, and every probe failure's
+#: `TypedError.retryable` is derived from it by `_failure_snapshot` rather
+#: than spelled at each classification site, so the console's error payload
+#: can never tell the user a failure is retryable while retention treats it
+#: as deterministic (or the reverse).
+_RETRYABLE_STATUSES = frozenset({InstanceStatus.TIMEOUT, InstanceStatus.UNREACHABLE})
+
+
 def _snapshot(
     instance_id: str,
     host: KnownHost,
@@ -173,14 +186,36 @@ def _snapshot(
     )
 
 
+def _failure_snapshot(
+    instance_id: str,
+    host: KnownHost,
+    status: InstanceStatus,
+    *,
+    code: str,
+    message: str,
+    remediation: str,
+) -> DiscoverySnapshot:
+    """Build a failed probe's snapshot; `retryable` follows `_RETRYABLE_STATUSES`.
+
+    Every classification site goes through here, so the flag the console
+    shows and the set retention keys off cannot drift apart (#203).
+    """
+    return _snapshot(
+        instance_id,
+        host,
+        status,
+        error=TypedError(
+            code=code,
+            message=message,
+            retryable=status in _RETRYABLE_STATUSES,
+            remediation=remediation,
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Discovery resilience (024): retention merge (research.md D1-D4, data-model.md)
 # ---------------------------------------------------------------------------
-
-#: Exactly the failure statuses eligible for retention (spec FR-001/FR-005,
-#: Assumptions: "new statuses added later default to non-retryable unless
-#: classified otherwise").
-_RETRYABLE_STATUSES = frozenset({InstanceStatus.TIMEOUT, InstanceStatus.UNREACHABLE})
 
 
 def _merge_snapshot(
@@ -301,14 +336,16 @@ def _looks_like_missing_remo_host(exc: RemoHostCommandError) -> bool:
     return "command not found" in stderr_lower or "no such file or directory" in stderr_lower
 
 
-def _classify_ssh_transport(exc: SshTransportError) -> tuple[InstanceStatus, str, bool, str]:
-    """Map an `SshTransportError` to `(status, error_code, retryable, remediation)`."""
+def _classify_ssh_transport(exc: SshTransportError) -> tuple[InstanceStatus, str, str]:
+    """Map an `SshTransportError` to `(status, error_code, remediation)`.
+
+    No `retryable` here: it follows from the status (`_failure_snapshot`).
+    """
     message = str(exc).lower()
     if "timed out" in message or "timeout" in message:
         return (
             InstanceStatus.TIMEOUT,
             "timeout",
-            True,
             "Check instance is reachable and not overloaded; retry.",
         )
     auth_markers = (
@@ -321,7 +358,6 @@ def _classify_ssh_transport(exc: SshTransportError) -> tuple[InstanceStatus, str
         return (
             InstanceStatus.AUTH_FAILED,
             "auth_failed",
-            False,
             # Name the command, not the symptom (#122): in practice this is the
             # service's key having gone missing from the instance's
             # authorized_keys, and re-pushing is the fix. "Check your
@@ -332,7 +368,6 @@ def _classify_ssh_transport(exc: SshTransportError) -> tuple[InstanceStatus, str
     return (
         InstanceStatus.UNREACHABLE,
         "unreachable",
-        True,
         "Check instance is running / reachable.",
     )
 
@@ -363,97 +398,74 @@ async def _discover_one(
                 timeout=total_budget_s,
             )
         except TimeoutError:
-            return _snapshot(
+            return _failure_snapshot(
                 instance_id,
                 host,
                 InstanceStatus.TIMEOUT,
-                error=TypedError(
-                    code="timeout",
-                    message=f"Discovery timed out after {total_budget_s:.0f}s",
-                    retryable=True,
-                    remediation="Check instance is reachable and not overloaded; retry.",
-                ),
+                code="timeout",
+                message=f"Discovery timed out after {total_budget_s:.0f}s",
+                remediation="Check instance is reachable and not overloaded; retry.",
             )
         except IncompatibleProtocolError as exc:
-            return _snapshot(
+            return _failure_snapshot(
                 instance_id,
                 host,
                 InstanceStatus.INCOMPATIBLE_PROTOCOL,
-                error=TypedError(
-                    code="incompatible_protocol",
-                    message=str(exc),
-                    retryable=False,
-                    remediation="Update this instance's Remo host tools (re-run configure).",
-                ),
+                code="incompatible_protocol",
+                message=str(exc),
+                remediation="Update this instance's Remo host tools (re-run configure).",
             )
         except (MalformedResponseError, PayloadTooLargeError) as exc:
-            return _snapshot(
+            return _failure_snapshot(
                 instance_id,
                 host,
                 InstanceStatus.MALFORMED,
-                error=TypedError(
-                    code="malformed",
-                    message=str(exc),
-                    retryable=False,
-                    remediation=(
-                        "remo-host on this instance returned an unexpected response. "
-                        + configure_remediation(host)
-                    ),
+                code="malformed",
+                message=str(exc),
+                remediation=(
+                    "remo-host on this instance returned an unexpected response. "
+                    + configure_remediation(host)
                 ),
             )
         except RemoHostCommandError as exc:
             if _looks_like_missing_remo_host(exc):
-                return _snapshot(
+                return _failure_snapshot(
                     instance_id,
                     host,
                     InstanceStatus.NO_REMO_HOST,
-                    error=TypedError(
-                        code="no_remo_host",
-                        message="remo-host not installed",
-                        retryable=False,
-                        # Name the actual command. This used to say "re-run
-                        # configure", which for a `remo add` host pointed at
-                        # something that did not exist until `remo configure`.
-                        remediation=configure_remediation(host),
-                    ),
+                    code="no_remo_host",
+                    message="remo-host not installed",
+                    # Name the actual command. This used to say "re-run
+                    # configure", which for a `remo add` host pointed at
+                    # something that did not exist until `remo configure`.
+                    remediation=configure_remediation(host),
                 )
-            return _snapshot(
+            return _failure_snapshot(
                 instance_id,
                 host,
                 InstanceStatus.MALFORMED,
-                error=TypedError(
-                    code="malformed",
-                    message=str(exc),
-                    retryable=False,
-                    remediation=(
-                        "remo-host on this instance returned an unexpected error. "
-                        "Update this instance's Remo host tools (re-run configure)."
-                    ),
+                code="malformed",
+                message=str(exc),
+                remediation=(
+                    "remo-host on this instance returned an unexpected error. "
+                    "Update this instance's Remo host tools (re-run configure)."
                 ),
             )
         except SshTransportError as exc:
-            status, code, retryable, remediation = _classify_ssh_transport(exc)
-            return _snapshot(
-                instance_id,
-                host,
-                status,
-                error=TypedError(
-                    code=code, message=str(exc), retryable=retryable, remediation=remediation
-                ),
+            status, code, remediation = _classify_ssh_transport(exc)
+            return _failure_snapshot(
+                instance_id, host, status, code=code, message=str(exc), remediation=remediation
             )
         except Exception as exc:  # noqa: BLE001 - host-failure isolation (FR-006):
             # any unanticipated failure for this host must not take down the
             # rest of the discovery batch.
-            return _snapshot(
+            return _failure_snapshot(
                 instance_id,
                 host,
                 InstanceStatus.UNREACHABLE,
-                error=TypedError(
-                    code="unreachable",
-                    message=str(exc),
-                    retryable=True,
-                    remediation="Check instance is running / reachable.",
-                ),
+                code="unreachable",
+                message=str(exc),
+                remediation="Check instance is running / reachable.",
             )
 
         targets = [
