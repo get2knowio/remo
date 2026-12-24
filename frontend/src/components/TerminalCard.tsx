@@ -286,6 +286,7 @@ export function TerminalCard({
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Latest focus-dwell setting, read inside the timer without re-creating the handler.
   const dwellMsRef = useRef(settings.focusDwellMs);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref read inside the dwell timer (see above); written during render on purpose.
   dwellMsRef.current = settings.focusDwellMs;
 
   const [connectionState, setConnectionState] =
@@ -338,6 +339,7 @@ export function TerminalCard({
   // Created lazily at first render so the font effect below — which is declared
   // earlier and therefore runs first — can call scheduleFit on a live loop.
   if (fitLoopRef.current === null) {
+    // eslint-disable-next-line react-hooks/refs -- the callbacks read refs only when the loop runs them (after mount), never during this render; lazy one-time init, see above.
     fitLoopRef.current = createFitLoop({
       // Null until the connection exists: fitting before then would compute a
       // grid with nowhere to send it, and the observer fires again once the
@@ -538,6 +540,7 @@ export function TerminalCard({
   // card, which clips its overflow.
   useLayoutEffect(() => {
     if (!themeMenuOpen) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clears the measured position when the menu closes, in the same layout pass that measures it when it opens.
       setThemeMenuPos(null);
       return undefined;
     }
@@ -588,6 +591,7 @@ export function TerminalCard({
     };
   }, [themeMenuOpen]);
 
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- a React Compiler diagnostic (it would skip this callback because it reads a ref); this app does not run the compiler, and useCallback here works as written.
   const handleReconnect = useCallback(() => {
     setError(null);
     void connectionRef.current?.reconnect();
@@ -606,6 +610,7 @@ export function TerminalCard({
     onFocusRequest?.();
   }, [onFocusRequest]);
 
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- a React Compiler diagnostic (it would skip this callback because it reads a ref); this app does not run the compiler, and useCallback here works as written.
   const handleCopy = useCallback(() => {
     void adapterRef.current?.copySelection().then((ok) => {
       if (ok) {

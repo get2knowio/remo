@@ -60,6 +60,7 @@ export function JobProgressPanel({
   const logRef = useRef<HTMLPreElement | null>(null);
   const finishedRef = useRef(false);
   const onFinishedRef = useRef(onFinished);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref: written during render on purpose so the poll loop calls the current onFinished without restarting; this app does not run React Compiler.
   onFinishedRef.current = onFinished;
 
   useEffect(() => {

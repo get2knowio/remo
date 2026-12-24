@@ -57,7 +57,7 @@ const ALT_SCREEN_DISABLE = "\u001b[?1049l";
 const BOX_DRAWING = /[─-╿]/;
 
 test.describe("Terminal compatibility: Zellij and full-screen TUIs", () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async () => {
     requireBackendFixture(test);
   });
 
