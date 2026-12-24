@@ -59,6 +59,13 @@ class UnknownHostError(PreconditionError):
     """No registered host matches the name given; the message lists the ones that do."""
 
 
+class LocalRsyncError(PreconditionError):
+    """``remo cp``: this machine's rsync is missing or cannot be used safely.
+
+    Raised before any host is contacted; the message names the remedy.
+    """
+
+
 class MoveInterruptedError(OperationFailedError):
     """A project move stopped part-way (spec 041).
 

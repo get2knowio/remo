@@ -6,7 +6,17 @@ import pytest
 from click.testing import CliRunner
 
 from remo_cli.cli.cp import cp, parse_remote_spec
+from remo_cli.core.errors import LocalRsyncError
+from remo_cli.core.known_hosts import save_known_host
+from remo_cli.core.rsync import LocalRsync
 from remo_cli.models.host import KnownHost
+
+
+@pytest.fixture(autouse=True)
+def modern_local_rsync(mocker):
+    """The command checks this machine's rsync before anything else; answer
+    that check here (it has its own tests in core/test_rsync_local.py)."""
+    return mocker.patch("remo_cli.cli.cp.local_rsync", return_value=LocalRsync((3, 2, 8)))
 
 
 # ===========================================================================
@@ -127,6 +137,77 @@ def _make_host(**overrides) -> KnownHost:
     }
     defaults.update(overrides)
     return KnownHost(**defaults)
+
+
+class TestParseRemoteSpecFullName:
+    """A registered host's full ``node/name`` is remote; any other path with
+    ``/`` and ``:`` stays local (#405)."""
+
+    @pytest.fixture
+    def proxmox_host(self, tmp_config_dir):
+        host = KnownHost(type="proxmox", name="node/dev", host="node", user="remo")
+        save_known_host(host)
+        return host
+
+    def test_registered_full_name_is_remote(self, proxmox_host):
+        assert parse_remote_spec("node/dev:/tmp/") == ("remote", "node/dev", "/tmp/")
+
+    def test_short_name_unchanged(self, proxmox_host):
+        assert parse_remote_spec("dev:/tmp/") == ("remote", "dev", "/tmp/")
+
+    def test_local_path_with_slash_and_colon_stays_local(self, proxmox_host):
+        assert parse_remote_spec("dir/file:1") == ("local", "", "dir/file:1")
+
+    def test_unregistered_full_name_stays_local(self, tmp_config_dir):
+        assert parse_remote_spec("node/dev:/tmp/") == ("local", "", "node/dev:/tmp/")
+
+    def test_only_the_full_name_counts_not_its_short_part(self, proxmox_host):
+        """``other/dev`` would resolve by its short part ``dev``; it is not
+        a registered full name, so it is a local path."""
+        assert parse_remote_spec("other/dev:x") == ("local", "", "other/dev:x")
+
+    def test_upload_and_download_with_the_full_name(self, proxmox_host, mocker, tmp_path):
+        src = tmp_path / "a.txt"
+        src.write_text("x")
+        mocker.patch("remo_cli.cli.cp.build_ssh_opts", return_value=([], "remo@node"))
+        transfer = mocker.patch("remo_cli.cli.cp.transfer", return_value=0)
+
+        up = CliRunner().invoke(cp, [str(src), "node/dev:/tmp/"])
+        assert up.exit_code == 0, up.output
+        assert transfer.call_args.kwargs["dest"] == "remo@node:/tmp/"
+        assert transfer.call_args.kwargs["host_label"] == "node/dev"
+
+        down = CliRunner().invoke(cp, ["node/dev:/tmp/a.txt", str(tmp_path)])
+        assert down.exit_code == 0, down.output
+        assert transfer.call_args.kwargs["sources"] == ["remo@node:/tmp/a.txt"]
+
+    def test_local_path_with_slash_and_colon_is_not_a_remote_side(self, proxmox_host, mocker):
+        transfer = mocker.patch("remo_cli.cli.cp.transfer", return_value=0)
+        result = CliRunner().invoke(cp, ["dir/file:1", "out/"])
+        assert result.exit_code == 1
+        assert "No remote side specified." in result.output
+        transfer.assert_not_called()
+
+
+class TestCpLocalRsyncCheck:
+    """An rsync that cannot be used safely is refused before any host is
+    resolved or contacted (#404)."""
+
+    def test_refused_before_the_host_is_resolved(self, mocker, tmp_path, modern_local_rsync):
+        modern_local_rsync.side_effect = LocalRsyncError("remo cp needs GNU rsync: brew install rsync")
+        src = tmp_path / "a.txt"
+        src.write_text("x")
+        resolve = mocker.patch("remo_cli.cli.cp.resolve_remo_host")
+        ssh = mocker.patch("remo_cli.cli.cp.build_ssh_opts")
+        transfer = mocker.patch("remo_cli.cli.cp.transfer")
+
+        result = CliRunner().invoke(cp, [str(src), ":/tmp/"])
+
+        assert result.exit_code == 1
+        assert "brew install rsync" in result.output
+        resolve.assert_not_called()
+        ssh.assert_not_called()
+        transfer.assert_not_called()
 
 
 class TestCpValidation:
