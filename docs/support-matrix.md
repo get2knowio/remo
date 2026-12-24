@@ -28,7 +28,7 @@ The machine you type `remo` on.
 |---|---|---|---|
 | Linux x86-64 | **Supported** | `lane:ci#test`, `lane:ci#tier2-install`, `lane:ci#wheel-install`; [release baseline](../specs/034-release-readiness-baseline/baseline.md) | Installed with `install.sh` (uv or pipx). |
 | Linux arm64 | **Unverified** | NOT RUN — #363 | Pure-Python wheels; no arm64 workstation run recorded. |
-| macOS (Apple silicon) | **Supported** | `lane:ci#tier2-install`, `lane:ci#host-scripts-macos` | Install, upgrade and rollback of the real wheels run on `macos-latest`; the full test suite runs on Linux only. Gaps: `remo shell -L` and `remo cp` with macOS's own `rsync` (#332). |
+| macOS (Apple silicon) | **Supported** | `lane:ci#tier2-install`, `lane:ci#host-scripts-macos` | Install, upgrade and rollback of the real wheels run on `macos-latest`; the full test suite runs on Linux only. Gaps: `remo shell -L` and `remo cp` are not run on macOS in CI (#332); `remo cp` refuses macOS's own `openrsync` and needs `brew install rsync`. |
 | Windows (WSL2) | **Unverified** | NOT RUN — #342; [README](../README.md#windows) | The documented route on Windows: install inside the Linux distribution. Keys must live on the Linux filesystem. |
 | Windows (native) | **Unsupported** | [platform gate test](../tests/unit/cli/test_platform_gate.py); [install notes](install.md#notes) | The first `remo` command exits with a pointer to WSL2; the installer refuses Git Bash, MSYS2 and Cygwin. |
 

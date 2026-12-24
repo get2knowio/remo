@@ -7,12 +7,22 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from remo_cli.core.rsync import transfer
+from remo_cli.core.rsync import LocalRsync, transfer
 
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def modern_local_rsync(mocker):
+    """These tests mock subprocess.run for the transfer itself, so the local
+    rsync check is answered here: a GNU rsync that protects host paths by
+    default (the check has its own tests in test_rsync_local.py)."""
+    return mocker.patch(
+        "remo_cli.core.rsync.local_rsync", return_value=LocalRsync((3, 2, 8))
+    )
 
 
 @pytest.fixture

@@ -6,7 +6,16 @@ import pytest
 from click.testing import CliRunner
 
 from remo_cli.cli.cp import cp, parse_remote_spec
+from remo_cli.core.errors import LocalRsyncError
+from remo_cli.core.rsync import LocalRsync
 from remo_cli.models.host import KnownHost
+
+
+@pytest.fixture(autouse=True)
+def modern_local_rsync(mocker):
+    """The command checks this machine's rsync before anything else; answer
+    that check here (it has its own tests in core/test_rsync_local.py)."""
+    return mocker.patch("remo_cli.cli.cp.local_rsync", return_value=LocalRsync((3, 2, 8)))
 
 
 # ===========================================================================
@@ -127,6 +136,27 @@ def _make_host(**overrides) -> KnownHost:
     }
     defaults.update(overrides)
     return KnownHost(**defaults)
+
+
+class TestCpLocalRsyncCheck:
+    """An rsync that cannot be used safely is refused before any host is
+    resolved or contacted (#404)."""
+
+    def test_refused_before_the_host_is_resolved(self, mocker, tmp_path, modern_local_rsync):
+        modern_local_rsync.side_effect = LocalRsyncError("remo cp needs GNU rsync: brew install rsync")
+        src = tmp_path / "a.txt"
+        src.write_text("x")
+        resolve = mocker.patch("remo_cli.cli.cp.resolve_remo_host")
+        ssh = mocker.patch("remo_cli.cli.cp.build_ssh_opts")
+        transfer = mocker.patch("remo_cli.cli.cp.transfer")
+
+        result = CliRunner().invoke(cp, [str(src), ":/tmp/"])
+
+        assert result.exit_code == 1
+        assert "brew install rsync" in result.output
+        resolve.assert_not_called()
+        ssh.assert_not_called()
+        transfer.assert_not_called()
 
 
 class TestCpValidation:

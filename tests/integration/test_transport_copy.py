@@ -17,7 +17,8 @@ import pytest
 from click.testing import CliRunner
 
 from remo_cli.cli.cp import cp
-from remo_cli.core.rsync import transfer
+from remo_cli.core import rsync as rsync_module
+from remo_cli.core.rsync import classify_rsync_version, transfer
 from remo_cli.core.ssh import build_ssh_opts
 from tests.integration.sshd_fixture import (
     SshdServer,
@@ -44,16 +45,24 @@ def _opts(server: SshdServer) -> tuple[list[str], str]:
 def _download(server, sources, dest, *, recursive=False, label="fixture"):
     opts, target = _opts(server)
     return transfer(
-        opts, target, [f"{target}:{s}" for s in sources], str(dest),
-        recursive=recursive, host_label=label,
+        opts,
+        target,
+        [f"{target}:{s}" for s in sources],
+        str(dest),
+        recursive=recursive,
+        host_label=label,
     )
 
 
 def _upload(server, sources, dest, *, recursive=False, label="fixture"):
     opts, target = _opts(server)
     return transfer(
-        opts, target, [str(s) for s in sources], f"{target}:{dest}",
-        recursive=recursive, host_label=label,
+        opts,
+        target,
+        [str(s) for s in sources],
+        f"{target}:{dest}",
+        recursive=recursive,
+        host_label=label,
     )
 
 
@@ -140,9 +149,7 @@ class TestDirectories:
         assert (remote / "flat" / "index.html").exists()
         assert not (remote / "flat" / "site").exists()
 
-    def test_download_of_a_directory_without_r_is_refused_by_name(
-        self, sshd_env, sides, capsys
-    ):
+    def test_download_of_a_directory_without_r_is_refused_by_name(self, sshd_env, sides, capsys):
         """POSIX cp: the file named alongside is copied, the directory is
         refused by name, nothing inside it arrives, exit non-zero.
         Regression: the pre-037 `rsync -az` copied the whole tree, rc 0."""
@@ -201,10 +208,12 @@ class TestQuoting:
         old_e = "ssh" + "".join(f' "{o}"' for o in opts)
         old = subprocess.run(
             ["rsync", "-az", "-e", old_e, f"{target}:{remote / 'f'}", str(local / "g")],
-            capture_output=True, text=True, timeout=60, check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
         assert old.returncode != 0
-
 
     def test_paths_that_start_with_a_dash_are_paths(self, sshd_env, sides, mocker, monkeypatch):
         """A local name like ``--rsh=CMD`` (what ``remo cp -- * :dir/`` picks
@@ -239,6 +248,134 @@ class TestQuoting:
         (remote / "sub").mkdir()
         assert _upload(sshd_env, [local / odd], f"{remote}/sub/") == 0
         assert (remote / "sub" / odd).read_text() == "odd\n"
+
+
+def _workstation_rsync(bin_dir: Path, version_line: str, *, old_args: bool) -> None:
+    """An ``rsync`` first on this side's PATH that reports *version_line* and
+    otherwise runs the real rsync — with ``--old-args`` when asked, which is
+    how GNU rsync before 3.2.4 handed host paths to the far side. A call that
+    already carries ``--protect-args`` runs as is (modern rsync refuses the
+    two together, and that option keeps paths away from the far shell)."""
+    real = shutil.which("rsync")
+    assert real is not None
+    real_protects = (
+        classify_rsync_version(
+            subprocess.run([real, "--version"], capture_output=True, text=True, check=True).stdout
+        ).extra_args
+        == ()
+    )
+    extra = "--old-args " if old_args and real_protects else ""
+    bin_dir.mkdir()
+    (bin_dir / "rsync").write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then\n'
+        f"  printf '%s\\n' '{version_line}'\n"
+        "  exit 0\n"
+        "fi\n"
+        'for a in "$@"; do\n'
+        f'  [ "$a" = "--protect-args" ] && exec {real} "$@"\n'
+        '  [ "$a" = "--" ] && break\n'
+        "done\n"
+        f'exec {real} {extra}"$@"\n'
+    )
+    (bin_dir / "rsync").chmod(0o755)
+
+
+WORKSTATIONS = ["as-installed", "old-args-env", "gnu-3.2.3"]
+
+
+def _use_workstation(kind: str, monkeypatch, tmp_path: Path) -> None:
+    """This side's rsync: as installed; with ``RSYNC_OLD_ARGS=1`` in the
+    environment; or one that reports GNU 3.2.3 and behaves like it."""
+    if kind == "old-args-env":
+        monkeypatch.setenv("RSYNC_OLD_ARGS", "1")
+    elif kind == "gnu-3.2.3":
+        wsbin = tmp_path / "wsbin"
+        _workstation_rsync(wsbin, "rsync  version 3.2.3  protocol version 31", old_args=True)
+        monkeypatch.setenv("PATH", f"{wsbin}{os.pathsep}{os.environ['PATH']}")
+
+
+class TestHostPathCharacters:
+    """A host path arrives exactly as typed, whatever the local rsync's
+    defaults (#404)."""
+
+    @pytest.fixture(autouse=True)
+    def fresh_probe(self, monkeypatch):
+        monkeypatch.setattr(rsync_module, "_PROBES", {})
+
+    @pytest.mark.parametrize("workstation", WORKSTATIONS)
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "d sp \"dq\" 's' $HOME `echo b` (p) $(echo x)",
+            # The same without the parentheses: shell syntax that parses.
+            "d sp \"dq\" 's' $HOME `echo b` $(echo x)",
+        ],
+        ids=["with-parentheses", "without-parentheses"],
+    )
+    def test_host_path_with_special_characters_lands_where_asked(
+        self, sshd_env, sides, mocker, monkeypatch, tmp_path, workstation, name
+    ):
+        local, remote = sides
+        _use_workstation(workstation, monkeypatch, tmp_path)
+        # Every component is a real directory, the last one included.
+        odd = remote / name
+        odd.mkdir(parents=True)
+        (local / "a.txt").write_text("up\n")
+        mocker.patch("remo_cli.cli.cp.resolve_remo_host", return_value=sshd_env.host_entry())
+
+        up = CliRunner().invoke(cp, [str(local / "a.txt"), f":{odd}/"])
+        assert up.exit_code == 0, up.output
+        assert (odd / "a.txt").read_text() == "up\n"
+
+        (odd / "b c.txt").write_text("down\n")
+        down = CliRunner().invoke(cp, [f":{odd}/b c.txt", f"{local}/"])
+        assert down.exit_code == 0, down.output
+        assert (local / "b c.txt").read_text() == "down\n"
+
+        assert sorted(p.name for p in remote.iterdir()) == [odd.relative_to(remote).parts[0]]
+
+    @pytest.mark.parametrize("workstation", WORKSTATIONS)
+    def test_host_path_with_a_newline_is_one_path(
+        self, sshd_env, sides, mocker, monkeypatch, tmp_path, workstation
+    ):
+        """A newline in a host path never splits it in two: what follows it
+        stays part of the same path (see test_remote_names_with_shell_characters)."""
+        local, remote = sides
+        _use_workstation(workstation, monkeypatch, tmp_path)
+        (local / "a.txt").write_text("up\n")
+        mocker.patch("remo_cli.cli.cp.resolve_remo_host", return_value=sshd_env.host_entry())
+        name = "x\ny z\n"
+
+        CliRunner().invoke(cp, [str(local / "a.txt"), f":{remote}/{name}"])
+        CliRunner().invoke(cp, [f":{remote}/{name}", str(local / "b")])
+
+        # rsync may drop the newline or keep it, by version; either way
+        # the name stays one path and nothing is left anywhere else.
+        names = [p.name for p in remote.iterdir()]
+        assert len(names) <= 1, names
+        assert all(n.startswith("x") and n.rstrip("\n").endswith("y z") for n in names), names
+
+    def test_openrsync_is_refused_before_contacting_the_host(
+        self, sshd_env, sides, mocker, monkeypatch, tmp_path
+    ):
+        local, remote = sides
+        wsbin = tmp_path / "wsbin"
+        _workstation_rsync(wsbin, "openrsync: protocol version 29", old_args=True)
+        monkeypatch.setenv("PATH", f"{wsbin}{os.pathsep}{os.environ['PATH']}")
+        (local / "a.txt").write_text("up\n")
+        (remote / "d sp").mkdir()
+        resolve = mocker.patch(
+            "remo_cli.cli.cp.resolve_remo_host", return_value=sshd_env.host_entry()
+        )
+
+        result = CliRunner().invoke(cp, [str(local / "a.txt"), f":{remote}/d sp/"])
+
+        assert result.exit_code == 1
+        assert "brew install rsync" in result.output
+        resolve.assert_not_called()
+        assert sorted(p.name for p in remote.iterdir()) == ["d sp"]
+        assert list((remote / "d sp").iterdir()) == []
 
 
 class TestErrors:

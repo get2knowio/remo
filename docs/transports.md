@@ -30,8 +30,9 @@ the AWS and Hetzner jobs run on pushes to `main`, weekly, and on demand.
 | File copy (`remo cp`) | Works. Real sshd, PR smoke (Incus) | Same `rsync -e ssh …` command as direct SSH. Unit. Not run live | **Not offered** | Refused: copy files directly |
 | Editor / IDE | No Remo claim | No Remo claim | **Not offered**: no browser or IDE path | No Remo claim |
 
-macOS (including its `openrsync`) has not been run for `-L` or `remo cp`;
-the real-sshd tests run on Linux (tracked in issue #332).
+macOS has not been run for `-L` or `remo cp` in CI; the real-sshd tests run
+on Linux (tracked in issue #332). `remo cp` refuses macOS's own `openrsync`
+(see [Copy rules](#copy-rules)).
 
 ## Reachability
 
@@ -92,16 +93,30 @@ transport (direct and EC2):
 `remo cp` runs `rsync` over the same SSH connection settings `remo shell`
 uses (`:path` is the current host, `name:path` names one).
 
+- **This machine needs GNU rsync 3.0.0 or newer.** Before anything connects,
+  `remo cp` checks `rsync --version` and refuses Apple's `openrsync` (the
+  `/usr/bin/rsync` on recent macOS), a GNU rsync older than 3.0.0, or an rsync
+  it does not recognise, with one line and exit status 1. On macOS install GNU
+  rsync with `brew install rsync` and put it ahead of `/usr/bin` on `PATH`.
+  The reason: these rsyncs pass host paths with spaces, quotes or other
+  special characters to the host unprotected, so a file can land in the wrong
+  place while the copy exits 0.
+- GNU rsync 3.2.4 and newer protect host paths by default, and `remo cp`
+  runs them unchanged (it never passes on `RSYNC_OLD_ARGS`, which would turn
+  that off). With GNU rsync 3.0.0–3.2.3, `remo cp` adds `--protect-args`,
+  which needs GNU rsync on the host as well; a host that runs `openrsync`
+  needs GNU rsync 3.2.4 or newer on this machine.
 - A directory needs `-r` in **both** directions. Without it the copy fails
   with exit status 1, names the directory, and copies no directory.
 - `remo cp -r ./site :/srv/` creates `/srv/site`; `remo cp -r ./site/ :/srv/`
   copies the contents of `site` into `/srv/`.
 - File modes are kept; ownership is not (files belong to the receiving user).
-- Paths with spaces and quotes work, including a known-hosts file in a
-  directory whose name contains spaces. A path that starts with `-` is always
+- Host paths with spaces, quotes or other special characters arrive exactly
+  as typed, and so does a known-hosts file in a directory whose name contains
+  spaces. A path that starts with `-` is always
   a path, never an rsync option (`remo cp -- -notes.txt :/tmp/`).
-- Failures exit non-zero with a hint: rsync missing on this machine or on
-  the host, a missing source, a missing destination parent, a destination
+- Failures exit non-zero with a hint: rsync missing or unsuitable on this
+  machine, rsync missing on the host, a missing source, a missing destination parent, a destination
   path that runs through a file, permission denied at the destination, or a
   failed SSH connection.
 

@@ -171,6 +171,9 @@ image: ghcr.io/get2knowio/remo-web:5.0.0rc1
 - SSH key pair (`~/.ssh/id_rsa`)
 - [uv](https://docs.astral.sh/uv/) (recommended) or [pipx](https://pipx.pypa.io/)
   — the installer sets up `uv` for you if you have neither
+- For `remo cp`: GNU rsync 3.0.0 or newer (3.2.4+ recommended). macOS's own
+  `openrsync` is refused; install GNU rsync with `brew install rsync`
+  ([copy rules](docs/transports.md#copy-rules))
 
 #### Windows
 

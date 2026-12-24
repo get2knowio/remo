@@ -9,10 +9,10 @@ import sys
 import click
 
 from remo_cli.core.config import LOCAL_HOST_TYPE
-from remo_cli.core.errors import UnknownHostError
+from remo_cli.core.errors import LocalRsyncError, UnknownHostError
 from remo_cli.core.known_hosts import resolve_remo_host_by_name
 from remo_cli.core.output import print_error, print_info
-from remo_cli.core.rsync import transfer
+from remo_cli.core.rsync import local_rsync, transfer
 from remo_cli.core.ssh import build_ssh_opts, resolve_remo_host
 
 # Pattern for named remote specs: name must be 2+ chars starting with
@@ -124,6 +124,13 @@ def cp(recursive: bool, progress: bool, args: tuple[str, ...]) -> None:
         direction = "upload"
         remote_env_name = dest_env_name
         src_paths = [spec[2] for spec in src_specs]
+
+    # --- Phase 5a: Check this machine's rsync before touching any host ---
+    try:
+        local_rsync()
+    except LocalRsyncError as e:
+        print_error(str(e))
+        sys.exit(e.exit_code)
 
     # --- Phase 5: Resolve environment ---
     try:
