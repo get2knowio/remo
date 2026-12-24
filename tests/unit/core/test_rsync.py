@@ -452,6 +452,63 @@ class TestFailureHints:
         assert sum(any(h in line for h in hints) for line in err.splitlines()
                    if not line.startswith(stderr[:20])) == 1
 
+    # Exit 12 with ssh's own failure text: rsync raced ssh's exit (#406,
+    # measured 12 of 80 tries with GNU rsync 3.5.2 on macOS). Each sample is
+    # ssh's line as captured, then rsync's own trailer for that race.
+    _RACE_TRAILER = (
+        "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\n"
+        "rsync error: error in rsync protocol data stream (code 12) at io.c(232) "
+        "[sender=3.5.2]"
+    )
+
+    @pytest.mark.parametrize(
+        "ssh_line",
+        [
+            "ssh: connect to host 10.0.0.5 port 22: Connection refused",
+            "ssh: connect to host 10.0.0.5 port 22: Operation timed out",
+            "ssh: connect to host 10.0.0.5 port 22: Connection timed out",
+            "ssh: Could not resolve hostname devbox.invalid: "
+            "nodename nor servname provided, or not known",
+            "remo@10.0.0.5: Permission denied (publickey).",
+            "remo@10.0.0.5: Permission denied (publickey,password,keyboard-interactive).",
+            "Host key verification failed.",
+            "kex_exchange_identification: read: Connection reset by peer",
+            "Connection closed by 10.0.0.5 port 22",
+        ],
+    )
+    def test_exit_12_with_ssh_failure_text_gets_the_ssh_hint(
+        self, mocker, ssh_target, capsys, ssh_line
+    ):
+        stderr = f"{ssh_line}\n{self._RACE_TRAILER}"
+        mocker.patch(
+            "remo_cli.core.rsync.subprocess.run",
+            return_value=MagicMock(returncode=12, stdout=b"", stderr=(stderr + "\n").encode()),
+        )
+        assert transfer([], ssh_target, ["/src"], "/dst", host_label="devbox") == 12
+        err = capsys.readouterr().err
+        assert ssh_line in err
+        assert "SSH connection failed (exit 12): check that 'remo shell devbox' works" in err
+        assert "Permission denied at the destination" not in err
+
+    def test_exit_12_without_ssh_text_is_not_an_ssh_failure(self):
+        """A protocol error on exit 12 (no ssh words) gets no SSH hint, and
+        rsync's own numeric "Permission denied (13)" stays a destination one."""
+        from remo_cli.core.rsync import failure_hint
+
+        assert failure_hint(12, self._RACE_TRAILER, "h") is None
+        hint = failure_hint(
+            12, 'rsync: [Receiver] mkstemp "/root/x" failed: Permission denied (13)', "h"
+        )
+        assert hint == "Permission denied at the destination: check the path and its owner"
+
+    def test_ssh_text_on_other_exit_codes_keeps_their_meaning(self):
+        """Only exit 12 is ambiguous; ssh-looking text under exit 23 is not
+        taken as a connection failure."""
+        from remo_cli.core.rsync import failure_hint
+
+        hint = failure_hint(23, "rsync: read errors mapping \"/x\": Connection timed out", "h")
+        assert hint is None or "SSH connection failed" not in hint
+
     def test_exit_3_gets_a_hint_even_when_rsync_said_nothing(self, mocker, ssh_target, capsys):
         """rsync can lose the receiver's reason in a race (measured 2/60 under
         load); the exit-3 hint must not depend on it."""

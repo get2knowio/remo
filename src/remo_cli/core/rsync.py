@@ -53,6 +53,27 @@ _GNU_VERSION_RE = re.compile(r"^rsync\s+version\s+v?(\d+)\.(\d+)\.(\d+)")
 
 _SKIPPED_DIR_RE = re.compile(r"^skipping directory (.+)$")
 
+# ssh's own words when it cannot connect or authenticate (lowercased). rsync
+# normally reports such a failure as exit 255, but it can race ssh's exit and
+# report 12 ("error in rsync protocol data stream") instead — measured with
+# GNU rsync 3.5.2 on macOS in 12 of 80 tries (#406) — so on exit 12 this text
+# is what tells an SSH failure apart from a protocol one.
+_SSH_FAILURE_MARKERS = (
+    "ssh: connect to host",
+    "connection refused",
+    "could not resolve hostname",
+    "host key verification failed",
+    "connection timed out",
+    "operation timed out",
+    "kex_exchange_identification",
+    "connection closed by",
+    "connection reset by",
+    "no route to host",
+)
+# "Permission denied (publickey,password)." is ssh's; rsync's own is
+# "Permission denied (13)", a number, which stays a destination problem.
+_SSH_AUTH_DENIED_RE = re.compile(r"permission denied \([a-z]")
+
 
 @dataclass
 class CopyOutcome:
@@ -203,6 +224,13 @@ def skipped_directories(stdout: str, sources: Sequence[str], ssh_target: str) ->
     return list(dict.fromkeys(names))
 
 
+def _is_ssh_failure(text: str) -> bool:
+    """Whether lowercased rsync stderr carries ssh's own connection failure."""
+    return any(marker in text for marker in _SSH_FAILURE_MARKERS) or bool(
+        _SSH_AUTH_DENIED_RE.search(text)
+    )
+
+
 def failure_hint(returncode: int, stderr: str, host_label: str | None) -> str | None:
     """One actionable line for a recognised rsync failure (research R9)."""
     if returncode == 0:
@@ -211,11 +239,11 @@ def failure_hint(returncode: int, stderr: str, host_label: str | None) -> str | 
     text = stderr.lower()
     if returncode in (12, 127) and ("command not found" in text or "rsync: not found" in text):
         return f"rsync is missing on {where}: install it there (e.g. sudo apt install rsync)"
-    if returncode == 255:
+    if returncode == 255 or (returncode == 12 and _is_ssh_failure(text)):
         # ssh's own failure (rsync never uses 255) — including an SSH
         # "Permission denied (publickey)", which is not about the destination.
         target = f"remo shell {host_label}" if host_label else "remo shell"
-        return f"SSH connection failed (exit 255): check that '{target}' works"
+        return f"SSH connection failed (exit {returncode}): check that '{target}' works"
     if "permission denied" in text:
         return "Permission denied at the destination: check the path and its owner"
     if "not a directory" in text:

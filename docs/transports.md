@@ -123,7 +123,20 @@ uses (`:path` is the current host, `name:path` names one).
 - Failures exit non-zero with a hint: rsync missing or unsuitable on this
   machine, rsync missing on the host, a missing source, a missing destination parent, a destination
   path that runs through a file, permission denied at the destination, or a
-  failed SSH connection.
+  failed SSH connection. The SSH hint is given for rsync's exit 255 and also
+  for exit 12 when the error text is ssh's own (`Connection refused`,
+  `Could not resolve hostname`, `Permission denied (publickey)` and the
+  like): rsync sometimes reports a failed SSH connection as 12.
+
+**When the host's `rsync` is `openrsync`** (a macOS host, for example),
+two things differ from GNU rsync on the host. The copy is still correct;
+only these outcomes change:
+
+- A missing destination parent is created, and the copy succeeds (exit 0),
+  instead of failing with the "create its parent first" hint.
+- A directory refused for lack of `-r` is named by its full path on the
+  host (`'/srv/www/site' is a directory`) rather than as you typed it
+  (`'site' is a directory`). The refusal and its exit status 1 are the same.
 
 ## Known open issues
 
