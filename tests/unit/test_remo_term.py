@@ -1241,3 +1241,20 @@ def test_status_option_marks_the_viewer_session_and_is_validated(term: Term) -> 
         )
     finally:
         on.close()
+
+
+def test_no_host_script_puts_a_non_ascii_character_right_after_a_bare_variable() -> None:
+    """``"$text↑"`` reads ``↑`` as part of the name in some shells under a
+    UTF-8 locale (macOS's /bin/sh is bash 3.2), and with ``set -u`` the
+    unset name aborts the script. Write ``"${text}↑"``."""
+    import re
+
+    templates = Path(__file__).resolve().parents[2] / "ansible" / "roles"
+    bare = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]")
+    found = [
+        f"{path.relative_to(templates)}:{number}: {line.strip()}"
+        for path in sorted(templates.glob("*/templates/*.j2"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if bare.search(line)
+    ]
+    assert not found, "\n".join(found)

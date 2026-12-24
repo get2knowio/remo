@@ -865,8 +865,8 @@ EOT
     case ${ahead:-} in '' | *[!0-9]*) ahead=0 ;; esac
     case ${behind:-} in '' | *[!0-9]*) behind=0 ;; esac
     [ "$ahead" -eq 0 ] && [ "$behind" -eq 0 ] || text="$text "
-    [ "$ahead" -eq 0 ] || text="$text↑$ahead"
-    [ "$behind" -eq 0 ] || text="$text↓$behind"
+    [ "$ahead" -eq 0 ] || text="${text}↑${ahead}"
+    [ "$behind" -eq 0 ] || text="${text}↓${behind}"
     printf '%s\n' "$text"
 }
 
