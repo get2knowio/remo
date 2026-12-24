@@ -31,3 +31,8 @@ tmux_download_base: "https://github.com/get2knowio/remo/releases/download"
 # The account's home. Remote hosts: /home/<remo_user>; the local machine sets
 # remo_scripts_home (ansible/local_setup.yml).
 tmux_home: "{{ remo_scripts_home | default('/home/' ~ (remo_user | default('remo'))) }}"
+
+# The host's machine architecture, from the gathered facts (x86_64/aarch64;
+# arm64/amd64 are mapped). Read through ansible_facts, never as a top-level
+# fact variable: ansible-core 2.24 stops injecting those by default. A variable of its own so a test (or an operator) can name it.
+tmux_machine_architecture: "{{ ansible_facts['architecture'] | default('') }}"

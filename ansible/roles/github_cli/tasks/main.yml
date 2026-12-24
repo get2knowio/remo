@@ -23,10 +23,35 @@
   register: github_cli_dpkg_arch
   changed_when: false
 
+# ansible.builtin.deb822_repository imports python3-debian on the host and
+# does not install it itself.
+- name: Ensure python3-debian is available for deb822_repository
+  ansible.builtin.apt:
+    name: python3-debian
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# Earlier remo versions wrote this repository as the one-line source
+# github-cli.list with apt_repository (removed in ansible-core 2.25). Drop it
+# before the deb822 file lands so apt never reads the repository twice; a
+# no-op on every later run.
+- name: Remove the legacy one-line GitHub CLI source
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/github-cli.list
+    state: absent
+
+# Writes /etc/apt/sources.list.d/github-cli.sources; the downloaded keyring
+# above is named as-is (an existing file is not copied or re-fetched).
 - name: Add GitHub CLI repository
-  ansible.builtin.apt_repository:
-    repo: "deb [arch={{ github_cli_dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main"
-    filename: github-cli
+  ansible.builtin.deb822_repository:
+    name: github-cli
+    types: [deb]
+    uris: https://cli.github.com/packages
+    suites: [stable]
+    components: [main]
+    architectures: ["{{ github_cli_dpkg_arch.stdout }}"]
+    signed_by: /etc/apt/keyrings/githubcli-archive-keyring.gpg
     state: present
 
 - name: Update apt cache and install GitHub CLI

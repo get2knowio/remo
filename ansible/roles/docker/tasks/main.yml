@@ -51,12 +51,33 @@
   register: docker_ubuntu_codename
   changed_when: false
 
+# ansible.builtin.deb822_repository imports python3-debian on the host and
+# does not install it itself.
+- name: Ensure python3-debian is available for deb822_repository
+  ansible.builtin.apt:
+    name: python3-debian
+    state: present
+
+# Earlier remo versions wrote this repository as the one-line source
+# docker.list with apt_repository (removed in ansible-core 2.25). Drop it
+# before the deb822 file lands so apt never reads the repository twice; a
+# no-op on every later run.
+- name: Remove the legacy one-line Docker source
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/docker.list
+    state: absent
+
+# Writes /etc/apt/sources.list.d/docker.sources; the downloaded key above is
+# named as-is (an existing file is not copied or re-fetched).
 - name: Add Docker repository
-  ansible.builtin.apt_repository:
-    repo: >-
-      deb [arch={{ docker_dpkg_arch.stdout }} signed-by=/etc/apt/keyrings/docker.asc]
-      https://download.docker.com/linux/ubuntu {{ docker_ubuntu_codename.stdout }} stable
-    filename: docker
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: https://download.docker.com/linux/ubuntu
+    suites: ["{{ docker_ubuntu_codename.stdout }}"]
+    components: [stable]
+    architectures: ["{{ docker_dpkg_arch.stdout }}"]
+    signed_by: /etc/apt/keyrings/docker.asc
     state: present
 
 - name: Update apt cache after adding Docker repo
