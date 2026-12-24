@@ -67,8 +67,7 @@ def require_or_skip(missing: list[str]) -> None:
     if not missing:
         return
     reason = (
-        f"real-sshd transport tests need {', '.join(missing)} "
-        "(apt install openssh-server rsync)"
+        f"real-sshd transport tests need {', '.join(missing)} (apt install openssh-server rsync)"
     )
     if os.environ.get(REQUIRE_ENV) == "1":
         pytest.fail(f"{REQUIRE_ENV}=1 but {reason}")
@@ -138,11 +137,16 @@ class SshdServer:
         """A plain, non-multiplexed ssh to the server (test plumbing only)."""
         return [
             "ssh",
-            "-p", str(self.port),
-            "-i", str(self.identity),
-            "-o", "IdentitiesOnly=yes",
-            "-o", f"UserKnownHostsFile={self.known_hosts}",
-            "-o", "BatchMode=yes",
+            "-p",
+            str(self.port),
+            "-i",
+            str(self.identity),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            f"UserKnownHostsFile={self.known_hosts}",
+            "-o",
+            "BatchMode=yes",
             f"{self.user}@127.0.0.1",
             *args,
         ]
@@ -335,14 +339,33 @@ def start_http_server(directory: Path) -> tuple[subprocess.Popen[bytes], int]:
     """A python http.server on a free loopback port, standing in for a
     service on the remote host (the fixture's "remote" is this machine)."""
     port = free_port()
+    # Not ``python -m http.server``: its HTTPServer.server_bind looks up the
+    # host's name (socket.getfqdn) before it listens, which on macOS runners
+    # can outlast the wait below. A plain TCPServer listens straight away.
     process = subprocess.Popen(
-        [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"],
+        [sys.executable, "-c", HTTP_SERVER_SCRIPT, str(port)],
         cwd=directory,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
-    wait_for_port(port)
+    try:
+        wait_for_port(port)
+    except RuntimeError as exc:
+        process.kill()
+        _, err = process.communicate()
+        raise RuntimeError(
+            f"{exc}; the server exited {process.returncode}: "
+            f"{err.decode(errors='replace').strip()[-2000:]}"
+        ) from None
     return process, port
+
+
+HTTP_SERVER_SCRIPT = """\
+import http.server, socketserver, sys
+socketserver.TCPServer.allow_reuse_address = True
+with socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler) as s:
+    s.serve_forever()
+"""
 
 
 RELAY_SCRIPT = """\
