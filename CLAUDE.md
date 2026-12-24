@@ -437,7 +437,7 @@ download/rc-<version>/remo_cli-<version>-py3-none-any.whl"
 # Frontend (requires Node; see frontend/package.json)
 cd frontend && npm ci
 npm run build                     # tsc -b && vite build -> frontend/dist
-npm run lint                      # tsc --noEmit
+npm run lint                      # tsc --noEmit + ESLint (typescript-eslint, react-hooks; 0 warnings)
 npm run test                      # Vitest unit/component suite (jsdom, no backend)
 npm run test:geometry             # Playwright terminal-geometry suite (no backend; serves its own
                                   #   fixture. jsdom has no layout engine, so this is the only place
