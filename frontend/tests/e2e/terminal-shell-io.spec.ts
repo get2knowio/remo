@@ -42,7 +42,7 @@ import {
 } from "./fixtures";
 
 test.describe("Terminal compatibility: shell I/O fidelity", () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async () => {
     requireBackendFixture(test);
   });
 
