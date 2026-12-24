@@ -69,6 +69,7 @@ export function useHostStats(instanceId: string): UseHostStatsResult {
 
   useEffect(() => {
     stoppedRef.current = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the previous instance's snapshot when instanceId changes, before the first poll for the new one.
     setStats(null);
     setStale(false);
     setUnsupported(null);

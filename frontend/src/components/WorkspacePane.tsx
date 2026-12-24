@@ -119,6 +119,7 @@ export function WorkspacePane({
   // any change. (WorkspacePane's activeId guard can't help: the drag has ended.)
   const [settling, setSettling] = useState(false);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the settle window starts on each layout change by design (see above); the extra render is the point.
     setSettling(true);
     const timer = setTimeout(() => setSettling(false), LAYOUT_SETTLE_MS);
     return () => clearTimeout(timer);
@@ -178,15 +179,18 @@ export function WorkspacePane({
   const orderedTargets = useMemo(() => {
     const visibleSet = new Set(visible);
     const inGridOrder = visible
+      // eslint-disable-next-line react-hooks/refs -- resolveTarget reads/refreshes the sticky last-known-target map during render by design (024 FR-009, see above).
       .map((id) => resolveTarget(id))
       .filter((t): t is SessionTarget => t !== undefined);
     const hidden = attached
       .filter((id) => !visibleSet.has(id))
+      // eslint-disable-next-line react-hooks/refs -- as above: sticky last-known-target lookup during render.
       .map((id) => resolveTarget(id))
       .filter((t): t is SessionTarget => t !== undefined);
     return [...inGridOrder, ...hidden];
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- resolveTarget
-    // closes over targetsById (already a dep below) and the stable sticky ref.
+    // resolveTarget closes over targetsById (already a dep) and the stable
+    // sticky ref, so it adds nothing as a dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
   }, [visible, attached, targetsById]);
 
   if (orderedTargets.length === 0) {
@@ -235,6 +239,7 @@ export function WorkspacePane({
 
   // Reordering is possible only within a real grid (two-plus visible tiles).
   const reorderable = !maximized && paneMode === "grid" && visible.length > 1;
+  // eslint-disable-next-line react-hooks/refs -- sticky last-known-target lookup during render, as for orderedTargets.
   const activeTarget = activeId ? resolveTarget(activeId) : undefined;
 
   const cycleTile = (id: string): void => {

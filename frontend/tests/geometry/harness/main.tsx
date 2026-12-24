@@ -86,7 +86,11 @@ function Harness(): React.JSX.Element {
     __setMaximized: (id: string | null) => void;
     __chromeShown: boolean;
   };
+  // Test-harness hooks the geometry specs drive through `window`; written
+  // during render on purpose so they always hold the current values.
+  // eslint-disable-next-line react-hooks/immutability -- see above
   win.__setMaximized = setMaximized;
+  // eslint-disable-next-line react-hooks/immutability -- see above
   win.__chromeShown = settings.showTileChrome;
 
   const visible = TARGET_IDS;

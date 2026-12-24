@@ -326,6 +326,7 @@ function persist(s: SettingsState): void {
   }
   try {
     // systemPrefersDark is observed from the OS on every load, never restored.
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructured only to omit it from the persisted copy.
     const { systemPrefersDark: _derived, ...persistable } = s;
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistable));
   } catch (error) {
