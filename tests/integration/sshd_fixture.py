@@ -7,8 +7,19 @@ is all these tests need). Research R12: sshd re-execs itself, so its config
 path MUST be absolute or every connection is reset.
 
 Test doubles for the remote side (a fake ``remo-host``) go in ``bin_dir``,
-which the server puts first on every session's PATH via ``SetEnv``; nothing
-is ever written into the user's real home directory or ``~/.ssh``.
+which the server puts first on every session's PATH; nothing is ever written
+into the user's real home directory or ``~/.ssh``.
+
+The session PATH is pinned by a ``ForceCommand`` wrapper, not by ``SetEnv``
+alone: sshd runs every command through the user's login shell, and a shell
+whose startup files rebuild PATH on every start (fish's ``config.fish``,
+seen on macOS, #406) replaced the ``SetEnv`` value — so the wrong rsync was
+tested on the "remote" side. The wrapper exports PATH itself and runs the
+command with ``/bin/sh``, after the user's shell has done whatever it does.
+By default the far side finds the same ``rsync`` the workstation side does
+(its directory follows ``bin_dir``): the fixture's remote is this machine,
+and the two ends should not differ by accident (Homebrew GNU rsync on the
+workstation, ``/usr/bin/rsync`` openrsync on the "host").
 
 Missing ``sshd`` or ``rsync``: the tests skip — unless
 ``REMO_REQUIRE_SSHD_FIXTURE=1`` (set in CI's core Tests job), in which case
@@ -137,6 +148,34 @@ class SshdServer:
         ]
 
 
+def _session_wrapper(root: Path, path: str) -> Path:
+    """The ForceCommand script: pin PATH, then run what the client asked for."""
+    wrapper = root / "session-wrapper"
+    quoted = "'" + path.replace("'", "'\\''") + "'"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"PATH={quoted}\n"
+        "export PATH\n"
+        'if [ -n "${SSH_ORIGINAL_COMMAND+set}" ]; then\n'
+        '    exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"\n'
+        "fi\n"
+        "exec /bin/sh\n"
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def default_session_path(bin_dir: Path) -> str:
+    """``bin_dir``, then the directory of the workstation's ``rsync`` (so both
+    ends of a copy run the same one), then the system directories."""
+    parts = [str(bin_dir)]
+    rsync = shutil.which("rsync")
+    if rsync is not None:
+        parts.append(str(Path(rsync).parent))
+    parts += ["/usr/local/bin", "/usr/bin", "/bin"]
+    return ":".join(dict.fromkeys(parts))
+
+
 def _write_config(
     root: Path,
     port: int,
@@ -145,7 +184,8 @@ def _write_config(
     session_env: dict[str, str] | None = None,
 ) -> Path:
     bin_dir = root / "bin"
-    path = session_path or f"{bin_dir}:/usr/local/bin:/usr/bin:/bin"
+    path = session_path or default_session_path(bin_dir)
+    wrapper = _session_wrapper(root, path)
     # sshd honours only the FIRST SetEnv line, so every variable rides on it.
     extra_env = "".join(f" {key}={value}" for key, value in (session_env or {}).items())
     config = root / "sshd_config"
@@ -166,6 +206,8 @@ def _write_config(
                 "AcceptEnv TZ REMO_TAB_KEY",
                 f"PidFile {root / 'sshd.pid'}",
                 f"SetEnv PATH={path}{extra_env}",
+                # Must precede any Match block a test appends in *sshd_config_extra*.
+                f"ForceCommand '{wrapper}'",
                 sshd_config_extra,
                 "",
             ]
@@ -182,7 +224,7 @@ def start_sshd(
     session_env: dict[str, str] | None = None,
 ) -> SshdServer:
     """Start the server. *session_path* replaces every session's PATH (the
-    default puts ``bin_dir`` first, then the system directories);
+    default is :func:`default_session_path`);
     *session_env* sets more variables in every session (``HOME`` included,
     so a test can give the "remote" side a home of its own). Values must
     not contain spaces."""

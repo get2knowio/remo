@@ -30,9 +30,29 @@ the AWS and Hetzner jobs run on pushes to `main`, weekly, and on demand.
 | File copy (`remo cp`) | Works. Real sshd, PR smoke (Incus) | Same `rsync -e ssh …` command as direct SSH. Unit. Not run live | **Not offered** | Refused: copy files directly |
 | Editor / IDE | No Remo claim | No Remo claim | **Not offered**: no browser or IDE path | No Remo claim |
 
-macOS has not been run for `-L` or `remo cp` in CI; the real-sshd tests run
-on Linux (tracked in issue #332). `remo cp` refuses macOS's own `openrsync`
-(see [Copy rules](#copy-rules)).
+### macOS workstation
+
+What has been run from a Mac (issues #332 and #406), on one machine: macOS
+27.2 on Apple silicon, OpenSSH 10.5p1, Homebrew GNU rsync 3.5.2 and Apple's
+own `openrsync`:
+
+- **Real-sshd suites on the Mac.** The forwarding suite passed 9 of 9. The
+  copy suite passed 17 of 18 with GNU rsync at both ends, and 13 to 16 of 18
+  with Apple's `openrsync` at one or both ends (see the host-side
+  differences under [Copy rules](#copy-rules); `remo cp` now refuses
+  `openrsync` on the workstation, #404). Part of that run was the test fixture's own fault: a
+  login shell that rebuilt `PATH` made the far side use the wrong rsync,
+  which the fixture now prevents. CI now runs both suites, with GNU rsync at
+  both ends, in the `host-scripts-macos` job on GitHub's `macos-latest`
+  runner.
+- **Live, over direct SSH to one Ubuntu 24.04 host:** `remo cp` works with
+  GNU rsync on the Mac, and `remo shell -L` and `remo resume -L` work — the
+  forward listens on loopback only, a busy local port is refused, the port
+  closes when the connection drops, and resume returns to the same session.
+
+Not run: a host running the tmux-based host tools (the live host had the
+earlier Zellij-based tools), Intel Macs, other macOS versions, SSH over SSM
+(EC2), and the browser tab `-L` opens.
 
 ## Reachability
 
