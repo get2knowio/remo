@@ -546,6 +546,7 @@ remo cp ./file.txt :/tmp/           # Upload
 remo cp :/var/log/app.log ./        # Download
 remo cp -r ./my-dir :/home/remo/    # Recursive upload
 remo cp --progress big-file.tar :/tmp/  # Show transfer progress
+remo cp ./file.txt node/dev:/tmp/   # Name a host by its full node/name
 ```
 
 Uses colon notation — a bare `:path` targets your default environment, or `name:path` for a specific one.

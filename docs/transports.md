@@ -106,6 +106,11 @@ uses (`:path` is the current host, `name:path` names one).
   that off). With GNU rsync 3.0.0–3.2.3, `remo cp` adds `--protect-args`,
   which needs GNU rsync on the host as well; a host that runs `openrsync`
   needs GNU rsync 3.2.4 or newer on this machine.
+- A host's full registered name works as well as its short one:
+  `remo cp ./a.txt node/dev:/tmp/` and `remo cp ./a.txt dev:/tmp/` copy to
+  the same host. A `dir/file:1` argument is a local path unless `dir/file` is
+  a registered host's full name; write `./dir/file:1` to be sure.
+
 - A directory needs `-r` in **both** directions. Without it the copy fails
   with exit status 1, names the directory, and copies no directory.
 - `remo cp -r ./site :/srv/` creates `/srv/site`; `remo cp -r ./site/ :/srv/`

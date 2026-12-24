@@ -10,7 +10,7 @@ import click
 
 from remo_cli.core.config import LOCAL_HOST_TYPE
 from remo_cli.core.errors import LocalRsyncError, UnknownHostError
-from remo_cli.core.known_hosts import resolve_remo_host_by_name
+from remo_cli.core.known_hosts import find_remo_host_by_name, resolve_remo_host_by_name
 from remo_cli.core.output import print_error, print_info
 from remo_cli.core.rsync import local_rsync, transfer
 from remo_cli.core.ssh import build_ssh_opts, resolve_remo_host
@@ -19,6 +19,15 @@ from remo_cli.core.ssh import build_ssh_opts, resolve_remo_host
 # alphanumeric, followed by colon and a non-empty path.  Single-letter
 # prefixes are excluded to avoid matching Windows drive letters like C:.
 _NAMED_REMOTE_RE = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9._-]+):(.+)$")
+
+# A registered host's full ``node/name`` (Proxmox, Incus). Remote only when
+# that full name is in the registry: otherwise ``dir/file:1`` is a local path.
+_SLASHED_REMOTE_RE = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*):(.+)$")
+
+
+def _is_registered_full_name(name: str) -> bool:
+    host = find_remo_host_by_name(name)
+    return host is not None and host.name == name
 
 
 def parse_remote_spec(arg: str) -> tuple[str, str, str]:
@@ -40,6 +49,11 @@ def parse_remote_spec(arg: str) -> tuple[str, str, str]:
     if m:
         return ("remote", m.group(1), m.group(2))
 
+    # node/name:path -> remote, but only for a registered host's full name
+    m = _SLASHED_REMOTE_RE.match(arg)
+    if m and _is_registered_full_name(m.group(1)):
+        return ("remote", m.group(1), m.group(2))
+
     # Everything else -> local
     return ("local", "", arg)
 
@@ -55,6 +69,7 @@ def cp(recursive: bool, progress: bool, args: tuple[str, ...]) -> None:
     Use colon notation for remote paths:
       :path           Remote path (auto-select environment)
       name:path       Remote path on named environment
+      node/name:path  The same, with a host's full registered name
 
     \b
     Upload:   remo cp ./file.txt :/tmp/
