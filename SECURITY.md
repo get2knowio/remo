@@ -80,9 +80,9 @@ Please include:
 - Steps to reproduce, or a proof of concept.
 - The affected version(s) and, if known, any suggested remediation.
 
-You can expect an initial acknowledgement within a few days. We will keep you
-informed as we work on a fix and will coordinate disclosure with you once a patch
-is available.
+The maintainer, [@pofallon](https://github.com/pofallon), acknowledges every
+report within 7 days. Once a report is confirmed, we share a plan for the fix; we
+do not promise a fix date. We follow a 90-day coordinated-disclosure window.
 
 ## Repository governance
 
