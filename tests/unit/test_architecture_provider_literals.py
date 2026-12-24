@@ -32,6 +32,8 @@ PROVIDER_NEUTRAL_MODULES = (
     CORE / "inventory.py",
     CORE / "upgrade_plan.py",
     CORE / "output.py",
+    # #94: the missing-plugin hint reads plugin names from remo-cli metadata.
+    CORE / "install_hint.py",
 )
 
 ALLOWLIST: set[tuple[str, int]] = set()

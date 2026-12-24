@@ -80,6 +80,7 @@ A tmux client on a grouped session.
 | Marker | Meaning |
 | --- | --- |
 | `.config/remo/tmux-mouse-off` | Exists → viewers start with `--mouse off` (FR-123). |
+| `.config/remo/tmux-status-on` | *(Added 2026-12-23, T070(c).)* Exists → viewers start with `--status on`: the project status shows in the status row. Off by default. |
 | `<project>/.devcontainer-keep-running`, `.local/state/remo/keep-running` | Unchanged (stop rule). |
 | `.cache/devcontainer-hashes/<name>`, `<project>/.devcontainer-rebuild` | Unchanged; a pending rebuild with terminals open is reported, not run (FR-044). |
 

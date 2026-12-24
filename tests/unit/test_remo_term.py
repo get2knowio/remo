@@ -1006,3 +1006,255 @@ def test_terminal_selection_receipt_proves_live_attach_and_is_single_use() -> No
             assert len(term.lines()) == 1
         finally:
             viewer.close()
+
+
+# ------------------------------------------------ status-line (issue #312)
+#
+# The project status in the status row: tmux runs `remo-term status-line` for
+# every viewer every second, so it must answer at once from a cache, refresh in
+# the background with git bounded in time, and print only inert text.
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+
+def _repo(path: Path, branch: str = "main") -> None:
+    _git(path, "init", "-q")
+    _git(path, "checkout", "-q", "-b", branch)
+    (path / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(path, "add", "a.txt")
+    _git(path, "commit", "-q", "-m", "one")
+
+
+def _status_cache(t: Term) -> Path:
+    return t.sockdir / f"{_session_key(t)}.status-line"
+
+
+def _session_key(t: Term) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]", "", t.project)[:55]
+    return f"{name}-{hashlib.sha256(str(t.workdir).encode()).hexdigest()[:8]}"
+
+
+def _status_line(t: Term, env: dict[str, str] | None = None) -> tuple[str, float]:
+    """One status-line run: (stdout, seconds it took). It never fails."""
+    start = time.monotonic()
+    r = t.run("status-line", env=env)
+    took = time.monotonic() - start
+    assert r.returncode == 0, r.stderr
+    assert r.stderr == ""
+    assert r.stdout.count("\n") <= 1  # one line or nothing
+    return r.stdout.rstrip("\n"), took
+
+
+def _settled_status(t: Term, env: dict[str, str] | None = None) -> str:
+    """Drop the cache, then run status-line until its background refresh has
+    written a fresh one; return what the next run prints."""
+    cache = _status_cache(t)
+    cache.unlink(missing_ok=True)
+    _status_line(t, env)
+    wait_for(cache.exists, what="the status cache to be written")
+    return _status_line(t, env)[0]
+
+
+def _shim_git(t: Term, body: str) -> dict[str, str]:
+    """An env whose PATH finds a fake ``git`` (body: sh) before the real one."""
+    bin_dir = t.root / "shimbin"
+    bin_dir.mkdir(exist_ok=True)
+    shim = bin_dir / "git"
+    shim.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    shim.chmod(0o755)
+    return {**t.env, "PATH": f"{bin_dir}{os.pathsep}{t.env.get('PATH', '')}"}
+
+
+def test_status_line_clean_and_dirty_repository(term_in_each_shell: Term) -> None:
+    t = term_in_each_shell
+    _repo(t.workdir)
+    assert _settled_status(t) == "main"
+    (t.workdir / "new.txt").write_text("x\n", encoding="utf-8")  # untracked counts as changed
+    assert _settled_status(t) == "main*"
+    (t.workdir / "new.txt").unlink()
+    (t.workdir / "a.txt").write_text("changed\n", encoding="utf-8")
+    assert _settled_status(t) == "main*"
+
+
+def test_status_line_shows_ahead_behind_and_a_detached_head(term: Term) -> None:
+    _repo(term.workdir)
+    _git(term.workdir, "checkout", "-q", "-b", "feat", "--track", "main")
+    (term.workdir / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(term.workdir, "add", "b.txt")
+    _git(term.workdir, "commit", "-q", "-m", "two")
+    assert _settled_status(term) == "feat ↑1"
+    _git(term.workdir, "checkout", "-q", "main")
+    _git(term.workdir, "commit", "-q", "--allow-empty", "-m", "three")
+    _git(term.workdir, "checkout", "-q", "feat")
+    assert _settled_status(term) == "feat ↑1↓1"
+    _git(term.workdir, "checkout", "-q", "--detach", "HEAD")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=term.workdir, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert _settled_status(term) == "@" + head[:7]
+
+
+def _assert_inert(text: str) -> None:
+    assert not any(ord(c) < 0x20 or ord(c) == 0x7F for c in text), repr(text)
+    assert "#" not in text.replace("##", ""), repr(text)  # every "#" doubled: drawn as itself
+
+
+def test_status_line_renders_a_hostile_branch_name_inert(term: Term) -> None:
+    # git refuses control characters and "[" in branch names, but the text is
+    # treated as untrusted whatever produced it: a fake git reports one.
+    env = _shim_git(
+        term,
+        "printf '# branch.oid 0123456789abcdef\\n'\n"
+        "printf '# branch.head a#[fg=red]\\033]0;x\\007b\\tc\\001#(touch pwned)\\n'\n"
+        "printf '? new.txt\\n'",
+    )
+    out = _settled_status(term, env)
+    _assert_inert(out)
+    assert out == "a##[fg=red]]0;xbc##(touch~*"
+    assert not (term.workdir / "pwned").exists()
+
+
+def test_status_line_real_branch_with_tmux_formats_is_escaped(term: Term) -> None:
+    _repo(term.workdir, branch="x#{session_name}#(id)")
+    out = _settled_status(term)
+    _assert_inert(out)
+    assert out == "x##{session_name}##(id)"
+
+
+def test_status_line_long_branch_is_shortened(term: Term) -> None:
+    _repo(term.workdir, branch="b" * 60)
+    assert _settled_status(term) == "b" * 23 + "~"
+
+
+def test_status_line_in_a_folder_that_is_not_a_repository_is_empty(term: Term) -> None:
+    out = _settled_status(term)
+    assert out == ""
+    assert _status_cache(term).read_text().splitlines()[1:] in ([], [""])
+
+
+def test_status_line_without_git_is_empty(term: Term) -> None:
+    _repo(term.workdir)
+    # A PATH with every tool of the host except git.
+    bin_dir = term.root / "nogit"
+    bin_dir.mkdir()
+    for d in term.env["PATH"].split(os.pathsep):
+        if not os.path.isdir(d):
+            continue
+        for name in os.listdir(d):
+            src = Path(d) / name
+            dst = bin_dir / name
+            if name != "git" and not dst.exists() and os.access(src, os.X_OK) and src.is_file():
+                dst.symlink_to(src)
+    env = {**term.env, "PATH": str(bin_dir)}
+    assert subprocess.run(["sh", "-c", "command -v git"], env=env, capture_output=True, check=False).returncode != 0
+    assert _settled_status(term, env) == ""
+
+
+def test_status_line_with_a_slow_git_answers_at_once_and_runs_one_bounded_refresh(term: Term) -> None:
+    calls = term.root / "git-calls"
+    env = _shim_git(term, f'echo "$$" >>"{calls}"\nexec sleep 30')
+    cache = _status_cache(term)
+    # The last good text, older than the cache's lifetime.
+    cache.write_text("0\nmain*\n", encoding="utf-8")
+    out, took = _status_line(term, env)
+    assert out == "main*"  # the cached text, at once
+    assert took < 0.9, took  # tmux shows "not ready" for a run that takes a second
+    wait_for(calls.exists, what="the background refresh to run git")
+    for _ in range(5):  # more refreshes asked while git hangs: still one git
+        out, took = _status_line(term, env)
+        assert out == "main*" and took < 0.9, (out, took)
+    wait_for(lambda: cache.read_text().splitlines()[1:] == ["main*?"], timeout=8, what="the stale mark")
+    pids = calls.read_text().split()
+    assert len(pids) == 1, pids
+    # git was killed (one second), not left running.
+    wait_for(lambda: not _alive(int(pids[0])), timeout=5, what="the slow git to be killed")
+    assert _status_line(term, env)[0] == "main*?"
+    assert not list(term.sockdir.glob("*.lock")) and not list(term.sockdir.glob("*.status-git.*"))
+
+
+def test_status_line_with_no_cache_and_a_slow_git_prints_nothing_at_once(term: Term) -> None:
+    env = _shim_git(term, "exec sleep 30")
+    out, took = _status_line(term, env)
+    assert out == "" and took < 0.9, (out, took)
+    wait_for(_status_cache(term).exists, timeout=8, what="the refresh to give up")
+    assert _status_line(term, env)[0] == ""  # no last good text: nothing, not "?"
+
+
+def test_status_line_fresh_cache_runs_no_git(term: Term) -> None:
+    calls = term.root / "git-calls"
+    env = _shim_git(term, f'echo x >>"{calls}"\nexit 128')
+    _status_cache(term).write_text(f"{int(time.time())}\nmain\n", encoding="utf-8")
+    for _ in range(3):
+        assert _status_line(term, env)[0] == "main"
+    time.sleep(0.5)
+    assert not calls.exists()
+
+
+def test_status_line_in_an_unsafe_socket_folder_prints_nothing_and_writes_nothing(term: Term) -> None:
+    _repo(term.workdir)
+    term.sockdir.chmod(0o755)
+    try:
+        out, took = _status_line(term)
+        assert out == "" and took < 0.9, (out, took)
+        time.sleep(1.5)
+        assert not list(term.sockdir.iterdir())
+    finally:
+        term.sockdir.chmod(0o700)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_status_option_marks_the_viewer_session_and_is_validated(term: Term) -> None:
+    assert term.run("--status", "maybe", "list").returncode == 2
+    plain = term.viewer("view")
+    try:
+        wait_for(lambda: b"\x1b" in bytes(plain.output), what="the viewer to draw")
+        wait_for(lambda: "v-" in term.tmuxcmd("list-sessions", "-F", "#{session_name}"), what="the viewer session")
+        (viewer,) = [s for s in term.tmuxcmd("list-sessions", "-F", "#{session_name}").split() if s.startswith("v-")]
+        assert term.tmuxcmd("show-options", "-t", viewer, "-v", "@remo_status").strip() == ""
+    finally:
+        plain.close()
+    wait_for(lambda: "v-" not in term.tmuxcmd("list-sessions", "-F", "#{session_name}"), what="the viewer to go")
+    on = term.viewer("view", extra=["--status", "on"])
+    try:
+        wait_for(lambda: "v-" in term.tmuxcmd("list-sessions", "-F", "#{session_name}"), what="the viewer session")
+        (viewer,) = [s for s in term.tmuxcmd("list-sessions", "-F", "#{session_name}").split() if s.startswith("v-")]
+        wait_for(
+            lambda: term.tmuxcmd("show-options", "-t", viewer, "-v", "@remo_status").strip() == "1",
+            what="@remo_status on the viewer",
+        )
+    finally:
+        on.close()
+
+
+def test_no_host_script_puts_a_non_ascii_character_right_after_a_bare_variable() -> None:
+    """``"$text↑"`` reads ``↑`` as part of the name in some shells under a
+    UTF-8 locale (macOS's /bin/sh is bash 3.2), and with ``set -u`` the
+    unset name aborts the script. Write ``"${text}↑"``."""
+    import re
+
+    templates = Path(__file__).resolve().parents[2] / "ansible" / "roles"
+    bare = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]")
+    found = [
+        f"{path.relative_to(templates)}:{number}: {line.strip()}"
+        for path in sorted(templates.glob("*/templates/*.j2"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if bare.search(line)
+    ]
+    assert not found, "\n".join(found)

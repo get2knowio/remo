@@ -34,6 +34,7 @@ __all__ = [
     "DOCUMENT_VERSION",
     "ERROR_LINE_PREFIX",
     "INSTALL_DIR",
+    "FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT",
     "LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT",
     "LAUNCHER_PATH",
     "PREVIEW_NOTICE",
@@ -98,6 +99,15 @@ PREVIEW_NOTICE = (
 #: or below it is refused before automation runs; the constant records
 #: history and never needs to move when a release that carries it ships.
 LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT = "5.0.0rc3"
+
+#: The first published release that DOES implement it (measured 2026-12-23:
+#: GitHub pre-release ``rc-5.0.0rc4`` is manifest-backed and its CLI has
+#: ``remo connector host-key-policy``). Release candidates are published as
+#: GitHub pre-releases only, never to a package index, and enrollment only
+#: installs from a GitHub release, so this is a version the operator can
+#: actually pass to ``--remo-version``. Named in refusals so the operator gets
+#: a runnable flag instead of a placeholder (#224); history, like the floor.
+FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT = "5.0.0rc4"
 
 _RELEASE_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:(a|b|rc)([0-9]+)|\.dev([0-9]+))?")
 _PRE_PHASE = {"a": 0, "b": 1, "rc": 2}

@@ -1348,7 +1348,7 @@ CHANGES, as of the development manual of 2026-12-04):
   otherwise shows the clicked window) is **Inferred** and is checked in
   validation item 9.
 
-**Future project status (not built here).** The richer content the owner asked
+**Future project status (not built here; built 2026-12-23, see the amendment at the end of this section).** The richer content the owner asked
 for earlier (git information and the like, as in an editor's status bar) is a
 later addition **to the same row**, which now exists from the start. The
 future work only adds content; it adds no row, no process and no host-side
@@ -1388,6 +1388,38 @@ component. Everything below is **future and untested**.
 - **How it would be added.** One new `remo-term status-line` verb, one
   setting, and one segment in remo's status format. Nothing crosses the
   container boundary.
+
+*Amendment (2026-12-23, T070(c), issue #312): built.* The project status now
+exists as sketched above, with these decisions (contracts
+[remo-term.md](contracts/remo-term.md) `status-line` and
+[tmux-config.md](contracts/tmux-config.md) status row):
+
+- **Off by default**, on per remo user on a host with the marker
+  `~/.config/remo/tmux-status-on` (the host then passes `--status on` to
+  `remo-term`, which sets `@remo_status` on the viewer's session, like the
+  mouse marker of FR-123). It stays opt-in because tmux runs the command once
+  a second for every viewer that shows it; the run is cheap (a cache read) but
+  not free, and the refresh runs `git` in the project.
+- **Content**: branch (or `@` and a short commit), `*` when anything changed,
+  ` ↑N`/`↓N` ahead and behind. No count of changed files (the `*` says enough
+  at this width) and **no container state**: the command runs where tmux runs,
+  which is inside the running container (so "running" is always true there)
+  or on the host for a project that has no container.
+- **Never waits**: tmux shows `<'COMMAND' not ready>` for a `#()` command that
+  has printed nothing after a second, so `status-line` prints its cached text
+  at once and refreshes a cache older than 5 seconds in the background (one
+  refresh per project at a time, `git` killed after 1 second; on a timeout
+  the last text marked `?`).
+- **Width**: shown at 60 columns or more with one terminal and 100 or more with
+  tabs, nothing below. This replaces "below 60 columns it shows the branch
+  only, below 40 nothing", which would have kept it on a row whose hint had
+  already shortened, contrary to "it gives way first".
+- **Text is inert**: printable ASCII only, the branch at most 24 characters,
+  every `#` doubled.
+- **Consistency across tabs**: the text comes from the project folder and one
+  cache per project, so every viewer shows the same text within a refresh.
+  The format itself is global; the switch is per viewer session, which in
+  practice is per host user (the marker).
 
 ## Every Place Zellij Appears in remo Today, and What Happens to It
 
