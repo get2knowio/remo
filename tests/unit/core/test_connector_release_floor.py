@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from remo_cli.core.connector import (
+    FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT,
     LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT,
     release_predates_contract,
     release_version_key,
@@ -13,6 +14,16 @@ from remo_cli.core.connector import (
 
 def test_floor_is_the_last_release_without_the_contract():
     assert LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT == "5.0.0rc3"
+
+
+def test_first_release_with_the_contract_is_just_above_the_floor():
+    """The release refusals name (#224) is above the floor, and is the next
+    release-candidate number after it (rc-5.0.0rc4, measured)."""
+    assert FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT == "5.0.0rc4"
+    assert release_predates_contract(FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT) is False
+    assert release_version_key(FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT) > release_version_key(
+        LAST_RELEASE_WITHOUT_CONNECTOR_INSTALL_CONTRACT
+    )
 
 
 @pytest.mark.parametrize(

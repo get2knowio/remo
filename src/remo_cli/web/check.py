@@ -352,7 +352,7 @@ def _instance_check(host: KnownHost, settings: WebSettings) -> CheckResult:
             return CheckResult(name, False, "remo-host not installed", _REMEDIATE_UPDATE_HOST_TOOLS)
         return CheckResult(name, False, str(exc), _REMEDIATE_UPDATE_HOST_TOOLS)
     except SshTransportError as exc:
-        _status, code, _retryable, remediation = _classify_ssh_transport(exc)
+        _status, code, remediation = _classify_ssh_transport(exc)
         return CheckResult(name, False, code, remediation, code=code)
     except Exception:  # noqa: BLE001 - one instance's failure must never abort
         # the rest of the check run (mirrors discovery's host-failure

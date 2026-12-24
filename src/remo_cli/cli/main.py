@@ -30,7 +30,39 @@ def _enforce_supported_platform() -> None:
 _enforce_supported_platform()
 
 
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+class _RootGroup(click.Group):
+    """Root group that says how to install a provider plugin it does not have.
+
+    A default install carries no provider plugin (#94, #258), so `remo <type>`
+    for an uninstalled first-party provider is an unknown command. Click's
+    "No such command" is still the error (same exit code, 2); it just gains the
+    install line when the name is one of remo-cli's own plugin extras.
+    """
+
+    def resolve_command(  # type: ignore[override]
+        self, ctx: click.Context, args: list[str]
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        try:
+            return super().resolve_command(ctx, args)
+        except click.UsageError as exc:
+            name = args[0] if args else ""
+            if not name or self.get_command(ctx, name) is not None:
+                raise
+            from remo_cli.core.install_hint import (
+                install_command,
+                missing_first_party_component,
+            )
+
+            if not missing_first_party_component(name):
+                raise
+            raise click.UsageError(
+                f"No such command {name!r}: the '{name}' provider plugin is not installed. "
+                f"Install it with: {install_command(name)}",
+                ctx=ctx,
+            ) from exc
+
+
+@click.group(cls=_RootGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.version_option(
     version=remo_cli.__version__, prog_name="remo", message="%(prog)s %(version)s"
 )

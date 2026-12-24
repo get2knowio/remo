@@ -79,6 +79,27 @@ curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh \
 - `--with` is repeatable and comma-separated; `REMO_WITH` is its environment twin
   (a flag wins).
 
+### What a default install carries
+
+A plain install (no `--with`) has no provider SDK and no provider Ansible
+collection. Each first-party provider brings its own:
+
+| Install | Python packages it adds | Ansible collections it adds on first use |
+|---|---|---|
+| default | `click`, `InquirerPy`, `ansible-core` | `ansible.posix`, `community.general`, `community.crypto` |
+| `--with ec2` | `remo-provider-ec2`, `boto3` | `amazon.aws`, `community.aws` |
+| `--with hetzner` | `remo-provider-hetzner`, `hcloud` | `hetzner.hcloud` |
+
+Collections are installed the first time a playbook that needs them runs, each
+plugin's under its own marker, so a machine that never uses EC2 never gets the
+AWS collections. Without a plugin its command does not exist, and remo says how
+to add it:
+
+```text
+$ remo ec2 create
+Error: No such command 'ec2': the 'ec2' provider plugin is not installed. Install it with: curl -fsSL https://raw.githubusercontent.com/get2knowio/remo/main/install.sh | bash -s -- --with ec2 (from a source checkout: uv sync --extra ec2)
+```
+
 ## Additive, remembered installs (`install.json`)
 
 After a successful install the installer writes `~/.config/remo/install.json`

@@ -630,6 +630,9 @@ def test_non_release_origin_refuses_the_default_pin(
     message = str(exc.value)
     assert "not an installed release" in message
     assert "--remo-version X.Y.Z" in message
+    # #224: name a release that actually carries the connector, not just a
+    # placeholder — a source checkout's own version (4.4.2) never does.
+    assert "5.0.0rc4 or newer" in message
     assert "--remo-source 'remo-cli @ git+https://github.com/get2knowio/remo@<ref>'" in message
     assert captured_playbook == []
 
@@ -709,7 +712,30 @@ def test_release_predating_the_contract_is_refused_before_lookup(
     message = str(exc.value)
     assert f"Remo {version} predates the connector's verified install contract" in message
     assert "5.0.0rc3" in message and "--remo-source" in message
+    assert "--remo-version 5.0.0rc4" in message  # #224: a runnable flag
     assert captured_playbook == []
+
+
+def test_the_release_named_in_refusals_passes_the_floor(
+    operator_registry, captured_playbook, monkeypatch
+) -> None:
+    """The version a refusal tells the operator to use must not itself be
+    refused by the floor (#224): it reaches the release lookup."""
+    from remo_cli.core.connector import FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT
+
+    looked_up: list[str] = []
+
+    def _lookup(version):
+        looked_up.append(version)
+        raise AssertionError("stop after the floor")
+
+    monkeypatch.setattr(connector_provider, "get_release_cli_wheel", _lookup)
+    _forbid_probe(monkeypatch)
+    with pytest.raises(AssertionError, match="stop after the floor"):
+        connector_provider.enroll(
+            **_base_kwargs(remo_version=FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT)
+        )
+    assert looked_up == [FIRST_RELEASE_WITH_CONNECTOR_INSTALL_CONTRACT]
 
 
 def test_default_pin_below_the_floor_is_refused(operator_registry, captured_playbook, monkeypatch):

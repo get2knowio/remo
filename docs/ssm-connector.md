@@ -266,8 +266,11 @@ are mutually exclusive.
   instead of silently pinning a release that differs from your working tree.
 - Releases up to and including `5.0.0rc3` predate the connector's install
   contract (`remo connector host-key-policy`) and are refused before anything
-  runs. As of 2026-12-15 no published release carries that contract yet, so
-  enrollment works today only with `--remo-source`.
+  runs. The first release that carries it is `5.0.0rc4`, so from a source
+  checkout `--remo-version 5.0.0rc4` (or any newer release) works, and both
+  refusals name it. Release candidates are GitHub pre-releases (tag
+  `rc-<version>`), never published to a package index; enrollment installs
+  them from the release manifest exactly like a final release.
 
 ### Changing what is exposed
 
