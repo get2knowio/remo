@@ -30,8 +30,29 @@ the AWS and Hetzner jobs run on pushes to `main`, weekly, and on demand.
 | File copy (`remo cp`) | Works. Real sshd, PR smoke (Incus) | Same `rsync -e ssh …` command as direct SSH. Unit. Not run live | **Not offered** | Refused: copy files directly |
 | Editor / IDE | No Remo claim | No Remo claim | **Not offered**: no browser or IDE path | No Remo claim |
 
-macOS (including its `openrsync`) has not been run for `-L` or `remo cp`;
-the real-sshd tests run on Linux (tracked in issue #332).
+### macOS workstation
+
+What has been run from a Mac (issues #332 and #406), on one machine: macOS
+27.2 on Apple silicon, OpenSSH 10.5p1, Homebrew GNU rsync 3.5.2 and Apple's
+own `openrsync`:
+
+- **Real-sshd suites on the Mac.** The forwarding suite passed 9 of 9. The
+  copy suite passed 17 of 18 with GNU rsync at both ends, and 13 to 16 of 18
+  with Apple's `openrsync` at one or both ends (see the host-side
+  differences under [Copy rules](#copy-rules); `remo cp` now refuses
+  `openrsync` on the workstation, #404). Part of that run was the test fixture's own fault: a
+  login shell that rebuilt `PATH` made the far side use the wrong rsync,
+  which the fixture now prevents. CI now runs both suites, with GNU rsync at
+  both ends, in the `host-scripts-macos` job on GitHub's `macos-latest`
+  runner.
+- **Live, over direct SSH to one Ubuntu 24.04 host:** `remo cp` works with
+  GNU rsync on the Mac, and `remo shell -L` and `remo resume -L` work — the
+  forward listens on loopback only, a busy local port is refused, the port
+  closes when the connection drops, and resume returns to the same session.
+
+Not run: a host running the tmux-based host tools (the live host had the
+earlier Zellij-based tools), Intel Macs, other macOS versions, SSH over SSM
+(EC2), and the browser tab `-L` opens.
 
 ## Reachability
 
@@ -92,18 +113,50 @@ transport (direct and EC2):
 `remo cp` runs `rsync` over the same SSH connection settings `remo shell`
 uses (`:path` is the current host, `name:path` names one).
 
+- **This machine needs GNU rsync 3.0.0 or newer.** Before anything connects,
+  `remo cp` checks `rsync --version` and refuses Apple's `openrsync` (the
+  `/usr/bin/rsync` on recent macOS), a GNU rsync older than 3.0.0, or an rsync
+  it does not recognise, with one line and exit status 1. On macOS install GNU
+  rsync with `brew install rsync` and put it ahead of `/usr/bin` on `PATH`.
+  The reason: these rsyncs pass host paths with spaces, quotes or other
+  special characters to the host unprotected, so a file can land in the wrong
+  place while the copy exits 0.
+- GNU rsync 3.2.4 and newer protect host paths by default, and `remo cp`
+  runs them unchanged (it never passes on `RSYNC_OLD_ARGS`, which would turn
+  that off). With GNU rsync 3.0.0–3.2.3, `remo cp` adds `--protect-args`,
+  which needs GNU rsync on the host as well; a host that runs `openrsync`
+  needs GNU rsync 3.2.4 or newer on this machine.
+- A host's full registered name works as well as its short one:
+  `remo cp ./a.txt node/dev:/tmp/` and `remo cp ./a.txt dev:/tmp/` copy to
+  the same host. A `dir/file:1` argument is a local path unless `dir/file` is
+  a registered host's full name; write `./dir/file:1` to be sure.
+
 - A directory needs `-r` in **both** directions. Without it the copy fails
   with exit status 1, names the directory, and copies no directory.
 - `remo cp -r ./site :/srv/` creates `/srv/site`; `remo cp -r ./site/ :/srv/`
   copies the contents of `site` into `/srv/`.
 - File modes are kept; ownership is not (files belong to the receiving user).
-- Paths with spaces and quotes work, including a known-hosts file in a
-  directory whose name contains spaces. A path that starts with `-` is always
+- Host paths with spaces, quotes or other special characters arrive exactly
+  as typed, and so does a known-hosts file in a directory whose name contains
+  spaces. A path that starts with `-` is always
   a path, never an rsync option (`remo cp -- -notes.txt :/tmp/`).
-- Failures exit non-zero with a hint: rsync missing on this machine or on
-  the host, a missing source, a missing destination parent, a destination
+- Failures exit non-zero with a hint: rsync missing or unsuitable on this
+  machine, rsync missing on the host, a missing source, a missing destination parent, a destination
   path that runs through a file, permission denied at the destination, or a
-  failed SSH connection.
+  failed SSH connection. The SSH hint is given for rsync's exit 255 and also
+  for exit 12 when the error text is ssh's own (`Connection refused`,
+  `Could not resolve hostname`, `Permission denied (publickey)` and the
+  like): rsync sometimes reports a failed SSH connection as 12.
+
+**When the host's `rsync` is `openrsync`** (a macOS host, for example),
+two things differ from GNU rsync on the host. The copy is still correct;
+only these outcomes change:
+
+- A missing destination parent is created, and the copy succeeds (exit 0),
+  instead of failing with the "create its parent first" hint.
+- A directory refused for lack of `-r` is named by its full path on the
+  host (`'/srv/www/site' is a directory`) rather than as you typed it
+  (`'site' is a directory`). The refusal and its exit status 1 are the same.
 
 ## Known open issues
 

@@ -14,6 +14,7 @@ against the pre-037 argv (research R1-R3).
 from __future__ import annotations
 
 import shutil
+import socket
 import subprocess
 import tempfile
 import termios
@@ -113,16 +114,63 @@ def _wait_closed(port: int, within: float = 2.0) -> bool:
     return not port_is_listening(port)
 
 
-def _listen_addresses(port: int) -> set[str]:
+PROC_NET_TCP = Path("/proc/net/tcp")
+
+
+def _proc_listen_addresses(port: int) -> set[str]:
     """IPv4 listen addresses for *port* from /proc/net/tcp (LISTEN = 0A)."""
     found: set[str] = set()
-    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+    for line in PROC_NET_TCP.read_text().splitlines()[1:]:
         fields = line.split()
         address, hex_port = fields[1].split(":")
         if int(hex_port, 16) == port and fields[3] == "0A":
             octets = [str(int(address[i : i + 2], 16)) for i in range(0, 8, 2)]
             found.add(".".join(reversed(octets)))
     return found
+
+
+def _lsof_listen_addresses(port: int) -> set[str]:
+    """IPv4 listen addresses for *port* from ``lsof`` — macOS has no
+    /proc/net/tcp (#406). A wildcard listener (``*:PORT``) is reported as
+    ``0.0.0.0``, the same answer /proc gives, so it fails the loopback check.
+    REAL_RUN: the tests patch ``subprocess.run`` to intercept remo's ssh call."""
+    result = REAL_RUN(
+        ["lsof", "-nP", f"-i4TCP:{port}", "-sTCP:LISTEN", "-Fn"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    found: set[str] = set()
+    for line in result.stdout.splitlines():
+        if not line.startswith("n"):
+            continue
+        address, _, listened = line[1:].rpartition(":")
+        if listened == str(port):
+            found.add("0.0.0.0" if address == "*" else address)
+    return found
+
+
+def _listen_addresses(port: int) -> set[str]:
+    if PROC_NET_TCP.exists():
+        return _proc_listen_addresses(port)
+    return _lsof_listen_addresses(port)
+
+
+def test_lsof_reader_agrees_with_the_kernel_table():
+    """The macOS reader, checked where both readers exist: a loopback and a
+    wildcard listener read the same through lsof as through /proc."""
+    if not PROC_NET_TCP.exists() or shutil.which("lsof") is None:
+        pytest.skip("needs both /proc/net/tcp and lsof to compare them")
+    with socket.socket() as loopback, socket.socket() as wildcard:
+        loopback.bind(("127.0.0.1", 0))
+        loopback.listen()
+        wildcard.bind(("0.0.0.0", 0))
+        wildcard.listen()
+        for sock, expected in ((loopback, {"127.0.0.1"}), (wildcard, {"0.0.0.0"})):
+            port = sock.getsockname()[1]
+            assert _proc_listen_addresses(port) == expected
+            assert _lsof_listen_addresses(port) == expected
 
 
 @pytest.mark.usefixtures("quiet_terminal")
@@ -139,7 +187,8 @@ class TestForwarding:
         assert results.get("body") == "remo-forward-ok\n"
 
     @pytest.mark.skipif(
-        not Path("/proc/net/tcp").exists(), reason="reads the kernel's listener table (Linux)"
+        not PROC_NET_TCP.exists() and shutil.which("lsof") is None,
+        reason="reads listeners from /proc/net/tcp (Linux) or lsof (macOS); neither is here",
     )
     def test_listener_is_loopback_even_with_gateway_ports(self, sshd_env, http_service, mocker):
         """FR-001: a user `GatewayPorts yes` must not expose the forward.

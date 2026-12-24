@@ -209,6 +209,9 @@ Choose the `--with` list from what you had (`remo providers` shows the plugins).
 ## Notes
 
 - Bash 3.2 (stock macOS) is enough; the installer needs no `jq` or `python3`.
+- `remo cp` needs GNU rsync 3.0.0 or newer on the workstation (3.2.4+
+  recommended). macOS ships `openrsync`, which `remo cp` refuses: run
+  `brew install rsync` ([copy rules](transports.md#copy-rules)).
 - Parity with try-hola/hola's `cli-install.sh`: `--version`, `--prerelease`
   (alias `--pre-release`), `REMO_VERSION`, `REMO_PRERELEASE`, `REMO_REPO_SLUG`.
 - remo 5 needs Python 3.13 or later on the workstation (ansible-core 2.22,

@@ -312,8 +312,10 @@ jobs:
       # with a Homebrew bash >= 4 on the BSD userland (spec 029). tmux and
       # fzf are the real tools the scripts shell out to; shellcheck lints the
       # rendered remo-term (test_remo_term.py fails without it, never skips).
+      # rsync: GNU rsync for the transport suites below (macOS's own
+      # /usr/bin/rsync is openrsync; docs/transports.md, #332, #406).
       - name: Install the host-script prerequisites
-        run: brew install bash tmux fzf shellcheck
+        run: brew install bash tmux fzf shellcheck rsync
 
       - name: Install dependencies
         run: uv sync --all-extras --no-extra hetzner --no-extra ec2
@@ -367,6 +369,28 @@ jobs:
       - name: Put the runner's GNU tar back
         if: always() && env.GTAR_HIDDEN != ''
         run: mv "$GTAR_HIDDEN.hidden-for-tests" "$GTAR_HIDDEN"
+
+      # Spec 037 on a macOS workstation (#332, #406): `remo cp` and
+      # `remo shell -L` against a real, unprivileged sshd started by the
+      # fixture as the runner user on a free loopback port (the system
+      # /usr/sbin/sshd; no root, no Remote Login). Both ends of each copy run
+      # the Homebrew GNU rsync: the fixture pins the far side's PATH to the
+      # workstation rsync's directory. REMO_REQUIRE_SSHD_FIXTURE makes a
+      # missing sshd or rsync FAIL instead of skip. The short --basetemp keeps
+      # the ControlMaster socket paths under macOS's 104-byte AF_UNIX limit
+      # (the default $TMPDIR under /var/folders is too long).
+      - name: Run the transport suites against a local sshd (macOS)
+        env:
+          REMO_REQUIRE_SSHD_FIXTURE: "1"
+        run: |
+          ssh -V
+          command -v rsync
+          rsync --version | head -1
+          rsync --version | head -1 | grep -q "version 3\." || { echo "rsync on PATH is not GNU rsync 3.x" >&2; exit 1; }
+          uv run --no-sync pytest --tb=short -q -rs --basetemp="$RUNNER_TEMP/t" \
+            tests/integration/test_sshd_fixture.py \
+            tests/integration/test_transport_copy.py \
+            tests/integration/test_transport_forwarding.py
 
   lint:
     name: Lint & Types
