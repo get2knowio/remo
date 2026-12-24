@@ -443,7 +443,7 @@ def test_nested_overlayfs_detection_expression(kernel: str, expected: str) -> No
     guest's `-pve` must not trip it, and a host with no fact gathered must fall
     through to False rather than raising."""
     raw = yaml.safe_load(GROUP_VARS.read_text())["docker_nested_overlayfs"]
-    rendered = Environment(autoescape=False).from_string(raw).render(ansible_kernel=kernel)
+    rendered = Environment(autoescape=False).from_string(raw).render(ansible_facts={"kernel": kernel})
     assert rendered.strip() == expected
 
 

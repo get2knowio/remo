@@ -61,10 +61,34 @@
     path: /etc/apt/keyrings/nodesource.gpg
     state: absent
 
+# ansible.builtin.deb822_repository imports python3-debian on the host and
+# does not install it itself.
+- name: Ensure python3-debian is available for deb822_repository
+  ansible.builtin.apt:
+    name: python3-debian
+    state: present
+
+# Earlier remo versions wrote this repository as the one-line source
+# nodesource.list with apt_repository (removed in ansible-core 2.25). Drop it
+# before the deb822 file lands so apt never reads the repository twice; a
+# no-op on every later run. (A nodesource.list line naming the superseded
+# nodesource.gpg keyring is already gone by now — repair_apt_sources.yml.)
+- name: Remove the legacy one-line NodeSource source
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/nodesource.list
+    state: absent
+
+# Writes /etc/apt/sources.list.d/nodesource.sources. The whole file is
+# rewritten on a version or key change, so it can never keep a stale line
+# beside the new one the way a one-line source could (#120).
 - name: Add NodeSource repository
-  ansible.builtin.apt_repository:
-    repo: "deb [signed-by=/etc/apt/keyrings/nodesource.asc] https://deb.nodesource.com/node_{{ nodejs_version }}.x nodistro main"
-    filename: nodesource
+  ansible.builtin.deb822_repository:
+    name: nodesource
+    types: [deb]
+    uris: "https://deb.nodesource.com/node_{{ nodejs_version }}.x"
+    suites: [nodistro]
+    components: [main]
+    signed_by: /etc/apt/keyrings/nodesource.asc
     state: present
 
 - name: Update apt cache and install Node.js

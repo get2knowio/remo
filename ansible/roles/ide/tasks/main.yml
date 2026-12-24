@@ -11,7 +11,7 @@
 
 - name: Work out the editor architecture
   vars:
-    machine: "{{ ansible_architecture | default(ansible_facts.architecture | default('')) | lower }}"
+    machine: "{{ ide_machine_architecture | default('') | lower }}"
   ansible.builtin.set_fact:
     ide_arch: "{{ {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(machine, machine) }}"
 

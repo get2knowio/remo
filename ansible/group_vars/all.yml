@@ -18,10 +18,12 @@ remo_user: "remo"
 #
 # Every configure playbook gathers facts before including
 # tasks/configure_dev_tools.yml (ssh_configure.yml and the ec2 plugin's aws_configure.yml do it
-# explicitly in pre_tasks), so ansible_kernel is always populated by then; the
-# default() is belt-and-braces per Constitution principle V. Force the
-# workarounds on elsewhere with `-e docker_nested_overlayfs=true`.
-docker_nested_overlayfs: "{{ '-orbstack-' in (ansible_kernel | default('')) }}"
+# explicitly in pre_tasks), so ansible_facts['kernel'] is always populated by then;
+# the default()s are belt-and-braces per Constitution principle V. The fact is
+# read through ansible_facts because ansible-core 2.24 stops injecting facts as
+# top-level variables. Force the workarounds on elsewhere with
+# `-e docker_nested_overlayfs=true`.
+docker_nested_overlayfs: "{{ '-orbstack-' in ((ansible_facts | default({}))['kernel'] | default('')) }}"
 
 # Development workspace directory (used by devshell script)
 dev_workspace_dir: "/home/{{ remo_user }}/projects"
