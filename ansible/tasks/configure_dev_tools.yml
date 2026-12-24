@@ -54,7 +54,7 @@
 
 - name: Restart sshd to apply AcceptEnv
   ansible.builtin.service:
-    name: "{{ 'ssh' if ansible_os_family == 'Debian' else 'sshd' }}"
+    name: "{{ 'ssh' if ansible_facts['os_family'] == 'Debian' else 'sshd' }}"
     state: restarted
   when: sshd_tz_config.changed | default(false)
 

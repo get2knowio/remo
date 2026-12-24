@@ -52,10 +52,14 @@ incus_supported_os_families:
 #   In tasks/main.yml, add after the OpenSUSE package installation block:
 #
 #   - name: Add Zabbly Incus repository for Ubuntu
-#     ansible.builtin.apt_repository:
-#       repo: ppa:zabbly/incus
-#       state: present
-#     when: ansible_os_family == 'Debian'
+#     ansible.builtin.deb822_repository:
+#       name: zabbly-incus-stable
+#       types: [deb]
+#       uris: https://pkgs.zabbly.com/incus/stable
+#       suites: ["{{ ansible_facts['distribution_release'] }}"]
+#       components: [main]
+#       signed_by: /etc/apt/keyrings/zabbly.asc
+#     when: ansible_facts['os_family'] == 'Debian'
 #
 #   - name: Install Incus packages on Ubuntu/Debian
 #     ansible.builtin.apt:
@@ -64,7 +68,7 @@ incus_supported_os_families:
 #         - incus-tools
 #       state: present
 #       update_cache: true
-#     when: ansible_os_family == 'Debian'
+#     when: ansible_facts['os_family'] == 'Debian'
 #
 # See the placeholder comment in tasks/main.yml (line ~155) for where to add
 # distribution-specific package installation tasks.
@@ -102,7 +106,7 @@ incus_network_type: "macvlan"
 # Parent interface for macvlan network
 # This is the physical network interface on the host (e.g., eth0, enp0s3, ens18)
 # Auto-detected from the default route if not specified
-incus_network_parent: "{{ ansible_default_ipv4.interface | default('') }}"
+incus_network_parent: "{{ (ansible_facts['default_ipv4'] | default({})).interface | default('') }}"
 
 # IPv4 mode for macvlan (typically "dhcp" to get IPs from your router)
 incus_network_ipv4: "dhcp"

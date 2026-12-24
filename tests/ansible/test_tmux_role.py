@@ -105,6 +105,9 @@ class Env:
             "ANSIBLE_NOCOLOR": "1",
             "ANSIBLE_LOCALHOST_WARNING": "0",
             "ANSIBLE_INVENTORY_UNPARSED_WARNING": "0",
+            # As ansible/ansible.cfg does (and ansible-core 2.24 will by default):
+            # facts reach the role only through ansible_facts.
+            "ANSIBLE_INJECT_FACT_VARS": "False",
             "ANSIBLE_LOCAL_TEMP": str(self.root / "ansible-tmp"),
             "ANSIBLE_REMOTE_TEMP": str(self.root / "module-tmp"),
             "HOME": str(self.home),
@@ -197,7 +200,7 @@ def test_a_release_with_only_one_pin_fails(env: Env, arch: str) -> None:
 
 @pytest.mark.parametrize("arch", ["riscv64", ""])
 def test_an_unsupported_or_unknown_architecture_fails_before_download(env: Env, arch: str) -> None:
-    r = env.run(extra={"ansible_architecture": arch})
+    r = env.run(extra={"tmux_machine_architecture": arch})
     assert r.returncode != 0
     assert "Unsupported tmux architecture" in r.stdout
     assert "Download remo's tmux build" not in r.stdout

@@ -46,3 +46,8 @@ ide_door_state: "{{ ide_state }}/door"
 # A local machine's door listens on 127.0.0.1 only; the launcher substitutes
 # the port it was given for this token (a validated integer) at start.
 ide_local_port_token: "__REMO_IDE_PORT__"
+
+# The host's machine architecture, from the gathered facts (x86_64/aarch64;
+# arm64/amd64 are mapped). Read through ansible_facts, never as a top-level
+# fact variable: ansible-core 2.24 stops injecting those by default. A variable of its own so a test (or an operator) can name it.
+ide_machine_architecture: "{{ ansible_facts['architecture'] | default('') }}"

@@ -3,8 +3,8 @@
 #
 # Why this is a pre_task and not part of the role that owns the repo (#120):
 # when a role rotates its signing key it removes the old keyring, but
-# `apt_repository` only *adds* the new line — the old line survives alongside
-# it. apt then refuses to read ANY source list ("Conflicting values set for
+# `apt_repository` (which the roles used until ansible-core 2.25 removed it)
+# only *added* the new line — the old line survived alongside it. apt then refuses to read ANY source list ("Conflicting values set for
 # option Signed-By"), so every apt operation on the box fails, including the
 # `Update apt cache` pre_task that runs long before the owning role could
 # repair itself. The container is wedged and `remo <provider> upgrade` cannot
@@ -18,8 +18,13 @@
 # a correct line later in the same run. That also covers the docker and
 # github-cli roles structurally, should either ever change its keyring path.
 #
-# Only one-line (`.list`) sources are scanned; deb822 `.sources` files use a
-# `Signed-By:` field and are not written by any role here.
+# Only one-line (`.list`) sources are scanned. The roles now write deb822
+# `.sources` files with `deb822_repository`, which rewrites the whole file, so
+# a rotated key replaces the old `Signed-By:` instead of leaving a second line
+# beside it; each role also deletes the `.list` file it used to write. What
+# this repair still guards is a host whose legacy `.list` file names a keyring
+# that has since been removed, which would otherwise wedge apt before the
+# owning role runs.
 
 - name: Drop apt source lines whose signed-by keyring is missing
   ansible.builtin.shell: |
