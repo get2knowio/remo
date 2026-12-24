@@ -692,6 +692,23 @@ def test_setup_preserves_a_hand_edited_second_local_entry(ready, tmp_config_dir)
 # --- spec 030: tool PATH, old-session note, host-info signature -----------------------
 
 
+def _only_these_tool_dirs(monkeypatch, *present: str) -> None:
+    """Fake which of setup()'s fixed tool dirs exist, and nothing else.
+
+    `local.os.path` is the process-wide os.path, so a blanket replacement also
+    answers for pathlib: from Python 3.15 Path.is_dir() goes through
+    os.path.isdir, and Path.mkdir(exist_ok=True) then raises FileExistsError
+    for the REMO_HOME that already exists (#271).
+    """
+    real_isdir = os.path.isdir
+    candidates = ("/opt/homebrew/bin", "/usr/local/bin")
+    monkeypatch.setattr(
+        local.os.path,
+        "isdir",
+        lambda d: d in present if d in candidates else real_isdir(d),
+    )
+
+
 class TestToolPath:
     def test_dirs_of_detected_tools_deduplicated_in_order(self, ready, monkeypatch):
         found = {
@@ -701,7 +718,7 @@ class TestToolPath:
             "docker": "/Applications/Docker/bin/docker",
         }
         monkeypatch.setattr(local.shutil, "which", lambda t, *a, **k: found.get(t))
-        monkeypatch.setattr(local.os.path, "isdir", lambda d: d == "/usr/local/bin")
+        _only_these_tool_dirs(monkeypatch, "/usr/local/bin")
         local.setup()
         value = _play_vars(ready.call_args.args[1])["remo_local_path"]
         assert value == (
@@ -710,7 +727,7 @@ class TestToolPath:
 
     def test_nothing_detected_is_empty(self, ready, monkeypatch):
         monkeypatch.setattr(local.shutil, "which", lambda *a, **k: None)
-        monkeypatch.setattr(local.os.path, "isdir", lambda d: False)
+        _only_these_tool_dirs(monkeypatch)
         local.setup()
         assert _play_vars(ready.call_args.args[1])["remo_local_path"] == "/b"
 
