@@ -13,10 +13,12 @@ like every other command here). No `remo_cli.web` import.
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,6 +37,7 @@ from remo_cli.core.connector import (
     LAUNCHER_PATH,
     RUN_AS_USER_DEFAULT,
     SSH_HOST_KEY_POLICY,
+    STATE_DIR_DEFAULT,
     ConnectorRefusal,
     ErrorCode,
     connector_attach_argv,
@@ -143,7 +146,7 @@ def _prepare_attach_argv(raw_target: str) -> list[str]:
         raise ConnectorRefusal(
             ErrorCode.NOT_EXPOSED,
             "that host/project pair is not exposed on this connector; the operator can "
-            "add it with: remo connector enroll <connector> ... --expose HOST/PROJECT",
+            "add it with: remo connector expose <connector> HOST/PROJECT",
         )
 
     return connector_attach_argv(host, target.project, state)
@@ -189,31 +192,63 @@ def document_name() -> str:
 # ---------------------------------------------------------------------------
 
 
-def parse_expose(values: tuple[str, ...]) -> dict[str, list[str]]:
+def parse_expose(values: tuple[str, ...], *, what: str = "--expose") -> dict[str, list[str]]:
     """Parse repeated ``--expose HOST/PROJECT`` values into ``{host: [project, ...]}``.
 
     Splits on the LAST ``/`` (a project name never contains one, but a
     host name may, e.g. ``proxmox-1/dev`` — data-model.md E7). Raises
     :class:`PreconditionError` for a malformed value or an invalid project
-    name; never calls the playbook (pre-flight, contracts/cli.md).
+    name; never calls the playbook (pre-flight, contracts/cli.md). *what*
+    names the value in those messages (``remo connector expose`` passes
+    ``HOST/PROJECT``, its positional argument).
     """
     exposed: dict[str, list[str]] = {}
     for value in values:
         if "/" not in value:
-            raise PreconditionError(f"invalid --expose value '{value}': expected HOST/PROJECT")
+            raise PreconditionError(f"invalid {what} value '{value}': expected HOST/PROJECT")
         host, _, project = value.rpartition("/")
         if not host or not project:
             raise PreconditionError(
-                f"invalid --expose value '{value}': both HOST and PROJECT are required"
+                f"invalid {what} value '{value}': both HOST and PROJECT are required"
             )
         try:
             validate_project_name(project)
         except ValueError as exc:
-            raise PreconditionError(f"invalid project in --expose '{value}': {exc}") from exc
+            raise PreconditionError(f"invalid project in {what} '{value}': {exc}") from exc
         projects = exposed.setdefault(host, [])
         if project not in projects:
             projects.append(project)
     return exposed
+
+
+def _exposable_hosts(
+    exposures: dict[str, list[str]], all_hosts: list[KnownHost], *, what: str = "--expose"
+) -> list[KnownHost]:
+    """The registry entries behind *exposures*' hosts, refusing any host a
+    connector cannot reach directly (unknown, SSM-only, or this machine)."""
+    exposed_hosts: list[KnownHost] = []
+    for host_name in exposures:
+        entry = next((h for h in all_hosts if h.name == host_name), None)
+        if entry is None:
+            raise PreconditionError(
+                f"{what} names unknown host '{host_name}'; register it first with 'remo add' "
+                "(or a provider create/sync)"
+            )
+        if entry.access_mode == "ssm":
+            raise PreconditionError(
+                f"{what} host '{host_name}' is reachable only via AWS SSM; exposed hosts must "
+                "be directly reachable from the connector"
+            )
+        if not get_host_access(entry).remote:
+            # The local host: its address is `localhost` — from the connector
+            # that is the connector itself (spec 029: it is never reached over
+            # SSH). Asked of the access seam, not a type literal (Principle II).
+            raise PreconditionError(
+                f"{what} host '{host_name}' is this machine's local host; it cannot be "
+                "reached from a connector"
+            )
+        exposed_hosts.append(entry)
+    return exposed_hosts
 
 
 def _connection_vars(host: KnownHost) -> dict[str, str]:
@@ -474,28 +509,7 @@ def prepare_enroll(
         )
 
     exposures = parse_expose(expose)
-    exposed_hosts: list[KnownHost] = []
-    for host_name in exposures:
-        entry = next((h for h in all_hosts if h.name == host_name), None)
-        if entry is None:
-            raise PreconditionError(
-                f"--expose names unknown host '{host_name}'; register it first with 'remo add' "
-                "(or a provider create/sync)"
-            )
-        if entry.access_mode == "ssm":
-            raise PreconditionError(
-                f"--expose host '{host_name}' is reachable only via AWS SSM; exposed hosts must "
-                "be directly reachable from the connector"
-            )
-        if not get_host_access(entry).remote:
-            # The local host: its address is `localhost` — from the connector
-            # that is the connector itself (spec 029: it is never reached over
-            # SSH). Asked of the access seam, not a type literal (Principle II).
-            raise PreconditionError(
-                f"--expose host '{host_name}' is this machine's local host; it cannot be "
-                "reached from a connector"
-            )
-        exposed_hosts.append(entry)
+    exposed_hosts = _exposable_hosts(exposures, all_hosts)
 
     resolved_remo_version: str | None = None
     release_wheel: ReleaseWheel | None = None
@@ -644,6 +658,189 @@ def run_enroll(plan: EnrollPlan, *, code: str | None, verbose: bool) -> int:
         )
 
     return status(name)
+
+
+# ---------------------------------------------------------------------------
+# Issue #210: change one exposed pair without re-enrolling
+# ---------------------------------------------------------------------------
+
+#: The connector-side script `expose`/`unexpose` pipe over SSH (stdlib only;
+#: see its module docstring for the contract).
+_EXPOSURE_EDIT_SCRIPT = "connector_exposure_edit.py"
+EXPOSURE_EDIT_TIMEOUT_S = 30.0
+
+
+class ExposureOutcome(StrEnum):
+    """What `remo connector expose`/`unexpose` did (the JSON `outcome`)."""
+
+    EXPOSED = "exposed"
+    ALREADY_EXPOSED = "already-exposed"
+    UNEXPOSED = "unexposed"
+    NOT_EXPOSED = "not-exposed"
+
+
+@dataclass(frozen=True)
+class ExposureChange:
+    connector: str
+    host: str
+    project: str
+    outcome: ExposureOutcome
+    exposures: list[dict[str, object]]
+
+    @property
+    def changed(self) -> bool:
+        return self.outcome in (ExposureOutcome.EXPOSED, ExposureOutcome.UNEXPOSED)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "connector": self.connector,
+            "host": self.host,
+            "project": self.project,
+            "outcome": str(self.outcome),
+            "changed": self.changed,
+            "exposures": self.exposures,
+        }
+
+    def message(self) -> str:
+        pair = f"{self.host}/{self.project}"
+        return {
+            ExposureOutcome.EXPOSED: f"Exposed {pair} on connector {self.connector}.",
+            ExposureOutcome.ALREADY_EXPOSED: (
+                f"{pair} is already exposed on connector {self.connector}; nothing changed."
+            ),
+            ExposureOutcome.UNEXPOSED: (
+                f"Unexposed {pair} on connector {self.connector}. Sessions already "
+                "attached keep running until they end."
+            ),
+            ExposureOutcome.NOT_EXPOSED: (
+                f"{pair} is not exposed on connector {self.connector}; nothing changed."
+            ),
+        }[self.outcome]
+
+
+def exposure_edit_script() -> str:
+    """The text of the connector-side exposure editor."""
+    return (
+        importlib.resources.files("remo_cli.core")
+        .joinpath(_EXPOSURE_EDIT_SCRIPT)
+        .read_text(encoding="utf-8")
+    )
+
+
+def exposure_edit_command(op: str, host: str, project: str) -> str:
+    """The remote command line: the script arrives on stdin, every value is
+    one shell-quoted argument (never spliced into code)."""
+    return shlex.join(["sudo", "-n", "python3", "-I", "-", op, STATE_DIR_DEFAULT, host, project])
+
+
+def _enroll_hint(name: str) -> str:
+    return (
+        f"remo connector enroll {name} --activation-id ID --region REGION "
+        "--expose HOST/PROJECT ... (the full set)"
+    )
+
+
+def _refusal_error(name: str, code: str, detail: str) -> PreconditionError:
+    if code == "not-enrolled":
+        return PreconditionError(
+            f"'{name}' is not an enrolled connector ({detail}). Enroll it first: "
+            + _enroll_hint(name)
+        )
+    if code == "host-not-in-registry":
+        return PreconditionError(
+            f"Connector '{name}' cannot reach that host yet ({detail}). Exposing a new host "
+            "also authorizes the connector on it and pins its host key, which only "
+            f"enrollment does: {_enroll_hint(name)}"
+        )
+    if code in ("exposure-missing", "exposure-unreadable", "exposure-invalid"):
+        return PreconditionError(
+            f"Connector '{name}' has no usable exposure file ({detail}); nothing was "
+            f"changed. Re-run enrollment to rewrite it: {_enroll_hint(name)}"
+        )
+    if code == "registry-unreadable":
+        return PreconditionError(
+            f"Connector '{name}' has no usable registry ({detail}); nothing was changed. "
+            f"Re-run enrollment: {_enroll_hint(name)}"
+        )
+    return PreconditionError(f"Connector '{name}' refused the change ({code}: {detail}).")
+
+
+def change_exposure(name: str, pair: str, *, expose: bool) -> ExposureChange:
+    """Expose (or unexpose) one HOST/PROJECT on connector *name* by editing
+    its ``exposure.json`` in place over SSH — no automation, no agent or
+    identity change (issue #210). ``enroll --expose`` stays the
+    full-convergence path.
+
+    HOST/PROJECT is validated as ``enroll --expose`` validates it; exposing
+    also requires HOST to be a host a connector can reach. Unexposing only
+    checks the syntax, so a pair whose host has since left this machine's
+    registry can still be withdrawn.
+    """
+    all_hosts = get_known_hosts()
+    connector_host = next((h for h in all_hosts if h.name == name), None)
+    if connector_host is None:
+        raise PreconditionError(f"No environment named '{name}' is registered.")
+
+    parsed = parse_expose((pair,), what="HOST/PROJECT")
+    host, projects = next(iter(parsed.items()))
+    project = projects[0]
+    if expose:
+        _exposable_hosts(parsed, all_hosts, what="HOST/PROJECT")
+
+    op = "expose" if expose else "unexpose"
+    argv = get_host_access(connector_host).probe_argv(
+        connector_host, exposure_edit_command(op, host, project)
+    )
+    try:
+        result = subprocess.run(
+            argv,
+            input=exposure_edit_script(),
+            capture_output=True,
+            text=True,
+            timeout=EXPOSURE_EDIT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OperationFailedError(
+            f"Could not change the exposure on '{name}': no answer within "
+            f"{EXPOSURE_EDIT_TIMEOUT_S:.0f}s. Check that 'remo shell {name}' works."
+        ) from exc
+    except OSError as exc:
+        raise OperationFailedError(f"Could not reach '{name}': {exc}") from exc
+
+    doc: object = None
+    lines = result.stdout.strip().splitlines()
+    if lines:
+        try:
+            doc = json.loads(lines[-1])
+        except json.JSONDecodeError:
+            doc = None
+
+    if isinstance(doc, dict) and result.returncode == 0:
+        try:
+            outcome = ExposureOutcome(str(doc.get("outcome")))
+        except ValueError:
+            outcome = None
+        exposures = doc.get("exposures")
+        if outcome is not None and isinstance(exposures, list):
+            return ExposureChange(
+                connector=name, host=host, project=project, outcome=outcome, exposures=exposures
+            )
+
+    refused = doc.get("refused") if isinstance(doc, dict) else None
+    if isinstance(refused, dict):
+        code = str(refused.get("code", ""))
+        detail = str(refused.get("message", ""))
+        if result.returncode == 3:
+            raise _refusal_error(name, code, detail)
+        raise OperationFailedError(f"Could not change the exposure on '{name}': {detail}")
+
+    stderr_lines = result.stderr.strip().splitlines()
+    reason = stderr_lines[-1] if stderr_lines else f"exit status {result.returncode}"
+    raise OperationFailedError(
+        f"Could not change the exposure on '{name}' ({reason}). Check that "
+        f"'remo shell {name}' works, that its SSH user has passwordless sudo, and that "
+        "python3 is installed there."
+    )
 
 
 def status(name: str) -> int:

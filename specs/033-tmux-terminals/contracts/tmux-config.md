@@ -63,6 +63,16 @@ optional name only); `remain-on-exit off`; `history-limit 50000`.
   names go below 44; with one terminal the hint shortens below 44.)
 - `pane-border-status off`; no borders (one pane per window).
 - `--bare` viewers set `status off` on their own session (spec 032).
+- *(Added 2026-12-23, T070(c), issue #312:)* the project status segment,
+  between the tabs and the hint, at the right:
+  `#{?#{&&:#{@remo_status},#{e|>=:#{client_width},#{?#{e|>:#{session_windows},1},100,60}}},#(#{@remo_term_cmd} status-line) ,}`.
+  Only viewers started with `--status on` have `@remo_status`; tmux expands
+  only the chosen branch of a conditional, so for everyone else the command
+  never runs. It shows at 60 columns or more with one terminal and 100 or more
+  with tabs, so it is the first thing to go as the row narrows, before the hint
+  shortens or a tab is touched. It is outside the hint's `user|detach` range.
+  Its text (at most about 35 columns) is inert: see `status-line` in
+  remo-term.md.
 
 ## Mouse (FR-122, FR-123)
 

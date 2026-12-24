@@ -223,7 +223,9 @@ enrollment for a connector with only legacy key types to add a verified
 Ed25519 pin. A changed Ed25519 pin requires explicit rotation. See
 [SSH host trust](ssh-host-trust.md).
 Re-running enrollment with the same inputs is a no-op; re-running with a
-different `--expose` set converges the exposure file to that set.
+different `--expose` set converges the exposure file to that set. To add or
+remove a single pair without re-running enrollment, see
+[Changing what is exposed](#changing-what-is-exposed).
 
 **Re-running needs no activation code** (Amendment, spec 037). Activation
 codes are single-use, so enrollment first asks the connector, over SSH,
@@ -269,6 +271,47 @@ are mutually exclusive.
   refusals name it. Release candidates are GitHub pre-releases (tag
   `rc-<version>`), never published to a package index; enrollment installs
   them from the release manifest exactly like a final release.
+
+### Changing what is exposed
+
+```bash
+remo connector expose lab lab/docs      # expose one more host/project pair
+remo connector unexpose lab lab/blog    # stop exposing one pair
+```
+
+These edit the connector's exposure file in place over SSH (with `sudo -n`,
+like `status`) and change nothing else: no automation runs, the agent, the
+pinned `remo`, the identity and the registration are untouched, and no
+activation code is involved. `HOST/PROJECT` is checked exactly as
+`enroll --expose` checks it (split on the last `/`, the project name
+validated, and for `expose` the host must be registered here and directly
+reachable). The file is rewritten atomically — a temporary file in the same
+directory, owner-only (`0600`), owned by the connector's run-as user, renamed
+over the old one — in the same format enrollment writes, so a later
+enrollment with the same set reports no change. The connector's own
+`python3` (which enrollment's automation already needs) runs the edit.
+
+- Exposing a pair that is already exposed, or unexposing one that is not,
+  says so, changes nothing and exits 0.
+- `expose` works only for a host the connector can already reach — one that
+  was exposed at enrollment, even if all its projects have since been
+  unexposed. A new host also needs the connector's identity authorized on it
+  and its host key pinned from the connector's network, which only
+  enrollment does: re-run `remo connector enroll ... --expose` with the full
+  set.
+- A connector that is not enrolled, or whose exposure file is missing,
+  unreadable or not a valid version-1 exposure file, is refused and the file
+  is left exactly as it was. Re-run enrollment to rewrite it.
+- `unexpose` stops new sessions to the pair; a session already attached keeps
+  running until it ends (cut it off with `aws ssm terminate-session`, below).
+- `--json` prints one document:
+  `{"schema": 1, "exposure": {"connector", "host", "project", "outcome",
+  "changed", "exposures": [{"host", "projects"}]}}`, where `outcome` is
+  `exposed`, `already-exposed`, `unexposed` or `not-exposed` and `exposures`
+  is the connector's exposure list after the command.
+
+`enroll --expose` stays the way to set the whole list at once, and to recover
+from drift.
 
 ### Status and revocation
 
@@ -341,7 +384,7 @@ document does not hardcode a number.
 | `bad-target` | The `target` value didn't decode to the v1 JSON shape | Re-encode it: `base64.urlsafe_b64encode(json.dumps({"v":1,"host":H,"project":P}, separators=(",",":")).encode()).rstrip(b"=")` |
 | `unsupported-version` | The client sent a newer `v` than this connector's `remo` speaks | Update `remo` on the connector, or use a client that speaks the connector's document version |
 | `invalid-name` | The decoded host or project fails Remo's own validators, or the project exceeds the 255-byte contract cap | Fix the name |
-| `not-exposed` | The host/project pair (or the whole exposure set) isn't exposed on this connector | `remo connector enroll <connector> ... --expose HOST/PROJECT` |
+| `not-exposed` | The host/project pair (or the whole exposure set) isn't exposed on this connector | `remo connector expose <connector> HOST/PROJECT` (a host not exposed at enrollment: `remo connector enroll <connector> ... --expose HOST/PROJECT`) |
 | `run-as-not-in-effect` | The session ran as uid 0 or `ssm-user` — Run As isn't taking effect | Configure Session Manager Run As (preference or `SSMSessionRunAs` tag) to the connector's run-as user, exactly as `remo connector status` reports it |
 | `config-unreadable` | A connector state file is missing, unreadable, or malformed (path named in the message) | Re-run `remo connector enroll` |
 | `ssh-missing` | No `ssh` executable on the connector's `PATH` | `apt install openssh-client` on the connector |
