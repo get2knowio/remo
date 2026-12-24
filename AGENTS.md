@@ -25,7 +25,8 @@ Principle IX is a human gate — see [Pre-release testing](#pre-release-testing-
 ## Active Technologies
 - Ansible 2.14+ / YAML + `ansible.builtin`, `community.general` (existing), Incus CLI (local) (002-incus-container-support)
 - N/A (Incus storage pools already configured by 001-bootstrap-incus-host) (002-incus-container-support)
-- Python 3.11+ + Click (CLI framework), InquirerPy (interactive picker), boto3 (unconditional runtime dependency, used by the CLI's own lazy `import boto3` in `providers/aws.py` and by the Ansible `amazon.aws`/`community.aws` collections), hcloud (unconditional runtime dependency, consumed by the Ansible layer, not the CLI's own Python code) (003-python-cli-rewrite)
+- Python 3.13+ (floor raised from 3.11 with the move to ansible-core 2.22, #271) + Click (CLI framework), InquirerPy (interactive picker), boto3 (unconditional runtime dependency, used by the CLI's own lazy `import boto3` in `providers/aws.py` and by the Ansible `amazon.aws`/`community.aws` collections), hcloud (unconditional runtime dependency, consumed by the Ansible layer, not the CLI's own Python code) (003-python-cli-rewrite)
+- ansible-core 2.22.x (`>=2.22.0,<2.23.0`): the first release that runs on Python 3.15, and it needs Python >= 3.13 on the control node; managed hosts still need only Python 3.9+, so Ubuntu 22.04/24.04 and Debian 12 hosts are unaffected. Collection floors in the three `requirements.yml` files follow the Ansible 15.1.0 package, which was validated against 2.22.1. CI tests 3.13/3.14/3.15; the images use `python:3.15-slim` (#271)
 - Versioned JSON registry (`~/.config/remo/registry.json`, format v2 — named fields per type, no positional overloading; single accessor `core/registry.py` owns parse/serialize/validate/lock/migrate for CLI, providers, and the web service). Legacy `~/.config/remo/known_hosts` (colon-delimited) is read-only migration input, lazily migrated to v2 on first CLI read and renamed to `known_hosts.v1.bak`. (003-python-cli-rewrite; superseded by 015-registry-v2)
 - Cross-provider snapshot model (`models/snapshot.py`) + shared helpers in `core/snapshot.py` (name generator, validator, table formatter, destroy-time cleanup hook). No new runtime deps. (005-provider-snapshots)
 - FastAPI/Uvicorn + WebSockets (backend, optional `web` extra), TypeScript/Vite/React + xterm.js (frontend), Bash (`remo-host` host command templated by Ansible) (010-web-session-interface)
@@ -486,9 +487,9 @@ made conditional to get a build green — fix the code or amend the gate by PR.
 
 | Gate | Command | Enforces |
 |------|---------|----------|
-| Tests (3.11/3.12/3.13) | `uv run pytest` (core only: synced with `--no-extra hetzner --no-extra ec2`) | Principles III, VI, VII |
-| Hetzner plugin (3.11/3.12/3.13) | `uv run pytest plugins/hetzner/tests` + ruff/mypy on `plugins/hetzner/src` | Principles II, VI |
-| EC2 plugin (3.11/3.12/3.13) | `uv run pytest plugins/ec2/tests` + ruff/mypy on `plugins/ec2/src` | Principles II, VI |
+| Tests (3.13/3.14/3.15) | `uv run pytest` (core only: synced with `--no-extra hetzner --no-extra ec2`) | Principles III, VI, VII |
+| Hetzner plugin (3.13/3.14/3.15) | `uv run pytest plugins/hetzner/tests` + ruff/mypy on `plugins/hetzner/src` | Principles II, VI |
+| EC2 plugin (3.13/3.14/3.15) | `uv run pytest plugins/ec2/tests` + ruff/mypy on `plugins/ec2/src` | Principles II, VI |
 | Architecture | `uv run pytest tests/unit/test_architecture.py` | Principle I |
 | Docs structure | `uv run pytest tests/unit/test_docs_structure.py` | Principle VIII |
 | Schema drift (Python) | `uv run pytest tests/unit/test_schema_drift.py` | Principle IV |

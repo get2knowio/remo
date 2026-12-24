@@ -1,8 +1,12 @@
 ---
+# Floors: the versions the Ansible 15.1.0 community package ships, i.e. the set
+# that release validated against ansible-core 2.22.1 (remo's pin, #271). Since
+# 2.21, ansible-galaxy skips a collection whose requires_ansible excludes the
+# running core, so every floor here must declare >=2.22-compatible support.
 collections:
   - name: ansible.posix
-    version: ">=2.1.0"
+    version: ">=2.2.2"
   - name: community.general
-    version: ">=12.3.0"
+    version: ">=14.1.0"
   - name: community.crypto
-    version: ">=3.1.0"
+    version: ">=3.6.0"

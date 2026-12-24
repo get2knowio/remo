@@ -13,6 +13,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -112,9 +113,19 @@ def test_no_paid_or_live_lane_is_a_gate(name: str) -> None:
     assert not {f for f, _ in INDEX[name]} & PAID_OR_LIVE, f"{name!r} is a paid/live lane"
 
 
+def _supported_pythons() -> list[str]:
+    """The Python versions remo-cli declares in its classifiers (#271)."""
+    with (ROOT / "pyproject.toml").open("rb") as fh:
+        classifiers = tomllib.load(fh)["project"]["classifiers"]
+    prefix = "Programming Language :: Python :: "
+    return [c[len(prefix) :] for c in classifiers if c.startswith(prefix)]
+
+
 def test_every_required_area_is_covered() -> None:
     names = set(CONTRACT["pull_request"])
-    for version in ("3.11", "3.12", "3.13"):
+    versions = _supported_pythons()
+    assert versions, "pyproject.toml declares no Python version classifiers"
+    for version in versions:
         assert f"Tests (Python {version})" in names
         assert f"Hetzner plugin (Python {version})" in names
         assert f"EC2 plugin (Python {version})" in names

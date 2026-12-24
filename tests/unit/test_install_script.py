@@ -52,6 +52,7 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 _LEAKY_ENV = (
     "REMO_VERSION", "REMO_PRERELEASE", "REMO_REPO_SLUG", "REMO_WITH", "REMO_WITHOUT",
     "REMO_HOME", "XDG_CONFIG_HOME", "REMO_TEST_FIXTURE_ROOT", "SHIM_LOG",
+    "PIPX_DEFAULT_PYTHON",
 )
 
 # Everything install.sh needs besides uv/pipx/curl/sha tools, linked into the
@@ -685,6 +686,85 @@ class TestInstallerSelection:
         source = _script()
         assert not re.search(r"^\s*pip install", source, re.MULTILINE)
         assert "externally-managed" in source, "the reason should be recorded in the script"
+
+
+# ---------------------------------------------------------------------------
+# pipx installs into its own interpreter; remo needs Python >= 3.13 (#271).
+# ---------------------------------------------------------------------------
+
+_FAKE_PYTHON = """#!{bash}
+# Answers the installer's version probe; otherwise runs its script argument with
+# bash, so it can stand on the pipx shim's #! line.
+if [ "$1" = "-c" ]; then echo "{version}"; exit 0; fi
+exec {bash} "$@"
+"""
+_CMD_9 = (
+    '"remo-cli @ https://github.com/get2knowio/remo/releases/download/v9.9.9/'
+    'remo_cli-9.9.9-py3-none-any.whl"'
+)
+
+
+def _fake_python(bin_dir: str, name: str, version: str) -> Path:
+    f = Path(bin_dir) / name
+    f.write_text(_FAKE_PYTHON.format(bash=BASH, version=version), encoding="utf-8")
+    f.chmod(0o755)
+    return f
+
+
+class TestPipxPython:
+    """A distribution's pipx runs on the system Python (Debian 12: 3.11,
+    Ubuntu 24.04: 3.12), below remo 5's floor, and the install then fails with
+    "requires a different Python". uv fetches a Python by itself. The script
+    also installs older releases, so it warns and never refuses."""
+
+    def _dry(self, sandbox, path: str, default: Path | None = None):
+        env = {"PIPX_DEFAULT_PYTHON": str(default)} if default else None
+        r = sandbox.run("--version", "9.9.9", path=path, dry=True, env_extra=env)
+        assert r.returncode == 0, r.stderr
+        return r
+
+    def test_old_pipx_python_warns_with_the_fix(self, sandbox, fake_path) -> None:
+        path = fake_path(pipx=True)
+        old = _fake_python(path, "python3.12", "3.12")
+        r = self._dry(sandbox, path, old)
+        assert r.stdout.strip() == f"pipx install --force {_CMD_9}"
+        assert "pipx runs on Python 3.12" in r.stderr
+        assert "Python 3.13 or later" in r.stderr
+        assert "PIPX_DEFAULT_PYTHON" in r.stderr
+        assert "install uv" in r.stderr
+
+    def test_interpreter_is_read_from_pipx_shebang(self, sandbox, fake_path) -> None:
+        path = fake_path(pipx=True)
+        _fake_python(path, "python3.11", "3.11")
+        pipx = Path(path) / "pipx"
+        body = pipx.read_text(encoding="utf-8").split("\n", 1)[1]
+        pipx.write_text("#!/usr/bin/env python3.11\n" + body, encoding="utf-8")
+        r = self._dry(sandbox, path)
+        assert "pipx runs on Python 3.11" in r.stderr
+
+    def test_new_enough_pipx_python_is_quiet(self, sandbox, fake_path) -> None:
+        path = fake_path(pipx=True)
+        cur = _fake_python(path, "python3.13", "3.13")
+        r = self._dry(sandbox, path, cur)
+        assert r.stdout.strip() == f"pipx install --force {_CMD_9}"
+        assert "3.13 or later" not in r.stderr
+
+    def test_unidentifiable_interpreter_is_quiet(self, sandbox, fake_path) -> None:
+        """The stock shim's #! names bash, not a Python: nothing to judge."""
+        path = fake_path(pipx=True)
+        r = self._dry(sandbox, path)
+        assert "3.13 or later" not in r.stderr
+
+    def test_full_run_still_installs_after_the_warning(self, sandbox, fake_path) -> None:
+        path = fake_path(pipx=True)
+        old = _fake_python(path, "python3.12", "3.12")
+        r = sandbox.run(
+            "--prerelease", "9.9.9rc1", path=path,
+            env_extra={"PIPX_DEFAULT_PYTHON": str(old)},
+        )
+        assert r.returncode == 0, r.stderr
+        assert "pipx runs on Python 3.12" in r.stderr
+        assert len(sandbox.installs("pipx")) == 1
 
 
 # ---------------------------------------------------------------------------

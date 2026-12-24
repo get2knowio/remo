@@ -167,7 +167,7 @@ image: ghcr.io/get2knowio/remo-web:5.0.0rc1
 ### Prerequisites
 
 - Linux or macOS (see [Windows](#windows) below)
-- Python 3.11+
+- Python 3.13+ (the installer's uv fetches one if your system Python is older)
 - SSH key pair (`~/.ssh/id_rsa`)
 - [uv](https://docs.astral.sh/uv/) (recommended) or [pipx](https://pipx.pypa.io/)
   — the installer sets up `uv` for you if you have neither

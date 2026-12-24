@@ -8,7 +8,7 @@ version = "4.4.2"  # x-release-please-version
 description = "AWS EC2 provider plugin for remo"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 dependencies = [
     # Lockstep (#345): this plugin carries remo-cli's version and requires at
     # least that remo-cli. release-please bumps both marked lines with every
@@ -18,8 +18,9 @@ dependencies = [
     "remo-cli>=4.4.2",  # x-release-please-version
     # Two consumers: provider.py's own lazy `import boto3`, AND the
     # amazon.aws/community.aws Ansible collections, which import it under
-    # ansible_playbook_python -- the same environment remo runs in.
-    "boto3",
+    # ansible_playbook_python -- the same environment remo runs in. The floor
+    # is amazon.aws 12's minimum (the collection floor in requirements.yml).
+    "boto3>=1.38.23",
 ]
 
 [project.entry-points."remo.providers"]
