@@ -103,7 +103,7 @@ it fails the build rather than quietly skipping the document.
 
 `tests/unit/test_docs_structure.py`. It runs automatically as part of `uv run pytest`,
 which already gates every pull request via the `test` job in
-`.github/workflows/ci.yml` (Python 3.11/3.12/3.13) — no separate CI step is needed.
+`.github/workflows/ci.yml` (Python 3.13/3.14/3.15) — no separate CI step is needed.
 
 To run just this check locally:
 

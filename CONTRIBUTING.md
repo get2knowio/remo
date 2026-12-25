@@ -78,7 +78,7 @@ environments, so a core change cannot pass by accident on a plugin's
 dependencies:
 
 ```bash
-# core (what the `Tests` job runs on Python 3.11, 3.12 and 3.13)
+# core (what the `Tests` job runs on Python 3.13, 3.14 and 3.15)
 uv sync --all-extras --no-extra hetzner --no-extra ec2
 uv run --no-sync pytest
 
@@ -401,7 +401,7 @@ We use [Semantic Versioning](https://semver.org/):
 ### Required checks and auto-merge (maintainer action)
 
 `.github/required-checks.json` is the deterministic pull-request gate: Python
-3.11–3.13 tests (core and each plugin), Ruff + mypy, the frontend, the wheel
+3.13–3.15 tests (core and each plugin), Ruff + mypy, the frontend, the wheel
 install smoke, Tier 2 install on Linux and macOS, the Docker image build, the
 host scripts, fish completion, CodeQL and dependency review. Paid cloud smoke
 tests and the scheduled cleanup run on `main`/schedule only and are never

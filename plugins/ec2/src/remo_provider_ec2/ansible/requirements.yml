@@ -1,8 +1,10 @@
 ---
 # Installed by core/ansible_runner.run_playbook(playbook_dir=) under this
 # plugin's own collections marker, after remo's own requirements.yml.
+# Floors follow the Ansible 15.1.0 package (validated against ansible-core
+# 2.22.1, remo's pin; #271). amazon.aws 12 needs boto3/botocore >= 1.38.23.
 collections:
   - name: amazon.aws
-    version: ">=11.1.0"
+    version: ">=12.1.0"
   - name: community.aws
-    version: ">=11.0.0"
+    version: ">=12.0.0"

@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -107,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -264,9 +264,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      # Pinned for the same reason as the macOS host-script job (#271).
       - name: Install dependencies
-        run: uv sync --python 3.13 --all-extras --no-extra hetzner --no-extra ec2
+        run: uv sync --all-extras --no-extra hetzner --no-extra ec2
 
       - name: Run the Tier 2 install suite
         env:
@@ -318,10 +317,8 @@ jobs:
       - name: Install the host-script prerequisites
         run: brew install bash tmux fzf shellcheck rsync
 
-      # Pinned: uv otherwise picks the runner's newest CPython (3.15), where
-      # ansible-core 2.19 crashes on import (#271) and every playbook test fails.
       - name: Install dependencies
-        run: uv sync --python 3.13 --all-extras --no-extra hetzner --no-extra ec2
+        run: uv sync --all-extras --no-extra hetzner --no-extra ec2
 
       # The runner image ships GNU tar as gtar; a stock Mac has only BSD tar.
       # Ansible's unarchive prefers gtar, so with it present `remo local
@@ -414,7 +411,7 @@ jobs:
           uv run ruff format --check --exclude src/remo_cli/web
           src/remo_cli scripts/release_manifest.py scripts/release_integrity.py
 
-      # mypy analyses against python_version = "3.11" from [tool.mypy], so the
+      # mypy analyses against python_version = "3.13" from [tool.mypy], so the
       # result is independent of whichever interpreter uv resolves here. The
       # `web` extra must be installed (it is, via --all-extras) or every
       # src/remo_cli/web/ module degrades to Any and the gate goes blind.

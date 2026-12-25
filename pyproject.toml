@@ -8,7 +8,7 @@ version = "4.4.2"
 description = "Remote development environment CLI"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 # Advisory only -- no installer enforces these. remo is POSIX-only (core/
 # registry.py needs fcntl; the Ansible control node has no Windows support), and
 # the only hard install-time gate would be platform-tagged wheels instead of the
@@ -21,16 +21,16 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS :: MacOS X",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development",
     "Topic :: System :: Systems Administration",
 ]
 dependencies = [
     "click>=8.1",
     "InquirerPy>=0.3.4",
-    "ansible-core>=2.18.0,<2.20.0",
+    "ansible-core>=2.22.0,<2.23.0",
 ]
 
 [project.optional-dependencies]
@@ -124,6 +124,6 @@ line-length = 100
 select = ["E4", "E7", "E9", "F"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.13"
 files = ["src"]
 ignore_missing_imports = true

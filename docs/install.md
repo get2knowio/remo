@@ -214,6 +214,15 @@ Choose the `--with` list from what you had (`remo providers` shows the plugins).
   `brew install rsync` ([copy rules](transports.md#copy-rules)).
 - Parity with try-hola/hola's `cli-install.sh`: `--version`, `--prerelease`
   (alias `--pre-release`), `REMO_VERSION`, `REMO_PRERELEASE`, `REMO_REPO_SLUG`.
+- remo 5 needs Python 3.13 or later on the workstation (ansible-core 2.22,
+  the first release that runs on Python 3.15, requires it). With uv this
+  costs nothing: uv fetches a suitable Python when the system one is older.
+  pipx installs into the Python it runs on, which for a distribution's pipx is
+  the system Python (3.11 on Debian 12, 3.12 on Ubuntu 24.04). The installer
+  warns when it can tell; point pipx at a newer Python with
+  `PIPX_DEFAULT_PYTHON=/path/to/python3.13`, or install uv and run the
+  installer again. Hosts are unaffected: ansible-core 2.22 still manages hosts
+  with Python 3.9 or later, so Ubuntu 22.04 and Debian 12 hosts keep working.
 - Windows shells (Git Bash, MSYS2, Cygwin) are refused; use WSL2.
 - `--dry-run` reads release metadata and the manifest, then prints the install
   commands using wheel URLs in place of local files. It skips wheel downloads

@@ -81,9 +81,8 @@ Full capability table: [transports](transports.md).
 
 | Combination | Status | Evidence | Notes |
 |---|---|---|---|
-| Python 3.11, 3.12, 3.13 | **Supported** | `lane:ci#test`, `lane:ci#plugin-hetzner`, `lane:ci#plugin-ec2` | |
-| Python 3.14 | **Unverified** | NOT RUN — #363 | Allowed by `requires-python = ">=3.11"`; nothing has installed or tested it. |
-| Python 3.15 and later | **Unsupported** | #271 | The pinned `ansible-core` 2.19 crashes on import under 3.15, so remo cannot run host plays there. |
+| Python 3.13, 3.14, 3.15 | **Supported** | `lane:ci#test`, `lane:ci#plugin-hetzner`, `lane:ci#plugin-ec2` | Runs `ansible-core` 2.22. The images use Python 3.15. |
+| Python 3.11, 3.12 | **Unsupported** | #271 | `ansible-core` 2.22, the first release that supports Python 3.15, needs Python 3.13 or later on the workstation. The installer's uv fetches a newer Python by itself; see [install notes](install.md#notes) for pipx. remo 4.x still runs on 3.11 and 3.12. |
 
 ## Optional components
 

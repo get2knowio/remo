@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from enum import Enum
 from pathlib import Path
 
@@ -275,12 +276,25 @@ def _check_registry() -> str:
     # 1000 mounting a 0700 ~/.config/remo produces exactly this. Report it
     # as "unreadable" (callers turn that into a 503 / a [FAIL] line with
     # remediation) rather than crashing.
+    # os.stat, not Path.exists(): from Python 3.15 `exists()` returns False
+    # on EACCES instead of raising, which would read an unreadable registry
+    # as an absent one ("ok", zero hosts). stat() tells the two apart on
+    # every version: FileNotFoundError is absent, any other OSError is
+    # "cannot look".
     try:
-        if not path.parent.is_dir():
+        if not stat.S_ISDIR(os.stat(path.parent).st_mode):
             return "missing"
-        if path.exists() and not os.access(path, os.R_OK):
-            return "unreadable"
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
     except OSError:
+        return "unreadable"
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return "ok"
+    except OSError:
+        return "unreadable"
+    if not os.access(path, os.R_OK):
         return "unreadable"
     return "ok"
 

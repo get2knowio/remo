@@ -32,7 +32,7 @@ RUN npm ci && npm run build
 # Builds the remo-cli wheel plus one wheel per first-party provider plugin
 # (plugins/*, each its own distribution) so the runtime stage doesn't need
 # build tools (hatchling) installed — mirrors the repo-root Dockerfile's approach.
-FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS wheel-builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS wheel-builder
 
 WORKDIR /build
 
@@ -48,7 +48,7 @@ RUN pip wheel --no-deps --wheel-dir /build/wheels . plugins/*/
 # ---------------------------------------------------------------------------
 # Stage 3: runtime
 # ---------------------------------------------------------------------------
-FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS runtime
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS runtime
 
 # Enables arch-specific package selection below (docker buildx sets this
 # automatically for multi-arch builds; amd64/arm64 per SC-006).

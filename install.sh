@@ -267,6 +267,7 @@ choose_installer() {
     if command -v pipx &>/dev/null; then
         INSTALLER="pipx"
         print_info "Found pipx: $(pipx --version). Using it rather than installing uv."
+        check_pipx_python
         return
     fi
 
@@ -277,6 +278,55 @@ choose_installer() {
         return
     fi
     install_uv
+}
+
+# pipx installs into the interpreter it runs on itself (or PIPX_DEFAULT_PYTHON).
+# remo 5 needs Python 3.13 or later (ansible-core 2.22, #271), while a
+# distribution's pipx runs on the system Python: 3.11 on Debian 12, 3.12 on
+# Ubuntu 24.04. There the install fails with "requires a different Python".
+# uv has no such problem (it fetches a suitable Python by itself), so say so up
+# front. Only a warning: this script also installs older releases, which still
+# run on those Pythons.
+
+# The interpreter pipx will install with: PIPX_DEFAULT_PYTHON, else the
+# interpreter named on pipx's own #! line. Prints nothing when it cannot tell.
+pipx_default_python() {
+    if [ -n "${PIPX_DEFAULT_PYTHON:-}" ]; then
+        echo "${PIPX_DEFAULT_PYTHON}"
+        return 0
+    fi
+    local pipx_bin line
+    local -a words
+    pipx_bin="$(command -v pipx)" || return 0
+    [ -f "${pipx_bin}" ] || return 0
+    IFS= read -r line < "${pipx_bin}" || return 0
+    case "${line}" in
+        '#!'*) line="${line#??}" ;;
+        *) return 0 ;;
+    esac
+    read -r -a words <<< "${line}"
+    [ "${#words[@]}" -gt 0 ] || return 0
+    # `#!/usr/bin/env <interpreter>` names it in the second word.
+    if [ "$(basename "${words[0]}")" = "env" ]; then
+        [ "${#words[@]}" -gt 1 ] || return 0
+        words=("${words[@]:1}")
+    fi
+    case "$(basename "${words[0]}")" in
+        python*) echo "${words[0]}" ;;
+    esac
+}
+
+check_pipx_python() {
+    local interpreter version
+    interpreter="$(pipx_default_python)"
+    [ -n "${interpreter}" ] || return 0
+    version="$("${interpreter}" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+    case "${version}" in
+        3.[0-9]|3.[0-9][0-9]) ;;
+        *) return 0 ;;
+    esac
+    [ "${version#3.}" -ge 13 ] && return 0
+    print_warning "pipx runs on Python ${version}, and remo 5 needs Python 3.13 or later. If the install fails with \"requires a different Python\", set PIPX_DEFAULT_PYTHON to a Python 3.13 or later and run this script again, or install uv (it fetches a suitable Python by itself)." >&2
 }
 
 # Install uv if not present
