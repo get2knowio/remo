@@ -266,6 +266,16 @@ def test_tab_click_binding_selects_the_clicked_window_and_the_hint_detaches(serv
     assert "select-window -t =" in line
 
 
+def test_every_detach_turns_destroy_unattached_off_first(server: Server) -> None:
+    """#413: tmux 3.4 can crash when it destroys a grouped viewer session as it detaches."""
+    server.start()
+    prefix = _by_key(server.run("list-keys", "-T", "prefix").splitlines())["d"]
+    click = next(line for line in server.run("list-keys", "-T", "root").splitlines() if "MouseDown1Status" in line)
+    for binding in (prefix, click):
+        assert "destroy-unattached off" in binding, binding
+        assert binding.index("destroy-unattached off") < binding.index("detach-client"), binding
+
+
 # ---------------------------------------------------------------- keys (US2)
 
 OD_PANE = "stty raw -echo; dd bs=1 count={n} 2>/dev/null | od -An -tx1 -v > {out}"

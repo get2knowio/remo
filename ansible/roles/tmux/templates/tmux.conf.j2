@@ -15,7 +15,13 @@ set -g prefix C-]
 set -g prefix2 None
 unbind -a -T prefix
 
-bind d detach-client
+# A viewer's session is marked destroy-unattached (remo-term attach_viewer).
+# On tmux 3.4, tmux destroying a grouped session that way as its client
+# detaches can crash the whole server, every terminal with it (#413: about one
+# detach in a hundred on a loaded machine). So a detach turns that off first,
+# and remo-term removes the session itself once its client has gone (the same
+# order as the view --exec hook there).
+bind d set-option destroy-unattached off \; detach-client
 bind c run-shell -b "#{@remo_term_cmd} new --select '#{session_name}'"
 bind n next-window
 bind p previous-window
@@ -79,7 +85,7 @@ unbind -q -n MouseDown1Control8
 unbind -q -n MouseDown1Control9
 unbind -q -n WheelUpStatus
 unbind -q -n WheelDownStatus
-bind -n MouseDown1Status if -F "#{==:#{mouse_status_range},detach}" "detach-client" "select-window -t ="
+bind -n MouseDown1Status if -F "#{==:#{mouse_status_range},detach}" "set-option destroy-unattached off ; detach-client" "select-window -t ="
 
 # ---- terminal features ---------------------------------------------------
 set -g escape-time 10
