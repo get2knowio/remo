@@ -11,15 +11,48 @@ INSTALL = (ROOT / "docs" / "install.md").read_text(encoding="utf-8")
 LEDGER = ROOT / "specs" / "038-release-supply-chain" / "qualification.md"
 
 
-def _section(text: str, heading: str) -> str:
-    match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)
-    assert match, f"missing section '## {heading}'"
+def _section(text: str, heading: str, level: int = 2) -> str:
+    hashes = "#" * level
+    match = re.search(
+        rf"^{hashes} {re.escape(heading)}\n(.*?)(?=^#{{1,{level}}} |\Z)", text, re.M | re.S
+    )
+    assert match, f"missing section '{hashes} {heading}'"
     return match.group(1)
+
+
+REPORTING_PROMISE = (
+    "The maintainer, [@pofallon](https://github.com/pofallon), acknowledges every report "
+    "within 7 days. Once a report is confirmed, we share a plan for the fix; we do not "
+    "promise a fix date. We follow a 90-day coordinated-disclosure window."
+)
 
 
 class TestSecurityPolicy:
     def test_keeps_private_reporting(self) -> None:
         assert "Report a vulnerability" in _section(SECURITY, "Reporting a Vulnerability")
+
+    def test_keeps_the_shared_reporting_promise_word_for_word(self) -> None:
+        assert REPORTING_PROMISE in _section(SECURITY, "Reporting a Vulnerability")
+
+    def test_supported_versions_uses_the_shared_template(self) -> None:
+        body = _section(SECURITY, "Supported versions")
+        assert "**Status: rolling.** The latest release is supported." in body
+        assert (
+            "Security fixes ship in a new release on the latest supported line. "
+            "We do not backport them unless a table here says so."
+        ) in body
+        assert "docs/support-matrix.md" in body
+
+    def test_security_model_has_the_shared_headings_in_order(self) -> None:
+        body = _section(SECURITY, "Security model")
+        headings = re.findall(r"^### (.+)$", body, re.M)
+        assert headings == [
+            "What remo trusts",
+            "What it protects, and from whom",
+            "What it does not protect against",
+            "Where secrets and credentials live",
+            "How to verify a release",
+        ]
 
     def test_release_steps_are_in_pipeline_order(self) -> None:
         body = _section(SECURITY, "Release integrity")
@@ -43,7 +76,7 @@ class TestSecurityPolicy:
         assert "sbom.cdx.json" in body
 
     def test_user_verification_commands(self) -> None:
-        body = _section(SECURITY, "Verifying a download")
+        body = _section(SECURITY, "How to verify a release", level=3)
         assert "sha256sum" in body and "shasum -a 256" in body
         assert "manifest.json" in body
         assert "gh attestation verify" in body and "--repo get2knowio/remo" in body
