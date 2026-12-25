@@ -157,7 +157,7 @@ gh attestation verify remo_cli-5.0.0-py3-none-any.whl -R get2knowio/remo
 
 Each release also carries `sbom.cdx.json`, a CycloneDX inventory of the runtime
 dependencies pinned in the release's `uv.lock`, attested the same way. The full
-manual procedure is in [SECURITY.md](../SECURITY.md#verifying-a-download).
+manual procedure is in [SECURITY.md](../SECURITY.md#how-to-verify-a-release).
 
 ## Trust model
 
