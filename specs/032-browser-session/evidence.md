@@ -35,15 +35,22 @@ unpacking and refuses a placeholder.
 | Workstation client (forward argv, probe, secret never printed) | `tests/unit/core/test_ide.py`, `tests/unit/providers/test_ide.py`, `tests/unit/cli/test_ide_cmd.py` |
 | Local prerequisite (`caddy >= 2.11`) | `tests/unit/providers/test_local.py` |
 
+## Owner checks run
+
+- **Local host on macOS (part of T064), 5.0.0rc10.** The owner opened a
+  project's browser editor on their Mac with `remo local` and reported that it
+  worked: the macOS path (the host-side relay into the container's loopback,
+  with a real code-server in a real container) ran end to end, and the editor
+  opened in a browser. This is the owner's report of a single run. It does not
+  cover the failure paths listed under "Not run".
+
 ## Not run
 
 - A real code-server 4.150.0 serving a real workbench, through the door, in a
   real browser, on a Hetzner, EC2, Incus or Proxmox host (T049).
-- A local host on Linux and on macOS (T064). The macOS path (host-side relay
-  into the container's loopback) has never executed on a Mac. Still owed
-  there: the HTTP readiness probe through the bridge against a real
-  code-server in a real container, including a code-server that crashes at
-  start (#374), and a supervisor killed with SIGKILL ending the bridged
-  editor (#373).
+- A local host on Linux (T064).
+- On a Mac, beyond the run above: a code-server that crashes at start, seen
+  through the readiness probe (#374), and a supervisor killed with SIGKILL
+  ending the bridged editor (#373).
 - A sshd with `AllowStreamLocalForwarding` disabled: the refusal path is tested
   against a stub, not a real server.
