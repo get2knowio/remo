@@ -46,11 +46,14 @@ class Host:
         share = self.home / ".local" / "share" / "remo" / "container-tools"
         (share / RELEASE).mkdir(parents=True)
         (share / "CURRENT").write_text(RELEASE + "\n")
+        # The tmux role renders remo-term there; remo_container_tools_present
+        # fingerprints it (#416).
+        (share / RELEASE / "remo-term").write_text("# remo-term\n")
         self.script = self.home / ".local" / "bin" / "remo-session-shell"
         self.script.write_text(render("remo-session-shell.sh.j2"))
         self.launcher = self.script.with_name("project-launch")
         self.launcher.write_text(render("project-launch.sh.j2"))
-        self.tools = Path(tool_path(root / "tools", extra=("sha256sum", "shasum", "find")))
+        self.tools = Path(tool_path(root / "tools", extra=("sha256sum", "shasum", "find", "cksum")))
         self.shims = root / "shims"
         self.shims.mkdir()
         f = self.flags

@@ -90,6 +90,10 @@ bind -n MouseDown1Status if -F "#{==:#{mouse_status_range},detach}" "set-option 
 # ---- terminal features ---------------------------------------------------
 set -g escape-time 10
 set -g default-terminal "tmux-256color"
+# Reset first: this file is also loaded into a running server after an
+# upgrade (remo-term reload_conf_if_changed, #416), and -a would add a copy
+# each time.
+set -su terminal-features
 set -as terminal-features ",*:RGB:extkeys:focus:clipboard"
 set -g extended-keys on
 set -g focus-events on
