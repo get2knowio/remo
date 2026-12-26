@@ -1258,3 +1258,70 @@ def test_no_host_script_puts_a_non_ascii_character_right_after_a_bare_variable()
         if bare.search(line)
     ]
     assert not found, "\n".join(found)
+
+
+# ------------------------------------------------ a changed tmux.conf (#416)
+
+
+def _prefix_binds_d(term: Term) -> bool:
+    return any(line.split()[3:4] == ["d"] for line in term.tmuxcmd("list-keys", "-T", "prefix").splitlines())
+
+
+def _conf_stamp(term: Term) -> str:
+    return term.tmuxcmd("show-options", "-gqv", "@remo_conf").strip()
+
+
+def test_a_new_server_records_the_config_it_loaded(term: Term) -> None:
+    assert term.run("new").returncode == 0
+    assert re.fullmatch(r"[0-9a-f]{8}", _conf_stamp(term)), _conf_stamp(term)
+
+
+def test_a_viewer_loads_a_changed_config_into_the_running_server_and_keeps_its_terminals(term: Term) -> None:
+    for _ in range(2):
+        assert term.run("new").returncode == 0
+    stamp = _conf_stamp(term)
+    pids = term.tmuxcmd("list-panes", "-s", "-t", "=remo", "-F", "#{pane_pid}").split()
+    # A server started on an older tmux.conf: no fingerprint, and a binding
+    # the current file has.
+    term.tmuxcmd("set-option", "-gu", "@remo_conf")
+    term.tmuxcmd("unbind-key", "-T", "prefix", "d")
+    assert not _prefix_binds_d(term)
+    viewer = term.viewer("view")
+    try:
+        wait_for(lambda: _conf_stamp(term) == stamp, what=lambda: f"the reload ({_conf_stamp(term)!r})")
+        assert _prefix_binds_d(term)
+        assert term.tmuxcmd("list-panes", "-s", "-t", "=remo", "-F", "#{pane_pid}").split() == pids
+        assert term.lines() == ["1", "2"]
+    finally:
+        viewer.close()
+
+
+def test_loading_the_config_again_adds_no_terminal_features(term: Term) -> None:
+    assert term.run("new").returncode == 0
+    before = term.tmuxcmd("show-options", "-s", "terminal-features")
+    term.tmuxcmd("source-file", str(term.tools / "tmux.conf"))
+    term.tmuxcmd("source-file", str(term.tools / "tmux.conf"))
+    assert term.tmuxcmd("show-options", "-s", "terminal-features") == before
+    assert before.count("RGB:extkeys:focus:clipboard") == 1
+
+
+def test_a_server_on_another_tmux_version_is_not_reloaded_and_says_so(term: Term) -> None:
+    # The server's record names a tmux that reports another version: a
+    # configuration is only loaded into the version it was written for.
+    other = term.root / "tmux-other-version"
+    other.write_text(f'#!/bin/sh\n[ "$1" = -V ] && {{ echo "tmux 9.9"; exit 0; }}\nexec {term.tmux} "$@"\n', encoding="utf-8")
+    other.chmod(0o755)
+    assert term.run("new", extra=["--tmux", str(other)]).returncode == 0
+    term.tmuxcmd("set-option", "-gu", "@remo_conf")
+    term.tmuxcmd("unbind-key", "-T", "prefix", "d")
+    viewer = term.viewer("view")
+    try:
+        wait_for(
+            lambda: b"settings update once all its terminals are closed" in bytes(viewer.output),
+            what=lambda: f"the version note ({bytes(viewer.output[-300:])!r})",
+        )
+        assert b"remo now uses 9.9" in bytes(viewer.output)
+        assert not _prefix_binds_d(term)
+        assert _conf_stamp(term) == ""
+    finally:
+        viewer.close()
