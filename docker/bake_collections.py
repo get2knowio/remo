@@ -1,4 +1,4 @@
-"""Bake the Galaxy collections the image's remo can need, and seed markers.
+"""Bake the Ansible collections the image's remo can need, and seed markers.
 
 Run once at image build, after remo-cli and its first-party provider plugins
 are installed. Installs remo's own ``ansible/requirements.yml`` and every
@@ -17,7 +17,7 @@ import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 
-from remo_cli.core.ansible_runner import _plugin_marker_name
+from remo_cli.core.ansible_runner import GITHUB_REQUIREMENTS_NAME, _plugin_marker_name
 from remo_cli.core.config import get_ansible_dir
 
 COLLECTIONS_PATH = "/usr/share/ansible/collections"
@@ -35,8 +35,13 @@ def _plugin_requirements() -> list[Path]:
 
 
 def _bake(requirements: Path, marker: Path) -> None:
+    # From the pinned GitHub list beside requirements.yml, never Galaxy: an
+    # outage there must not block an image build (and so a release). The
+    # marker is still the hash of requirements.yml, which is what the runtime
+    # compares; the pinned tags satisfy its floors.
+    pinned = requirements.with_name(GITHUB_REQUIREMENTS_NAME)
     subprocess.run(
-        ["ansible-galaxy", "collection", "install", "-r", str(requirements),
+        ["ansible-galaxy", "collection", "install", "--no-deps", "-r", str(pinned),
          "-p", COLLECTIONS_PATH],
         check=True,
     )

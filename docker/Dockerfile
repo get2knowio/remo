@@ -117,9 +117,16 @@ RUN pip install --no-cache-dir "$(ls /tmp/wheels/remo_cli-*.whl)[web]" \
 # install short-circuits. Each installed provider plugin's requirements.yml
 # is baked the same way under its own marker (docker/bake_collections.py);
 # the entrypoint seeds every marker in /app/collections-seed.
+# They come from each requirements-github.yml (pinned release tags on GitHub),
+# not Galaxy, so a Galaxy outage cannot block a release; ansible-galaxy needs
+# git for that, installed for this step only.
 COPY docker/bake_collections.py /tmp/bake_collections.py
-RUN python /tmp/bake_collections.py /app/collections-seed && \
-    rm /tmp/bake_collections.py
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends git && \
+    python /tmp/bake_collections.py /app/collections-seed && \
+    rm /tmp/bake_collections.py && \
+    apt-get purge -y --auto-remove git && \
+    rm -rf /var/lib/apt/lists/*
 
 # Built frontend assets, placed where REMO_WEB_FRONTEND_DIST_DIR (below)
 # points the running service at.

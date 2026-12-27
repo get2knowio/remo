@@ -109,7 +109,7 @@ from remo_provider_hetzner.provider import PLAYBOOK_DIR
 
 core = get_ansible_dir()
 for name in ("hetzner_site.yml", "hetzner_configure.yml", "hetzner_provision.yml",
-             "hetzner_resize.yml", "hetzner_teardown.yml", "requirements.yml",
+             "hetzner_resize.yml", "hetzner_teardown.yml", "requirements.yml", "requirements-github.yml",
              "group_vars/all.yml", "roles/hetzner_server/tasks/main.yml"):
     assert (PLAYBOOK_DIR / name).is_file(), f"{name} missing from the plugin wheel ({PLAYBOOK_DIR})"
 assert not list(core.glob("hetzner_*.yml")), f"hetzner playbooks still in remo-cli's wheel ({core})"
@@ -136,7 +136,8 @@ from remo_provider_ec2.provider import PLAYBOOK_DIR
 
 core = get_ansible_dir()
 for name in ("aws_site.yml", "aws_configure.yml", "aws_resize.yml", "aws_teardown.yml",
-             "requirements.yml", "group_vars/all.yml", "roles/aws_server/tasks/main.yml"):
+             "requirements.yml", "requirements-github.yml", "group_vars/all.yml",
+             "roles/aws_server/tasks/main.yml"):
     assert (PLAYBOOK_DIR / name).is_file(), f"{name} missing from the plugin wheel ({PLAYBOOK_DIR})"
 assert not list(core.glob("aws_*.yml")), f"aws playbooks still in remo-cli's wheel ({core})"
 assert "amazon.aws" not in (core / "requirements.yml").read_text(), "remo-cli still needs amazon.aws"
