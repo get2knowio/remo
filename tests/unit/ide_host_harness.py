@@ -46,7 +46,7 @@ PYTHON = shutil.which("python3") or "python3"
 TOOLS = (
     "bash sh sed grep awk cat cut date dirname basename mktemp mv rm mkdir find sort tr tail "
     "head sleep id hostname env nohup printf chmod stat kill wc cp touch ln uname ls ps tar "
-    "sha256sum setsid timeout git pkill"
+    "sha256sum setsid timeout git pkill cksum"
 ).split()
 
 

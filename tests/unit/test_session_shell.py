@@ -26,7 +26,7 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 # tool can be left OUT (macOS has no sha256sum/timeout/setsid).
 TOOLS = (
     "bash sh sed grep awk cat cut date dirname basename mktemp mv rm mkdir find sort tr tail "
-    "head sleep id hostname env nohup printf chmod stat kill wc cp touch ln uname ls ps"
+    "head sleep id hostname env nohup printf chmod stat kill wc cp touch ln uname ls ps cksum"
 ).split()
 
 

@@ -335,3 +335,51 @@ def test_a_plain_project_uses_remos_socket_folder_and_never_the_default_socket()
             for sock in list((home / ".local" / "state" / "remo" / "tmux").glob("*.sock")):
                 subprocess.run([tmux, "-S", str(sock), "kill-server"], capture_output=True, check=False)
             subprocess.run([tmux, "kill-server"], env=env, capture_output=True, check=False)
+
+
+# ------------------------------------------- a streamed copy goes stale (#416)
+
+
+def _tools_check(host: Host, tmp: Path, release: str) -> tuple[str, str]:
+    """The host's stamp of its tools and the container-side check built from it."""
+    lib = host.home / ".local" / "bin" / "remo-lib.sh"
+    out = subprocess.run(
+        [BASH or "bash", "-c", f'. "{lib}"; s=$(remo_tools_stamp "$1") || exit 7; printf "%s\\n" "$s"; _remo_container_tools_check "$1" "$s"', "x", release],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "REMO_TOOLS_ROOT": str(tmp / "host-tools")},
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    stamp, script = out.stdout.split("\n", 1)
+    return stamp, script
+
+
+def test_a_streamed_copy_is_current_only_while_it_matches_the_hosts_tools(argv_host: Host, tmp_path: Path) -> None:
+    # A release name of its own: the check looks in the container's real /tmp.
+    release = f"9.9z-r{os.getpid()}"
+    host_tools = tmp_path / "host-tools" / release
+    host_tools.mkdir(parents=True)
+    (host_tools / "remo-term").write_text("new remo-term\n")
+    (host_tools / "tmux.conf").write_text("new tmux.conf\n")
+    copy = Path("/tmp/remo-tools") / release
+    if copy.exists():
+        shutil.rmtree(copy)
+    copy.mkdir(parents=True)
+    try:
+        (copy / "VERSION").write_text(release + "\n")
+        (copy / "remo-term").write_text("new remo-term\n")
+        (copy / "tmux.conf").write_text("old tmux.conf\n")
+        stamp, script = _tools_check(argv_host, tmp_path, release)
+        assert re.fullmatch(r"[0-9]+-[0-9]+", stamp)
+
+        def check() -> int:
+            return subprocess.run(["sh", "-c", script], check=False).returncode
+
+        assert check() == 1, "an upgrade changed tmux.conf: the copy is stale and is streamed again"
+        (copy / "tmux.conf").write_text("new tmux.conf\n")
+        assert check() == 0
+        (copy / "VERSION").unlink()
+        assert check() == 1, "an incomplete copy is not present"
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)

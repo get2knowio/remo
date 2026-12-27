@@ -583,14 +583,43 @@ remo_container_term_argv() {
         sh -c "$script" remo-term "$@")
 }
 
-# Does the container already carry this release's tools? Prints nothing; only
-# the status is read: 0 if present, 2 otherwise.
+# A fingerprint of the parts of a release's tools that change between remo
+# versions while the tmux release stays the same: remo-term and tmux.conf,
+# each when present, in that order. POSIX cksum, which every image with a
+# shell has (BusyBox included), as "CRC-SIZE": digits and one dash only.
+# _remo_container_tools_check computes it the same way inside the container.
+#   remo_tools_stamp RELEASE
+remo_tools_stamp() {
+    local d="$REMO_TOOLS_ROOT/$1" f stamp
+    [[ -f "$d/remo-term" ]] || return 1
+    stamp="$(for f in remo-term tmux.conf; do [[ -f "$d/$f" ]] && cat "$d/$f"; done | cksum | awk '{ print $1 "-" $2 }')"
+    [[ "$stamp" =~ ^[0-9]+-[0-9]+$ ]] || return 1
+    printf '%s\n' "$stamp"
+}
+
+# The container-side check behind remo_container_tools_present, built only
+# from the release (REMO_RELEASE_RE) and the stamp (digits and a dash). The
+# read-only mount is the host's own folder, so it is current by construction.
+# A copy streamed into /tmp is current only while its remo-term and tmux.conf
+# match the host's: an upgrade rewrites those under the same tmux release, and
+# a copy that only had to exist kept the old ones for the container's life
+# (#416).
+#   _remo_container_tools_check RELEASE STAMP
+_remo_container_tools_check() {
+    printf 'r=%s; s=%s; d=/opt/remo/$r; if [ -f "$d/remo-term" ] && [ -f "$d/VERSION" ]; then exit 0; fi; d=/tmp/remo-tools/$r; [ -f "$d/remo-term" ] && [ -f "$d/VERSION" ] || exit 1; [ "$(for f in "remo-term" "tmux.conf"; do if [ -f "$d/$f" ]; then cat "$d/$f"; fi; done | cksum | awk '"'"'{ print $1 "-" $2 }'"'"')" = "$s" ] || exit 1; exit 0' \
+        "$1" "$2"
+}
+
+# Does the container already carry this release's current tools? Prints
+# nothing; only the status is read: 0 if present, 2 otherwise (missing, or a
+# streamed copy older than the host's, which the caller then streams again).
 remo_container_tools_present() {
-    local cli="$1" dir="$2" release rc
+    local cli="$1" dir="$2" release stamp rc
     release="$(remo_tools_release)" || return 2
+    stamp="$(remo_tools_stamp "$release")" || return 2
     remo_prepare_runtime "$cli" "$dir" || return 2
     "${REMO_RUNTIME_ARGS[@]}" exec --workspace-folder "$dir" sh -c \
-        "r=$release; for d in /opt/remo/\$r /tmp/remo-tools/\$r; do if [ -f \"\$d/remo-term\" ] && [ -f \"\$d/VERSION\" ]; then exit 0; fi; done; exit 1" \
+        "$(_remo_container_tools_check "$release" "$stamp")" \
         >/dev/null 2>&1
     rc=$?
     [[ "$rc" -eq 0 ]] && return 0

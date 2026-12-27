@@ -299,6 +299,7 @@ start_server() {
     T set-option -g @remo_term_cmd "$(self_command)" \; \
         set-option -g @remo_shell "$shell_name" \; \
         set-option -g @remo_last "$1" \; \
+        set-option -g @remo_conf "$(conf_stamp)" \; \
         set-hook -g session-closed "if -F '#{==:#{hook_session_name},remo}' \"run-shell 'rm -f $(q "$RECORD")'\"" 2>/dev/null
     return 0
 }
@@ -377,6 +378,39 @@ create_terminal() {
 
 # A viewer: a session grouped with the base one, so it chooses its own shown
 # terminal, and that disappears when its client detaches (R6, FR-019).
+# A fingerprint of remo's tmux.conf. The server keeps the one it last loaded
+# in @remo_conf, so a viewer can tell when the file on disk has moved on (an
+# upgrade rewrote it) while the server kept running.
+conf_stamp() {
+    sha8 <"$CONF"
+}
+
+# tmux reads its configuration once, when the server starts: an upgrade that
+# rewrites tmux.conf does not reach a server that is already running, and
+# ending every terminal to restart it loses what runs in them (#416). So a
+# viewer that finds the file changed loads it into the running server, which
+# keeps every terminal. Only when the server runs the same tmux version as the
+# binary serving this call: a configuration written for another version can
+# name options that one does not have. A server started before @remo_conf
+# existed has none, and gets the reload once.
+reload_conf_if_changed() {
+    want=$(conf_stamp) || return 0
+    have=$(T show-options -gqv @remo_conf 2>/dev/null)
+    [ "$have" = "$want" ] && return 0
+    server_ver=$(T display-message -p '#{version}' 2>/dev/null)
+    client_ver=$("$TMUX_BIN" -V 2>/dev/null | sed -n 's/^tmux //p')
+    if [ -z "$server_ver" ] || [ "$server_ver" != "$client_ver" ]; then
+        printf 'remo-term: this session runs tmux %s and remo now uses %s; its settings update once all its terminals are closed and it is reopened\n' \
+            "${server_ver:-(unknown)}" "${client_ver:-(unknown)}" >&2
+        return 0
+    fi
+    if T source-file "$CONF" \; set-option -g @remo_conf "$want" >/dev/null 2>&1; then
+        return 0
+    fi
+    printf 'remo-term: could not load the updated tmux settings into this session; they apply once all its terminals are closed and it is reopened\n' >&2
+    return 0
+}
+
 attach_viewer() {
     # $1 = terminal number to show, $2 = viewer name, $3 = "bare" to hide the
     # status row, $4 = id of a window whose end ends this viewer (view --exec)
@@ -385,6 +419,7 @@ attach_viewer() {
     bare=$3
     endwin=${4:-}
     receipt=${5:-}
+    reload_conf_if_changed
     # One tmux command line, so the session is made, marked to go away with
     # its client, and shown the right terminal before anything can reap it
     # (a detached session marked destroy-unattached is reaped at once).
