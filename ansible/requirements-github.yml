@@ -1,0 +1,21 @@
+---
+# The same collections as requirements.yml beside this file, at release tags
+# on their GitHub source repositories: what CI, the provisioning workflows and
+# the remo-web image install, so a Galaxy outage cannot block a merge or a
+# release. Installed with `ansible-galaxy collection install --no-deps`, so a
+# collection's own dependencies are listed here too. Each tag must satisfy
+# the floor in requirements.yml (tests/unit/test_collections_from_github.py).
+# Users' own first-run install still reads requirements.yml, from Galaxy.
+collections:
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: "2.2.2"
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: "14.1.0"
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: "1.1.5"
+  - name: https://github.com/ansible-collections/community.crypto.git
+    type: git
+    version: "3.7.0"

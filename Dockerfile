@@ -64,8 +64,9 @@ RUN pip install --no-cache-dir --user /tmp/*.whl && \
 ENV PATH="/home/remo/.local/bin:${PATH}"
 
 # Pre-install Ansible Galaxy collections into the image so they don't need
-# to be fetched on first run.
-RUN ansible-galaxy collection install \
-    -r "$(python3 -c 'from remo_cli.core.config import get_ansible_dir; print(get_ansible_dir() / "requirements.yml")')"
+# to be fetched on first run. From the pinned GitHub list (requirements-github.yml),
+# so a Galaxy outage cannot block a build.
+RUN ansible-galaxy collection install --no-deps \
+    -r "$(python3 -c 'from remo_cli.core.config import get_ansible_dir; print(get_ansible_dir() / "requirements-github.yml")')"
 
 ENTRYPOINT ["remo"]

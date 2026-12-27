@@ -52,6 +52,12 @@ concurrency:
 permissions:
   contents: read
 
+# remo's first-run collection install reads the pinned GitHub list
+# (requirements-github.yml) instead of Galaxy, so a Galaxy outage cannot
+# fail a smoke run before any of remo's own code is exercised.
+env:
+  REMO_ANSIBLE_COLLECTIONS_SOURCE: github
+
 jobs:
   # ===========================================================================
   # AWS EC2 — SSM access
@@ -538,7 +544,7 @@ jobs:
           chmod 644 ~/.ssh/id_rsa.pub
 
       - name: Bootstrap Incus
-        run: sudo env "PATH=$PATH" uv run remo incus host bootstrap --network-type bridge --host-user $USER
+        run: sudo env "PATH=$PATH" "REMO_ANSIBLE_COLLECTIONS_SOURCE=$REMO_ANSIBLE_COLLECTIONS_SOURCE" uv run remo incus host bootstrap --network-type bridge --host-user $USER
 
       - name: Fix root-owned dotfiles after sudo bootstrap
         run: |

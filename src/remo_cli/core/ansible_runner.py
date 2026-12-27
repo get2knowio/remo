@@ -44,6 +44,42 @@ def _plugin_marker_name(playbook_dir: Path) -> str:
     return f"collections-{digest}.lock"
 
 
+#: Where a first-run collection install comes from: ``galaxy`` (the default:
+#: ``requirements.yml``, its version floors resolved on Ansible Galaxy) or
+#: ``github`` (the ``requirements-github.yml`` beside it: the same collections
+#: at pinned release tags on their GitHub source repositories, installed with
+#: ``--no-deps``). CI sets ``github`` so a Galaxy outage cannot block a merge
+#: or a release; a user can set it while Galaxy is down.
+COLLECTIONS_SOURCE_ENV = "REMO_ANSIBLE_COLLECTIONS_SOURCE"
+GITHUB_REQUIREMENTS_NAME = "requirements-github.yml"
+
+
+def collections_install_args(requirements_file: Path) -> list[str]:
+    """The ``ansible-galaxy collection install`` arguments for *requirements_file*.
+
+    Follows :data:`COLLECTIONS_SOURCE_ENV`. Raises
+    :class:`AnsibleCollectionsError` for an unknown source, or for ``github``
+    when the pinned list beside *requirements_file* is missing: falling back
+    to Galaxy then would hide the very outage the setting is for.
+    """
+    source = os.environ.get(COLLECTIONS_SOURCE_ENV, "").strip().lower() or "galaxy"
+    if source == "galaxy":
+        return ["-r", str(requirements_file)]
+    if source != "github":
+        raise AnsibleCollectionsError(
+            f"{COLLECTIONS_SOURCE_ENV} must be galaxy or github, not {source!r}",
+            str(requirements_file),
+        )
+    pinned = requirements_file.with_name(GITHUB_REQUIREMENTS_NAME)
+    if not pinned.is_file():
+        raise AnsibleCollectionsError(
+            f"{COLLECTIONS_SOURCE_ENV}=github, but there is no {GITHUB_REQUIREMENTS_NAME} "
+            f"beside {requirements_file}",
+            str(requirements_file),
+        )
+    return ["--no-deps", "-r", str(pinned)]
+
+
 def _ensure_collections(
     requirements_file: Path | None = None, marker_name: str = "collections.lock"
 ) -> None:
@@ -73,6 +109,11 @@ def _ensure_collections(
     if marker_file.is_file() and marker_file.read_text().strip() == current_hash:
         return
 
+    # The marker stays the hash of requirements.yml whichever source installs
+    # it: both lists satisfy the same floors, so switching source alone does
+    # not reinstall.
+    install_args = collections_install_args(requirements_file)
+
     print_info("Installing Ansible collections (first run)...")
 
     result = subprocess.run(
@@ -81,8 +122,7 @@ def _ensure_collections(
             "collection",
             "install",
             "--upgrade",
-            "-r",
-            str(requirements_file),
+            *install_args,
         ],
         capture_output=True,
         text=True,
