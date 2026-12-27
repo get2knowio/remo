@@ -1,0 +1,15 @@
+---
+# The same collections as requirements.yml beside this file, at release tags
+# on their GitHub source repositories: what CI, the provisioning workflows and
+# the remo-web image install, so a Galaxy outage cannot block a merge or a
+# release. Installed with `ansible-galaxy collection install --no-deps`, so a
+# collection's own dependencies are listed here too. Each tag must satisfy
+# the floor in requirements.yml (tests/unit/test_collections_from_github.py).
+# Users' own first-run install still reads requirements.yml, from Galaxy.
+collections:
+  - name: https://github.com/ansible-collections/amazon.aws.git
+    type: git
+    version: "12.2.0"
+  - name: https://github.com/ansible-collections/community.aws.git
+    type: git
+    version: "12.1.0"
