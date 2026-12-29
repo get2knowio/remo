@@ -4,8 +4,8 @@ Each ``requirements.yml`` (remo's own and every provider plugin's) has a
 ``requirements-github.yml`` beside it: the same collections at pinned release
 tags on their GitHub source repositories. Nothing remo builds or tests reaches
 Ansible Galaxy, so a Galaxy outage cannot block a merge or a release. Users'
-own first-run install still reads ``requirements.yml`` from Galaxy unless
-``REMO_ANSIBLE_COLLECTIONS_SOURCE=github`` says otherwise.
+own first-run install tries Galaxy first and falls back to the pinned list
+when Galaxy fails (``REMO_ANSIBLE_COLLECTIONS_SOURCE``: auto, galaxy, github).
 """
 
 from __future__ import annotations
@@ -150,7 +150,7 @@ def test_github_source_without_a_pinned_list_is_an_error_not_a_galaxy_fallback(t
 
 def test_an_unknown_source_is_an_error(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv(ansible_runner.COLLECTIONS_SOURCE_ENV, "pypi")
-    with pytest.raises(AnsibleCollectionsError, match="galaxy or github"):
+    with pytest.raises(AnsibleCollectionsError, match="must be one of auto, galaxy, github"):
         ansible_runner.collections_install_args(_requirements_pair(tmp_path))
 
 
@@ -170,3 +170,81 @@ def test_first_run_install_follows_the_source_and_keeps_the_requirements_marker(
     argv = run.call_args.args[0]
     assert argv[1:] == ["collection", "install", "--upgrade", "--no-deps", "-r", str(tmp_path / "requirements-github.yml")]
     assert (home / "collections.lock").read_text() == hashlib.sha256(req.read_bytes()).hexdigest()
+
+
+# ------------------------------------------- Galaxy fails: fall back to GitHub
+
+
+def _failing_then(mocker, *codes: int):
+    results = []
+    for code in codes:
+        r = mocker.Mock()
+        r.returncode = code
+        r.stderr = "" if code == 0 else f"[ERROR]: HTTP Code: 503 (attempt {len(results) + 1})"
+        results.append(r)
+    return mocker.patch.object(ansible_runner.subprocess, "run", side_effect=results)
+
+
+@pytest.fixture
+def first_run(tmp_path: Path, mocker, monkeypatch):
+    monkeypatch.delenv(ansible_runner.COLLECTIONS_SOURCE_ENV, raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    mocker.patch.object(ansible_runner, "get_remo_home", return_value=home)
+    mocker.patch.object(ansible_runner.shutil, "which", return_value="/usr/bin/git")
+    warn = mocker.patch.object(ansible_runner, "print_warning")
+    return _requirements_pair(tmp_path), home, warn
+
+
+def test_by_default_a_galaxy_failure_falls_back_to_github_and_says_so(first_run, mocker) -> None:
+    req, home, warn = first_run
+    run = _failing_then(mocker, 1, 0)
+    ansible_runner._ensure_collections(req)
+    galaxy, github = (c.args[0][4:] for c in run.call_args_list)
+    assert galaxy == ["-r", str(req)]
+    assert github == ["--no-deps", "-r", str(req.with_name("requirements-github.yml"))]
+    assert "GitHub" in warn.call_args.args[0]
+    assert (home / "collections.lock").is_file()
+
+
+def test_galaxy_working_never_touches_github(first_run, mocker) -> None:
+    req, _home, warn = first_run
+    run = _failing_then(mocker, 0)
+    ansible_runner._ensure_collections(req)
+    assert run.call_count == 1 and not warn.called
+
+
+def test_galaxy_only_does_not_fall_back(first_run, mocker, monkeypatch) -> None:
+    req, home, _warn = first_run
+    monkeypatch.setenv(ansible_runner.COLLECTIONS_SOURCE_ENV, "galaxy")
+    run = _failing_then(mocker, 1)
+    with pytest.raises(AnsibleCollectionsError, match="attempt 1"):
+        ansible_runner._ensure_collections(req)
+    assert run.call_count == 1 and not (home / "collections.lock").exists()
+
+
+def test_without_git_the_fallback_is_named_but_not_tried(first_run, mocker) -> None:
+    req, home, _warn = first_run
+    mocker.patch.object(ansible_runner.shutil, "which", return_value=None)
+    run = _failing_then(mocker, 1)
+    with pytest.raises(AnsibleCollectionsError, match="needs git"):
+        ansible_runner._ensure_collections(req)
+    assert run.call_count == 1 and not (home / "collections.lock").exists()
+
+
+def test_both_sources_failing_reports_both(first_run, mocker) -> None:
+    req, home, _warn = first_run
+    _failing_then(mocker, 1, 1)
+    with pytest.raises(AnsibleCollectionsError) as err:
+        ansible_runner._ensure_collections(req)
+    assert "attempt 1" in str(err.value) and "attempt 2" in str(err.value)
+    assert not (home / "collections.lock").exists()
+
+
+def test_no_pinned_list_means_galaxy_s_own_error(first_run, mocker) -> None:
+    req, _home, _warn = first_run
+    req.with_name("requirements-github.yml").unlink()
+    run = _failing_then(mocker, 1)
+    with pytest.raises(AnsibleCollectionsError, match="attempt 1"):
+        ansible_runner._ensure_collections(req)
+    assert run.call_count == 1

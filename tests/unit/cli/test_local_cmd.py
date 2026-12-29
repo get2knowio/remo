@@ -386,6 +386,8 @@ def galaxy_down(mocker, monkeypatch, tmp_path, tmp_config_dir):
         return subprocess.CompletedProcess(argv, 1, "", "ERROR! galaxy.example unreachable")
 
     mocker.patch.object(ansible_runner.subprocess, "run", side_effect=fake_run)
+    # git is available, so the GitHub fallback is tried too (and fails the same way).
+    mocker.patch.object(ansible_runner.shutil, "which", return_value="/usr/bin/git")
     return calls, tmp_config_dir
 
 
@@ -399,7 +401,9 @@ class TestCollectionsInstallFailure:
         assert result.exit_code == 1, result.output
         assert "Failed to install Ansible collections" in result.output
         assert "galaxy.example unreachable" in result.output
-        assert [c[0] for c in calls] == ["/bin/ansible-galaxy"]
+        # Galaxy, then the same collections from GitHub; both failing is one error.
+        assert [c[0] for c in calls] == ["/bin/ansible-galaxy", "/bin/ansible-galaxy"]
+        assert "requirements-github.yml" in calls[1][-1]
         assert provider.get_local_host() is None
         assert not (home / "collections.lock").exists()
 
