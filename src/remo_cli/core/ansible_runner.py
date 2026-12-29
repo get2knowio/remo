@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from remo_cli.core.config import get_ansible_dir, get_remo_home, is_verbose
 from remo_cli.core.errors import AnsibleCollectionsError, OperationInterruptedError
-from remo_cli.core.output import BLUE, NC, print_error, print_info, use_color
+from remo_cli.core.output import BLUE, NC, print_error, print_info, print_warning, use_color
 
 # ANSI color reset for inline use
 _RESET = NC
@@ -44,50 +45,85 @@ def _plugin_marker_name(playbook_dir: Path) -> str:
     return f"collections-{digest}.lock"
 
 
-#: Where a first-run collection install comes from: ``galaxy`` (the default:
-#: ``requirements.yml``, its version floors resolved on Ansible Galaxy) or
-#: ``github`` (the ``requirements-github.yml`` beside it: the same collections
-#: at pinned release tags on their GitHub source repositories, installed with
-#: ``--no-deps``). CI sets ``github`` so a Galaxy outage cannot block a merge
-#: or a release; a user can set it while Galaxy is down.
+#: Where a first-run collection install comes from:
+#:
+#: * ``auto`` (the default): Ansible Galaxy first, from ``requirements.yml``
+#:   and its version floors; if that fails and ``git`` is available, the
+#:   ``requirements-github.yml`` beside it, with a warning saying so;
+#: * ``galaxy``: Galaxy only;
+#: * ``github``: the pinned list only: the same collections at release tags on
+#:   their GitHub source repositories, installed with ``--no-deps`` so nothing
+#:   is resolved on Galaxy. CI sets this.
 COLLECTIONS_SOURCE_ENV = "REMO_ANSIBLE_COLLECTIONS_SOURCE"
+COLLECTIONS_SOURCES = ("auto", "galaxy", "github")
 GITHUB_REQUIREMENTS_NAME = "requirements-github.yml"
 
 
-def collections_install_args(requirements_file: Path) -> list[str]:
-    """The ``ansible-galaxy collection install`` arguments for *requirements_file*.
-
-    Follows :data:`COLLECTIONS_SOURCE_ENV`. Raises
-    :class:`AnsibleCollectionsError` for an unknown source, or for ``github``
-    when the pinned list beside *requirements_file* is missing: falling back
-    to Galaxy then would hide the very outage the setting is for.
-    """
-    source = os.environ.get(COLLECTIONS_SOURCE_ENV, "").strip().lower() or "galaxy"
-    if source == "galaxy":
-        return ["-r", str(requirements_file)]
-    if source != "github":
+def _collections_source(requirements_file: Path) -> str:
+    source = os.environ.get(COLLECTIONS_SOURCE_ENV, "").strip().lower() or "auto"
+    if source not in COLLECTIONS_SOURCES:
         raise AnsibleCollectionsError(
-            f"{COLLECTIONS_SOURCE_ENV} must be galaxy or github, not {source!r}",
+            f"{COLLECTIONS_SOURCE_ENV} must be one of {', '.join(COLLECTIONS_SOURCES)}, "
+            f"not {source!r}",
             str(requirements_file),
         )
+    return source
+
+
+def _galaxy_args(requirements_file: Path) -> list[str]:
+    return ["-r", str(requirements_file)]
+
+
+def _github_args(requirements_file: Path) -> list[str] | None:
     pinned = requirements_file.with_name(GITHUB_REQUIREMENTS_NAME)
     if not pinned.is_file():
+        return None
+    return ["--no-deps", "-r", str(pinned)]
+
+
+def collections_install_args(requirements_file: Path) -> list[str]:
+    """The arguments of the FIRST ``ansible-galaxy collection install`` attempt.
+
+    Galaxy's for ``auto`` and ``galaxy``; the pinned GitHub list's for
+    ``github``. Raises :class:`AnsibleCollectionsError` for an unknown source,
+    or for ``github`` when the pinned list beside *requirements_file* is
+    missing: falling back to Galaxy then would hide the very outage the
+    setting is for.
+    """
+    if _collections_source(requirements_file) != "github":
+        return _galaxy_args(requirements_file)
+    args = _github_args(requirements_file)
+    if args is None:
         raise AnsibleCollectionsError(
             f"{COLLECTIONS_SOURCE_ENV}=github, but there is no {GITHUB_REQUIREMENTS_NAME} "
             f"beside {requirements_file}",
             str(requirements_file),
         )
-    return ["--no-deps", "-r", str(pinned)]
+    return args
+
+
+def _galaxy_install(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [_find_co_installed("ansible-galaxy"), "collection", "install", "--upgrade", *args],
+        capture_output=True,
+        text=True,
+    )
+
+
+def _failure_detail(result: subprocess.CompletedProcess[str]) -> str:
+    return result.stderr.strip() or f"ansible-galaxy exited {result.returncode}"
 
 
 def _ensure_collections(
     requirements_file: Path | None = None, marker_name: str = "collections.lock"
 ) -> None:
-    """Install Ansible Galaxy collections if a requirements.yml has changed.
+    """Install the Ansible collections a requirements.yml names, if it has changed.
 
-    Raises :class:`AnsibleCollectionsError` when ``ansible-galaxy`` fails, so
-    the CLI boundary reports it like any other failure (exit 1, and the error
-    document under ``--json``) and no marker is written.
+    Raises :class:`AnsibleCollectionsError` when the install fails, so the CLI
+    boundary reports it like any other failure (exit 1, and the error document
+    under ``--json``) and no marker is written. Where the collections come
+    from follows :data:`COLLECTIONS_SOURCE_ENV`; by default a Galaxy failure
+    falls back to the pinned GitHub list.
 
     Uses a SHA-256 hash of the requirements file stored in REMO_HOME as a
     marker so the install only runs once (or again when requirements change).
@@ -112,25 +148,43 @@ def _ensure_collections(
     # The marker stays the hash of requirements.yml whichever source installs
     # it: both lists satisfy the same floors, so switching source alone does
     # not reinstall.
+    source = _collections_source(requirements_file)
     install_args = collections_install_args(requirements_file)
 
     print_info("Installing Ansible collections (first run)...")
 
-    result = subprocess.run(
-        [
-            _find_co_installed("ansible-galaxy"),
-            "collection",
-            "install",
-            "--upgrade",
-            *install_args,
-        ],
-        capture_output=True,
-        text=True,
-    )
+    result = _galaxy_install(install_args)
+    if result.returncode != 0 and source == "auto":
+        github_args = _github_args(requirements_file)
+        galaxy_detail = _failure_detail(result)
+        if github_args is None:
+            pass  # nothing to fall back to: report Galaxy's own failure
+        elif shutil.which("git") is None:
+            raise AnsibleCollectionsError(
+                f"Failed to install Ansible collections from {requirements_file}:\n"
+                f"{galaxy_detail}\n"
+                f"remo can install the same collections from GitHub instead, but that "
+                f"needs git, which is not on PATH.",
+                str(requirements_file),
+            )
+        else:
+            print_warning(
+                "Ansible Galaxy could not install the collections; installing the same "
+                "collections from their GitHub repositories instead "
+                f"(pinned in {GITHUB_REQUIREMENTS_NAME})."
+            )
+            result = _galaxy_install(github_args)
+            if result.returncode != 0:
+                raise AnsibleCollectionsError(
+                    f"Failed to install Ansible collections from {requirements_file}.\n"
+                    f"From Ansible Galaxy:\n{galaxy_detail}\n"
+                    f"From GitHub ({GITHUB_REQUIREMENTS_NAME}):\n{_failure_detail(result)}",
+                    str(requirements_file),
+                )
     if result.returncode != 0:
-        detail = result.stderr.strip() or f"ansible-galaxy exited {result.returncode}"
         raise AnsibleCollectionsError(
-            f"Failed to install Ansible collections from {requirements_file}:\n{detail}",
+            f"Failed to install Ansible collections from {requirements_file}:\n"
+            f"{_failure_detail(result)}",
             str(requirements_file),
         )
 

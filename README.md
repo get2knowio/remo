@@ -1056,7 +1056,7 @@ See platform-specific docs for full options:
 | Variable | Description |
 |----------|-------------|
 | `REMO_HOME` | Config directory for remo state (default: `~/.config/remo`) |
-| `REMO_ANSIBLE_COLLECTIONS_SOURCE` | Where remo's first-run Ansible collection install comes from: `galaxy` (default: `requirements.yml`, resolved on Ansible Galaxy) or `github` (the same collections at pinned release tags on GitHub, from `requirements-github.yml`; needs `git`). Use `github` while Galaxy is unavailable. |
+| `REMO_ANSIBLE_COLLECTIONS_SOURCE` | Where remo's first-run Ansible collection install comes from: `auto` (default: Ansible Galaxy, from `requirements.yml`; if Galaxy fails and `git` is available, the same collections from their GitHub repositories at pinned release tags, from `requirements-github.yml`, with a warning), `galaxy` (Galaxy only) or `github` (GitHub only). |
 | `REMO_DEVCONTAINER_RUNTIME` | Devcontainer runtime request for new deployments: `auto` (default — deacon for new hosts; a host's recorded runtime, the reference CLI on legacy and nested-overlayfs hosts), `deacon`, or `devcontainer`. Overridden per-deployment by `--devcontainer-runtime`. See [Devcontainer runtime](docs/proxmox.md#devcontainer-runtime-deacon-by-default). |
 
 ---
@@ -1132,9 +1132,10 @@ file in `REMO_HOME` (defaults to `~/.config/remo`) and re-run any provider
 command.
 
 **Collection install fails with an error from galaxy.ansible.com?**
-Ansible Galaxy is unavailable. Re-run the command with
-`REMO_ANSIBLE_COLLECTIONS_SOURCE=github` to install the same collections from
-their GitHub repositories at pinned release tags (this needs `git`).
+When Ansible Galaxy is unavailable, remo installs the same collections from
+their GitHub repositories at pinned release tags instead, and says so. That
+needs `git`; without it, install `git` and re-run the command. To skip Galaxy
+altogether, set `REMO_ANSIBLE_COLLECTIONS_SOURCE=github`.
 
 **Platform-specific issues?**
 See troubleshooting sections in:
