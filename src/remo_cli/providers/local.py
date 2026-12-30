@@ -852,6 +852,10 @@ def _tool_path_dirs(runtime: tuple[str, str] | None) -> str:
     return ":".join(ordered)
 
 
+#: Marks that the "remo no longer uses Zellij here" note has been shown.
+ZELLIJ_NOTE_MARKER = "zellij-note-shown"
+
+
 def _note_switch_to_tmux() -> None:
     """Say whether this machine now runs tmux or still waits for Zellij sessions.
 
@@ -865,11 +869,19 @@ def _note_switch_to_tmux() -> None:
     except OSError:
         text = ""
     if "multiplexer=tmux" in text.splitlines():
-        if shutil.which("zellij"):
+        # Said once per machine: it is news the first time and noise on every
+        # later run, while the zellij binary stays installed.
+        marker = local_state_dir() / ZELLIJ_NOTE_MARKER
+        if shutil.which("zellij") and not marker.exists():
             print_info(
                 "remo no longer uses Zellij here. Your own Zellij sessions are untouched, "
                 "and the zellij binary is left in place (remove it when you like)."
             )
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("1\n", encoding="utf-8")
+            except OSError:
+                pass  # worst case the note is said again next run
         return
     print_warning(
         "The switch to tmux is pending: live Zellij sessions of your projects must be "
