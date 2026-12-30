@@ -57,6 +57,12 @@ def local_bin_dir() -> Path:
     return Path.home() / ".local" / "bin"
 
 
+def local_container_tools_dir() -> Path:
+    """Where local setup installs the tools a project's container uses
+    (tmux, tmux.conf, remo-term, terminfo), one folder per tools release."""
+    return Path.home() / ".local" / "share" / "remo" / "container-tools"
+
+
 class HostAccess(Protocol):
     remote: bool
 

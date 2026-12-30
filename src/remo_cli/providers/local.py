@@ -41,6 +41,7 @@ from remo_cli.core.errors import (
 )
 from remo_cli.core.host_access import (
     local_bin_dir,
+    local_container_tools_dir,
     local_env_path,
     local_state_dir,
 )
@@ -812,6 +813,11 @@ def _state_signature() -> str:
                 or p.name in ("project-menu", "project-launch", "devshell")
             )
         )
+    # The container tools (tmux.conf, remo-term, ...): a run that rewrites
+    # only these is still a change (#421).
+    tools_dir = local_container_tools_dir()
+    if tools_dir.is_dir():
+        paths += sorted(p for p in tools_dir.rglob("*") if p.is_file() and not p.is_symlink())
     paths += [
         local_env_path(),
         local_state_dir() / "host-info",
