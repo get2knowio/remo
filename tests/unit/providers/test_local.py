@@ -372,6 +372,25 @@ class TestSetup:
         assert "Already up to date" in capsys.readouterr().out
         assert len([h for h in get_known_hosts() if h.type == "local"]) == 1
 
+    def test_rewriting_only_a_container_tool_is_a_change(self, ready, home, capsys):
+        # #421: the play re-rendered tmux.conf after a hand edit, and setup
+        # still said "Already up to date".
+        conf = home / ".local/share/remo/container-tools/3.8-r1/tmux.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("set -g mouse on\n# hand edit\n")
+        local.setup()
+        capsys.readouterr()
+
+        def play_restores_the_file(*args, **kwargs):  # noqa: ANN002, ANN003
+            conf.write_text("set -g mouse on\n")
+            return 0
+
+        ready.side_effect = play_restores_the_file
+        result = local.setup()
+        assert result.changed is True
+        out = capsys.readouterr().out
+        assert "is set up" in out and "Already up to date" not in out
+
     def test_name_renames_instead_of_adding_a_second(self, ready):
         local.setup()
         local.setup(name="work")
