@@ -768,6 +768,16 @@ class TestSwitchNote:
         out = capsys.readouterr().out
         assert "remo no longer uses Zellij here" in out and "untouched" in out
 
+    def test_the_zellij_note_is_said_once(self, ready, home, monkeypatch, capsys):
+        self._host_info(home, "multiplexer=tmux\n")
+        monkeypatch.setattr(local.shutil, "which", lambda t, *a, **k: "/bin/zellij" if t == "zellij" else None)
+        local.setup()
+        assert "remo no longer uses Zellij here" in capsys.readouterr().out
+        local.setup()
+        captured = capsys.readouterr()
+        assert "Zellij" not in captured.out + captured.err
+        assert "Already up to date" in captured.out
+
     def test_switched_without_zellij_is_silent(self, ready, home, monkeypatch, capsys):
         self._host_info(home, "multiplexer=tmux\n")
         monkeypatch.setattr(local.shutil, "which", lambda *a, **k: None)
