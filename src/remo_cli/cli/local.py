@@ -130,6 +130,7 @@ def setup(
     }
     if not as_json:
         provider.setup(**kwargs)
+        _refresh_stale_completions()
         return None
 
     from remo_cli.core.errors import ProviderError  # noqa: PLC0415
@@ -143,6 +144,8 @@ def setup(
         print_error(str(exc))
         emit_json({**json_error_document(exc), **_report_document(seen[0] if seen else None)})
         return exc.exit_code
+    with _stdout_to_stderr():
+        _refresh_stale_completions()
     emit_json(
         {
             **_report_document(seen[0] if seen else None),
@@ -150,6 +153,41 @@ def setup(
         }
     )
     return None
+
+
+def _refresh_stale_completions() -> None:
+    """Regenerate any completion script an older remo wrote.
+
+    Upgrading remo leaves every installed completion script stamped with the
+    old version, and every command then nudges until the person runs
+    ``remo completion install SHELL``. Setup is where they act on an upgrade,
+    so it does that here, for scripts already installed only: it never
+    installs completion for a shell nobody opted into, and never edits an rc
+    file (the existing loader line, if any, already points at the script).
+    """
+    import remo_cli  # noqa: PLC0415
+    from remo_cli.cli.main import render_completion_script  # noqa: PLC0415
+    from remo_cli.core.completion import install, installed_version, stale_shells  # noqa: PLC0415
+    from remo_cli.core.output import print_info, print_warning  # noqa: PLC0415
+
+    try:
+        stale = stale_shells(remo_cli.__version__)
+    except OSError:
+        return
+    for shell in stale:
+        version = installed_version(shell)
+        was = f"remo {version}" if version else "an older remo"
+        try:
+            outcome = install(shell, render_completion_script(shell) + "\n", edit_rc=False)
+        except (OSError, click.ClickException) as exc:
+            print_warning(
+                f"Could not refresh the {shell} completion script ({exc}); "
+                f"run: remo completion install {shell}"
+            )
+            continue
+        print_info(
+            f"Refreshed the {shell} completion script (it was from {was}): {outcome.script_path}"
+        )
 
 
 @local.command("check")
