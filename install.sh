@@ -1186,6 +1186,15 @@ EOF
 # digests and the release's attestations cover only remo's own wheels
 # (spec 038 FR-011). Said on every run that installs any, to stderr so a
 # --dry-run's stdout stays the bare command.
+# The `web` extra installs the deprecated browser console. Said on every run
+# that keeps it, `remo self-update` included, so a recorded choice is not
+# forgotten. stderr, so --dry-run's stdout is still only the command.
+warn_web_deprecated() {
+    if list_has "${SET_EXTRAS}" web; then
+        print_warning "The web console (--with web) is deprecated and frozen (security and breakage fixes only), and will be removed in a future release. Use \`remo shell\` for terminals and \`remo ide\` for a browser editor. Remove it with --without web." >&2
+    fi
+}
+
 warn_third_party() {
     [ -n "$(printf '%s\n%s\n' "${SET_PKG}" "${SET_URL}" | grep -v '^$' || true)" ] || return 0
     print_warning "Third-party additions (--with-pkg / --with-url) are installed as given: they are not covered by the release manifest's checksums or by remo's build-provenance attestations." >&2
@@ -1371,6 +1380,7 @@ main() {
     REL_VERSION="$(component_field remo-cli version)"
     read_record
     compute_set
+    warn_web_deprecated
     warn_third_party
 
     # --dry-run prints the command and stops before wheel downloads, bootstrap,
