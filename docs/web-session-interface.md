@@ -949,7 +949,7 @@ workstation itself; a deployment cannot reach it. `remo web push` and
 `remo web sync` therefore skip it in both directions (it is not in the mirror
 payload, is never keyscanned or authorized, is not counted by `remo web
 status`'s drift report, and a `local` entry received from a deployment is
-ignored with a warning). Tracked as a follow-up in #276.
+ignored with a warning). Listing local-host projects in the console is not planned: the console is frozen (security and breakage fixes only); use `remo shell` or `remo ide` for the local host.
 
 ### What is never transmitted or stored
 
