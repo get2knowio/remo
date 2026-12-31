@@ -586,6 +586,21 @@ class TestStableRouting:
         assert "Found uv" in r.stderr
 
 
+class TestWebDeprecationWarning:
+    def test_with_web_warns_on_stderr_only(self, sandbox, fake_path) -> None:
+        r = sandbox.run("--with", "web", path=fake_path(uv=True), dry=True)
+        assert r.returncode == 0, r.stderr
+        assert "web console (--with web) is deprecated" in r.stderr
+        assert "--without web" in r.stderr
+        assert "deprecated" not in r.stdout
+        assert len(r.stdout.strip().splitlines()) == 1
+
+    def test_without_web_says_nothing(self, sandbox, fake_path) -> None:
+        r = sandbox.run("--with", "ec2", path=fake_path(uv=True), dry=True)
+        assert r.returncode == 0, r.stderr
+        assert "deprecated" not in r.stderr
+
+
 class TestPrereleaseAllowRegression:
     @pytest.mark.parametrize("args", [[], ["--version", "9.9.9"], ["--pre-release", "9.9.9rc1"]])
     def test_prerelease_allow_is_never_emitted(self, sandbox, fake_path, args: list[str]) -> None:

@@ -59,6 +59,13 @@ def _ensure_ssh_control_dir(control_dir: str) -> str:
     return str(fallback)
 
 
+WEB_DEPRECATION_WARNING = (
+    "The remo web console is deprecated and frozen (security and breakage fixes only), "
+    "and will be removed in a future release. Use `remo shell` for terminals and "
+    "`remo ide` for a browser editor. See docs/web-session-interface.md."
+)
+
+
 @click.group()
 def web() -> None:
     """(deprecated) Web session interface service (remo web serve / remo web check).
@@ -67,6 +74,11 @@ def web() -> None:
     security problems and breakage. It will be removed in a future release;
     see docs/web-session-interface.md.
     """
+    from remo_cli.core.output import print_warning  # noqa: PLC0415
+
+    # Click runs a group's body only when one of its commands runs, so
+    # `remo web --help` stays quiet. stderr keeps stdout for the result.
+    print_warning(WEB_DEPRECATION_WARNING)
 
 
 @web.command()
