@@ -1,6 +1,11 @@
 ---
 # Docker installation following official Docker documentation:
 # https://docs.docker.com/engine/install/ubuntu/
+# https://docs.docker.com/engine/install/debian/
+#
+# Docker publishes one repository per distribution: the host's own (ID in
+# /etc/os-release) is the one to add. Writing the Ubuntu one on a Debian host
+# asks for a suite that does not exist there (#363).
 
 - name: Remove old Docker packages
   ansible.builtin.apt:
@@ -31,9 +36,27 @@
     state: directory
     mode: '0755'
 
+- name: Get the distribution and codename
+  ansible.builtin.command: bash -c ". /etc/os-release && echo $ID $VERSION_CODENAME"
+  register: docker_os_release
+  changed_when: false
+
+- name: Pick Docker's repository for this distribution
+  ansible.builtin.set_fact:
+    docker_distro: "{{ docker_os_release.stdout.split()[0] }}"
+    docker_codename: "{{ docker_os_release.stdout.split()[1] }}"
+
+- name: Refuse a distribution Docker publishes no repository for
+  ansible.builtin.assert:
+    that: docker_distro in ['ubuntu', 'debian']
+    fail_msg: >-
+      remo installs Docker from Docker's own repository, which has packages for
+      Ubuntu and Debian; this host reports ID={{ docker_distro }}.
+    quiet: true
+
 - name: Download Docker GPG key
   ansible.builtin.get_url:
-    url: https://download.docker.com/linux/ubuntu/gpg
+    url: "https://download.docker.com/linux/{{ docker_distro }}/gpg"
     dest: /etc/apt/keyrings/docker.asc
     mode: '0644'
   register: docker_gpg_key
@@ -44,11 +67,6 @@
 - name: Get system architecture
   ansible.builtin.command: dpkg --print-architecture
   register: docker_dpkg_arch
-  changed_when: false
-
-- name: Get Ubuntu codename
-  ansible.builtin.command: bash -c ". /etc/os-release && echo $VERSION_CODENAME"
-  register: docker_ubuntu_codename
   changed_when: false
 
 # ansible.builtin.deb822_repository imports python3-debian on the host and
@@ -73,8 +91,8 @@
   ansible.builtin.deb822_repository:
     name: docker
     types: [deb]
-    uris: https://download.docker.com/linux/ubuntu
-    suites: ["{{ docker_ubuntu_codename.stdout }}"]
+    uris: "https://download.docker.com/linux/{{ docker_distro }}"
+    suites: ["{{ docker_codename }}"]
     components: [stable]
     architectures: ["{{ docker_dpkg_arch.stdout }}"]
     signed_by: /etc/apt/keyrings/docker.asc

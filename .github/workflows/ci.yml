@@ -258,9 +258,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # ubuntu-24.04-arm: the Linux arm64 workstation (#363). Advisory: it
+        # is not in .github/required-checks.json.
+        os: [ubuntu-latest, macos-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The arm64 image's pipx runs on Python 3.12 with no 3.13 on PATH, so
+      # install.sh's pipx route stops with its own "needs Python 3.13" warning.
+      # Put one on PATH, as that warning tells a user to.
+      - if: matrix.os == 'ubuntu-24.04-arm'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 

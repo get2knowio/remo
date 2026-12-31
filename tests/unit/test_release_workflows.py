@@ -6,6 +6,7 @@ make one build feed the GitHub release, and that keep every remo build off PyPI
 (constitution principle IX, v3.0.0: GitHub Releases is the only package
 channel); none of it can be exercised without a real tag push.
 """
+
 from __future__ import annotations
 
 import os
@@ -52,7 +53,9 @@ def _index(job: dict, pred) -> int:
 def _publication_order(job: dict) -> dict[str, int]:
     """Step indexes of the spec 038 publication pipeline (contracts/release-pipeline.md)."""
     steps = job["steps"]
-    upload = _index(job, lambda s: "plan-uploads --dist dist --existing existing >" in s.get("run", ""))
+    upload = _index(
+        job, lambda s: "plan-uploads --dist dist --existing existing >" in s.get("run", "")
+    )
     attest = _index(job, lambda s: s.get("uses", "").startswith("actions/attest-build-provenance"))
     verify = _index(job, lambda s: "release_integrity.py verify-release" in s.get("run", ""))
     manifest = _index(
@@ -317,8 +320,11 @@ class TestNoWorkflowPublishesToPyPI:
                 assert str(env_name or "").lower() not in {"pypi", "testpypi"}, (
                     f"{path.name}:{name} uses environment {env_name!r}"
                 )
-            assert not re.search(r"^\s*environment:\s*(test)?pypi\b", path.read_text(encoding="utf-8"),
-                                 re.IGNORECASE | re.MULTILINE), path.name
+            assert not re.search(
+                r"^\s*environment:\s*(test)?pypi\b",
+                path.read_text(encoding="utf-8"),
+                re.IGNORECASE | re.MULTILINE,
+            ), path.name
 
 
 class TestNothingIsOverwritten:
@@ -338,9 +344,9 @@ class TestNothingIsOverwritten:
             for step in _steps_with(path, "plan-uploads"):
                 run = step["run"]
                 assert "set -euo pipefail" in run, f"{path.name}: {step.get('name')}"
-                assert not re.search(r"\[\s*-[nz]\s+\"\$\(\s*python3[^)]*plan-uploads", run, re.S), (
-                    f"{path.name}: {step.get('name')}"
-                )
+                assert not re.search(
+                    r"\[\s*-[nz]\s+\"\$\(\s*python3[^)]*plan-uploads", run, re.S
+                ), f"{path.name}: {step.get('name')}"
 
     def test_only_attesting_jobs_get_an_id_token(self) -> None:
         for path in sorted(WF.glob("*.y*ml")):
@@ -376,7 +382,10 @@ class TestReleasePleaseAndTagGuards:
     def test_latest_image_tag_only_for_stable(self) -> None:
         job = _load("release.yml")["jobs"]["publish-image"]
         spec = job["steps"][-1]["with"]["tag-spec"]
-        assert "type=raw,value=latest,enable=${{ needs.build.outputs.is_prerelease == 'false' }}" in spec
+        assert (
+            "type=raw,value=latest,enable=${{ needs.build.outputs.is_prerelease == 'false' }}"
+            in spec
+        )
 
 
 class TestCiYml:
@@ -397,7 +406,11 @@ class TestCiYml:
     def test_tier2_runs_on_linux_and_macos_and_requires_its_tools(self) -> None:
         job = _load("ci.yml")["jobs"]["tier2-install"]
         assert job["name"] == "Tier 2 install (${{ matrix.os }})"
-        assert job["strategy"]["matrix"]["os"] == ["ubuntu-latest", "macos-latest"]
+        assert job["strategy"]["matrix"]["os"] == [
+            "ubuntu-latest",
+            "macos-latest",
+            "ubuntu-24.04-arm",
+        ]
         step = next(s for s in job["steps"] if "pytest tests/tier2" in s.get("run", ""))
         assert step["env"]["REMO_RUN_TIER2"] == "1"
         assert "REMO_TIER2_REQUIRE_PIPX" in step["env"]

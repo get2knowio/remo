@@ -114,8 +114,9 @@ DEB822 = "ansible.builtin.deb822_repository"
 REPOSITORIES = {
     "docker": {
         "name": "docker",
-        "uris": "https://download.docker.com/linux/ubuntu",
-        "suites": ["{{ docker_ubuntu_codename.stdout }}"],
+        # Docker's repository for the host's own distribution (#363).
+        "uris": "https://download.docker.com/linux/{{ docker_distro }}",
+        "suites": ["{{ docker_codename }}"],
         "components": ["stable"],
         "architectures": ["{{ docker_dpkg_arch.stdout }}"],
         "signed_by": "/etc/apt/keyrings/docker.asc",

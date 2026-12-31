@@ -511,6 +511,36 @@ jobs:
   # ===========================================================================
   # Incus / LXC (local on runner)
   # ===========================================================================
+  # Which hosts the incus job creates: .github/smoke-incus-hosts.json. Pull
+  # requests run only the hosts marked `pull_request: true` (today's Ubuntu
+  # 24.04 x86-64); push to main, the schedule and manual runs run them all,
+  # so an image still being qualified (#363) cannot turn every PR red.
+  incus-hosts:
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'workflow_dispatch' ||
+       github.event.inputs.provider == 'all' ||
+       github.event.inputs.provider == 'incus')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Pick the hosts for this event
+        id: pick
+        env:
+          ONLY_PR_HOSTS: ${{ github.event_name == 'pull_request' && '1' || '' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          hosts = json.load(open(".github/smoke-incus-hosts.json"))["hosts"]
+          if os.environ["ONLY_PR_HOSTS"]:
+              hosts = [h for h in hosts if h["pull_request"]]
+          keep = ("host", "image", "runner")
+          print("matrix=" + json.dumps({"include": [{k: h[k] for k in keep} for h in hosts]}))
+          PY
+
   incus:
     # DOES run on pull requests, unlike aws/hetzner: the container is local
     # to the runner, so it costs nothing beyond runner minutes while still
@@ -520,7 +550,12 @@ jobs:
       (github.event_name != 'workflow_dispatch' ||
        github.event.inputs.provider == 'all' ||
        github.event.inputs.provider == 'incus')
-    runs-on: ubuntu-latest
+    needs: incus-hosts
+    name: incus (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.incus-hosts.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
     # +15 min for the devcontainer step (image pull + two container starts).
     timeout-minutes: 40
     env:
@@ -574,9 +609,14 @@ jobs:
           sudo iptables -I DOCKER-USER -o incusbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
       - name: Create container
+        env:
+          IMAGE: ${{ matrix.image }}
         run: |
           # Run via sg to pick up incus-admin group without re-login
-          sg incus-admin -c "uv run remo incus create --name $CONTAINER_NAME --memory 6144"
+          # An empty image is remo's default (Ubuntu 24.04).
+          IMAGE_ARG=""
+          [ -n "$IMAGE" ] && IMAGE_ARG="--image $IMAGE"
+          sg incus-admin -c "uv run remo incus create --name $CONTAINER_NAME --memory 6144 $IMAGE_ARG"
 
       - name: Test connectivity
         run: |

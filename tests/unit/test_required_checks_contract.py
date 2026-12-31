@@ -51,6 +51,10 @@ def _unfiltered_for_main(trigger: object) -> bool:
 def _rendered_names(job_id: str, job: dict) -> list[str]:
     name = job.get("name", job_id)
     matrix = (job.get("strategy") or {}).get("matrix") or {}
+    if isinstance(matrix, str):
+        # Built at run time (`${{ fromJSON(...) }}`): no name can be rendered
+        # here, so such a job can never be named as a gate.
+        return [str(name)]
     axes = {
         k: v for k, v in matrix.items() if k not in ("include", "exclude") and isinstance(v, list)
     }
