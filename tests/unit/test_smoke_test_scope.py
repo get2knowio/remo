@@ -21,6 +21,7 @@ Hence these tests.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -31,6 +32,8 @@ SMOKE_YML = REPO_ROOT / ".github" / "workflows" / "smoke-test.yml"
 
 PAID_PROVIDERS = ["aws", "hetzner"]
 FREE_PROVIDERS = ["incus"]
+INCUS_HOSTS = REPO_ROOT / ".github" / "smoke-incus-hosts.json"
+FREE_RUNNERS = {"ubuntu-latest", "ubuntu-24.04-arm"}
 
 
 def _job_block(name: str) -> str:
@@ -104,7 +107,24 @@ class TestFreeProviderCoversPullRequests:
         ever changes, this split stops being free and needs revisiting."""
         block = _job_block("incus")
         assert "remo incus create" in block
-        assert "runs-on: ubuntu-latest" in block
+        assert "runs-on: ${{ matrix.runner }}" in block
+        hosts = json.loads(INCUS_HOSTS.read_text(encoding="utf-8"))["hosts"]
+        assert {h["runner"] for h in hosts} <= FREE_RUNNERS, (
+            "every incus host must run on a free GitHub-hosted runner"
+        )
+
+    def test_pull_requests_keep_the_default_host(self) -> None:
+        """The incus matrix (#363) must not leave PRs without today's lane:
+        Ubuntu 24.04 (remo's default image) on x86-64."""
+        hosts = json.loads(INCUS_HOSTS.read_text(encoding="utf-8"))["hosts"]
+        on_prs = [h for h in hosts if h["pull_request"]]
+        assert {
+            "host": "ubuntu-24.04",
+            "image": "",
+            "runner": "ubuntu-latest",
+            "pull_request": True,
+        } in on_prs
+        assert "github.event_name == 'pull_request'" in _job_block("incus-hosts")
 
 
 class TestPathFilters:
@@ -134,7 +154,13 @@ class TestPathFilters:
         Ansible layer and dependency changes all affect provisioning."""
         paths = _trigger_paths(event)
         # plugins/** carries first-party provider plugins (Hetzner) and their playbooks.
-        for required in ("src/remo_cli/**", "ansible/**", "plugins/**", "pyproject.toml", "uv.lock"):
+        for required in (
+            "src/remo_cli/**",
+            "ansible/**",
+            "plugins/**",
+            "pyproject.toml",
+            "uv.lock",
+        ):
             assert required in paths, f"{required} no longer triggers smoke tests"
 
 

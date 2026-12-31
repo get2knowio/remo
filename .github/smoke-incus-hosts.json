@@ -1,0 +1,9 @@
+{
+  "_comment": "Hosts the free Incus smoke lane creates (smoke-test.yml, job incus). `image` is passed to `remo incus create --image`; empty means remo's default (Ubuntu 24.04). `pull_request: true` hosts also run on PRs; the rest run on push to main, the weekly schedule and manual runs. Runners must be free GitHub-hosted ones. See docs/support-matrix.md and #363.",
+  "hosts": [
+    {"host": "ubuntu-24.04", "image": "", "runner": "ubuntu-latest", "pull_request": true},
+    {"host": "ubuntu-22.04", "image": "images:ubuntu/22.04/cloud", "runner": "ubuntu-latest", "pull_request": false},
+    {"host": "debian-12", "image": "images:debian/12/cloud", "runner": "ubuntu-latest", "pull_request": false},
+    {"host": "ubuntu-24.04-arm64", "image": "", "runner": "ubuntu-24.04-arm", "pull_request": false}
+  ]
+}
