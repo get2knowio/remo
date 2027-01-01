@@ -77,6 +77,8 @@ CONTENT_SECURITY_POLICY = (
 ASSETS: dict[str, tuple[str, str]] = {
     "/assets/home.js": ("home.js", "text/javascript; charset=utf-8"),
     "/assets/home.css": ("home.css", "text/css; charset=utf-8"),
+    "/assets/remo-icon.svg": ("remo-icon.svg", "image/svg+xml"),
+    "/assets/remo-wordmark.svg": ("remo-wordmark.svg", "image/svg+xml"),
 }
 _HTML_TYPE = "text/html; charset=utf-8"
 #: The fragment key that carries the token from the sign-in redirect to the page.
@@ -104,6 +106,8 @@ _ROUTES: dict[str, tuple[str, ...]] = {
     "/": ("GET",),
     "/assets/home.js": ("GET",),
     "/assets/home.css": ("GET",),
+    "/assets/remo-icon.svg": ("GET",),
+    "/assets/remo-wordmark.svg": ("GET",),
     "/api/inventory": ("GET",),
     "/api/refresh": ("POST",),
     "/api/launch": ("POST",),
