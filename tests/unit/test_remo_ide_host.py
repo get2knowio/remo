@@ -10,6 +10,8 @@ launcher is exercised here.
 
 from __future__ import annotations
 
+from importlib import resources
+
 import json
 import os
 import signal
@@ -258,6 +260,12 @@ def test_a_too_long_socket_path_is_refused_before_anything_starts() -> None:
         h.close()
 
 
+#: The editor's icon is the Home page's mark, byte for byte (one source of truth).
+_HOME_ICON = (
+    resources.files("remo_cli.core").joinpath("home_assets", "remo-icon.svg").read_text()
+)
+
+
 # ------------------------------------------------------------------ open: a plain project
 
 
@@ -296,6 +304,13 @@ def test_open_a_plain_project_serves_through_an_adopted_socket(host: IdeHost) ->
     # The extension was installed from the packed file the role left.
     assert (host.ide_state / "data" / label / "remo-terminals.vsix").read_bytes() == b"vsix-bytes"
     assert any(c.startswith("code-server install ") for c in calls)
+    # remo's branding: the app name, remo's mark as the tab icon, and no
+    # promotion on code-server's Getting Started page.
+    icon = host.ide_state / "data" / label / "remo-icon.svg"
+    assert "--app-name remo" in serve and f"--app-icon {icon}" in serve
+    assert "--disable-getting-started-override" in serve
+    assert icon.read_text() == _HOME_ICON
+    assert settings["workbench.colorCustomizations"]["statusBar.background"] == "#211A33"
 
 
 def test_a_second_open_starts_nothing(host: IdeHost) -> None:
@@ -537,6 +552,12 @@ def test_open_a_container_project_creates_it_with_the_four_mounts(host: IdeHost)
     assert term[-2:] == ["--dir", "/workspaces/alpha"]
     # The adopted socket is the one the editor made inside the container.
     assert (host.ide_state / "door" / "upstream" / f"{label}.sock").is_socket()
+    # The same branding as a plain project, from the container's own data folder.
+    assert "--app-name remo" in serve and "--disable-getting-started-override" in serve
+    assert "--app-icon" in serve and serve.split("--app-icon ")[1].split()[0].endswith(
+        "/remo-icon.svg"
+    )
+    assert (host.ide_state / "data" / label / "remo-icon.svg").read_text() == _HOME_ICON
 
 
 # ------------------------------------------------------------------ open: the workspace file

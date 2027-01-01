@@ -449,12 +449,17 @@ esac
 shift
 export XDG_CONFIG_HOME="$d/data/config"
 # shellcheck disable=SC2086
+icon=""
+[ -f "$d/data/remo-icon.svg" ] && icon="--app-icon $d/data/remo-icon.svg"
+# shellcheck disable=SC2086
 exec "$cs" --auth none $listen --disable-telemetry --disable-update-check \
-  --disable-proxy --disable-workspace-trust --idle-timeout-seconds "$1" \
+  --disable-proxy --disable-workspace-trust --disable-getting-started-override \
+  --app-name remo $icon --idle-timeout-seconds "$1" \
   --reconnection-grace-time 60 --user-data-dir "$d/data/user-data" \
   --extensions-dir "$d/data/extensions" "$PWD"'
 
-# Remo's settings ($1) and, when $2 is "yes", the packed extension (stdin), put
+# Remo's settings ($1), remo's icon for the editor's tab ($3) and, when $2 is
+# "yes", the packed extension (stdin), put
 # in the editor-data folder from INSIDE the container: that folder is the
 # container's to write, so a host write there would follow any link the
 # container left in it.
@@ -464,6 +469,7 @@ umask 077
 mkdir -p "$d/user-data/Machine" "$d/user-data/User" "$d/extensions" "$d/config" || exit 1
 printf "%s\n" "$1" >"$d/user-data/Machine/settings.json.tmp" || exit 1
 mv -f "$d/user-data/Machine/settings.json.tmp" "$d/user-data/Machine/settings.json" || exit 1
+printf "%s\n" "$3" >"$d/remo-icon.svg.tmp" && mv -f "$d/remo-icon.svg.tmp" "$d/remo-icon.svg" || exit 1
 [ "$2" = yes ] || exit 0
 cat >"$d/remo-terminals.vsix.tmp" && mv -f "$d/remo-terminals.vsix.tmp" "$d/remo-terminals.vsix"'
 
@@ -855,9 +861,35 @@ settings_json() {
   "telemetry.telemetryLevel": "off",
   "extensions.autoCheckUpdates": false,
   "extensions.autoUpdate": false,
-  "workbench.enableExperiments": false
+  "workbench.enableExperiments": false,
+  "workbench.colorCustomizations": {
+    "titleBar.activeBackground": "#211A33",
+    "titleBar.activeForeground": "#F5F2FA",
+    "titleBar.inactiveBackground": "#211A33",
+    "titleBar.inactiveForeground": "#A8ACBF",
+    "statusBar.background": "#211A33",
+    "statusBar.foreground": "#F5F2FA",
+    "statusBar.noFolderBackground": "#211A33",
+    "statusBar.noFolderForeground": "#F5F2FA",
+    "activityBarBadge.background": "#6B4BC3",
+    "activityBarBadge.foreground": "#F5F2FA"
+  }
 }
 JSON
+}
+
+# remo's mark, the editor's tab and installed-app icon (code-server's --app-icon).
+# The same file as the Home page's (src/remo_cli/core/home_assets/remo-icon.svg).
+icon_svg() {
+    cat <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="remo">
+  <rect width="512" height="512" rx="96" fill="#211A33"/>
+  <g fill="#B9A1FF" transform="translate(12 13)">
+    <path fill-rule="evenodd" d="M92 128H348a72 72 0 0 1 0 144H272L390 360H314L210 272H142V360H92ZM142 172V228H344a28 28 0 0 0 0-56Z"/>
+    <rect x="169" y="324" width="48" height="36"/>
+  </g>
+</svg>
+SVG
 }
 
 # A host editor's data folder (no container can write it): settings and the
@@ -868,6 +900,7 @@ write_settings() {
     chmod 0700 "$data/user-data" "$data/user-data/Machine" "$data/user-data/User" "$data/extensions" "$data/config" 2>/dev/null || true
     settings_json >"$data/user-data/Machine/settings.json.tmp.$$" &&
         mv -f "$data/user-data/Machine/settings.json.tmp.$$" "$data/user-data/Machine/settings.json" || return 1
+    icon_svg >"$data/remo-icon.svg.tmp.$$" && mv -f "$data/remo-icon.svg.tmp.$$" "$data/remo-icon.svg" || return 1
     if [[ -f "$vsix" ]]; then
         cp "$vsix" "$data/remo-terminals.vsix.tmp.$$" && mv -f "$data/remo-terminals.vsix.tmp.$$" "$data/remo-terminals.vsix" &&
             chmod 0600 "$data/remo-terminals.vsix"
@@ -1060,7 +1093,7 @@ cmd_launch() {
     if [[ "$L_DC" == true ]]; then
         remo_prepare_runtime "$DEVCONTAINER_BIN" "$L_DIR" || { echo "workspace is not trusted" >"$L_PID_FILE.failed"; exit 5; }
         OPEN_DIR="$L_DIR"
-        container_exec "$EDITOR_PREPARE" "$(settings_json)" "$has_vsix" <"$vsix" >/dev/null 2>&1 ||
+        container_exec "$EDITOR_PREPARE" "$(settings_json)" "$has_vsix" "$(icon_svg)" <"$vsix" >/dev/null 2>&1 ||
             { echo "could not write the editor's settings" >"$L_PID_FILE.failed"; exit 5; }
         local release termdir
         release="$(remo_tools_release)" || { echo "remo's tools are missing" >"$L_PID_FILE.failed"; exit 5; }
@@ -1097,6 +1130,7 @@ cmd_launch() {
                 XDG_CONFIG_HOME="$data/config" \
                 "$cs/bin/code-server" --auth none --socket "$sock" --socket-mode 600 \
                 --disable-telemetry --disable-update-check --disable-proxy --disable-workspace-trust \
+                --disable-getting-started-override --app-name remo --app-icon "$data/remo-icon.svg" \
                 --idle-timeout-seconds "$IDLE_SECONDS" --reconnection-grace-time 60 \
                 --user-data-dir "$data/user-data" --extensions-dir "$data/extensions" "$L_DIR"
         ) </dev/null &

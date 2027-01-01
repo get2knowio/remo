@@ -411,6 +411,21 @@ def test_the_page_has_no_inline_handlers_scripts_or_external_urls(name: str) -> 
     assert "document.write" not in text
 
 
+@pytest.mark.parametrize("name", ["remo-icon.svg", "remo-wordmark.svg"])
+def test_the_brand_images_are_plain_drawings(name: str) -> None:
+    """Served same-origin as images: no script, no handler, nothing fetched."""
+    text = ASSET_DIR.joinpath(name).read_text(encoding="utf-8")
+    assert text.startswith("<svg ") and 'xmlns="http://www.w3.org/2000/svg"' in text
+    assert not re.search(r"<script|<foreignObject|\son[a-z]+\s*=|href\s*=|url\(", text, re.I)
+    assert not re.search(r"https?://(?!www\.w3\.org/2000/svg)", text)
+
+
+def test_the_page_shows_remos_mark_and_wordmark() -> None:
+    html = ASSET_DIR.joinpath("index.html").read_text(encoding="utf-8")
+    assert '<link rel="icon" href="/assets/remo-icon.svg"' in html
+    assert 'src="/assets/remo-wordmark.svg" alt="remo"' in html
+
+
 def test_the_page_takes_its_token_from_the_sign_in_fragment_and_keeps_it_per_tab() -> None:
     html = ASSET_DIR.joinpath("index.html").read_text(encoding="utf-8")
     js = ASSET_DIR.joinpath("home.js").read_text(encoding="utf-8")
