@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "remo-provider-hetzner"
-version = "4.4.2"  # x-release-please-version
+version = "5.0.0"  # x-release-please-version
 description = "Hetzner Cloud provider plugin for remo"
 readme = "README.md"
 license = "MIT"
@@ -15,7 +15,7 @@ dependencies = [
     # release; scripts/release_integrity.py check-metadata refuses a release
     # whose plugin wheels do not match the tag. The APIs this plugin calls
     # first ship in 4.5.0, the first lockstep release, which lifts the floor.
-    "remo-cli>=4.4.2",  # x-release-please-version
+    "remo-cli>=5.0.0",  # x-release-please-version
     # Never imported by this package's Python code. Its consumer is the
     # hetzner.hcloud Ansible collection, whose modules `import hcloud` under
     # `ansible_python_interpreter: {{ ansible_playbook_python }}` — i.e. the
