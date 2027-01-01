@@ -1,3 +1,5 @@
+<p align="center"><img src="remo.svg" alt="remo" width="420"></p>
+
 # Remo
 
 Remo manages persistent development sessions on machines you control. Run a
